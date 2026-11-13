@@ -117,11 +117,11 @@ class SSEServiceTest(unittest.TestCase):
 
         try:
             connection = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
-            connection.request("POST", "/v1/generate", body=json.dumps({
-                "request_id": 9, "prompt": "hello",
-                "sampling": {"top_k": 1, "max_new_tokens": 2},
-            }), headers={"Content-Type": "application/json"})
             with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+                connection.request("POST", "/v1/generate", body=json.dumps({
+                    "request_id": 9, "prompt": "hello",
+                    "sampling": {"top_k": 1, "max_new_tokens": 2},
+                }), headers={"Content-Type": "application/json"})
                 response = connection.getresponse()
                 body = response.read()
             self.assertEqual(response.status, 200)
