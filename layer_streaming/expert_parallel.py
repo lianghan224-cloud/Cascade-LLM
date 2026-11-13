@@ -71,3 +71,26 @@ def dispatch_expert_parallel(routing, hidden_states, owners):
         split_sizes=split_sizes, hidden_by_rank=tuple(sorted_hidden.split(split_sizes)),
         experts_by_rank=tuple(experts.split(split_sizes)),
     )
+
+
+def execute_expert_parallel(work, run_rank, cleanup_rank=None):
+    """Return combined output only after every rank succeeds; unwind on failure."""
+    outputs = []
+    begun = []
+    try:
+        for rank, (hidden, experts) in enumerate(zip(
+                work.hidden_by_rank, work.experts_by_rank)):
+            begun.append(rank)
+            outputs.append(run_rank(rank, hidden, experts))
+        return work.combine(outputs)
+    except BaseException as error:
+        if cleanup_rank is not None:
+            failures = []
+            for rank in reversed(begun):
+                try:
+                    cleanup_rank(rank)
+                except BaseException as cleanup_error:
+                    failures.append(cleanup_error)
+            if failures:
+                error.ep_cleanup_errors = tuple(failures)
+        raise

@@ -3,7 +3,7 @@ import unittest
 import torch
 
 from layer_streaming.expert_parallel import (
-    dispatch_expert_parallel, expert_owners,
+    dispatch_expert_parallel, execute_expert_parallel, expert_owners,
 )
 from layer_streaming.moe import RoutingResult
 
@@ -56,6 +56,26 @@ class ExpertParallelTest(unittest.TestCase):
                 RoutingResult(torch.tensor([[2]], dtype=torch.long),
                               torch.ones(1, 1)), torch.ones(1, 4), (0, 1),
             )
+
+    def test_rank_failure_unwinds_and_retry_preserves_assignments(self):
+        routing = RoutingResult(torch.tensor([[0, 3]], dtype=torch.long),
+                                torch.tensor([[0.5, 0.5]]))
+        hidden = torch.tensor([[2.0, 4.0]])
+        work = dispatch_expert_parallel(routing, hidden, expert_owners(4, 2))
+        original = hidden.clone()
+        cleaned = []
+
+        def fail(rank, values, experts):
+            if rank == 1:
+                raise RuntimeError("EP rank failed")
+            return values
+
+        with self.assertRaisesRegex(RuntimeError, "EP rank failed"):
+            execute_expert_parallel(work, fail, cleaned.append)
+        self.assertEqual(cleaned, [1, 0])
+        torch.testing.assert_close(hidden, original)
+        actual = execute_expert_parallel(work, lambda rank, values, experts: values)
+        torch.testing.assert_close(actual, hidden)
 
 
 if __name__ == "__main__":
