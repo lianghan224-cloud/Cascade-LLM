@@ -1,7 +1,17 @@
 import unittest
 
+import torch
+import torch.nn.functional as F
+
 from layer_streaming import ExecutionPolicy, LlamaModelAdapter
+from layer_streaming.expert_parallel import (
+    dispatch_expert_parallel, execute_expert_parallel, expert_owners,
+)
+from layer_streaming.moe import RoutingResult
 from layer_streaming.parallel_grid import plan_parallel_grid
+from layer_streaming.tensor_parallel import (
+    plan_tensor_parallel_shards, tensor_parallel_linear_cpu,
+)
 from test_plan import tiny_config
 
 
@@ -44,6 +54,56 @@ class ParallelGridTest(unittest.TestCase):
             plan_parallel_grid(self.plan, range(2), ep=2)
         with self.assertRaisesRegex(ValueError, "positive"):
             plan_parallel_grid(self.plan, (), dp=0)
+
+    def test_two_stage_pp_tp_matches_dense_cpu(self):
+        plan = LlamaModelAdapter().build_execution_plan(
+            tiny_config(num_hidden_layers=2), ExecutionPolicy(vocab_chunk_bytes=4096)
+        )
+        grid = plan_parallel_grid(plan, range(4), pp=2, tp=2)
+        shards = plan_tensor_parallel_shards(plan, 2)
+        torch.manual_seed(53)
+        weights = {layer: torch.randn(64, 64) / 8 for layer in range(2)}
+        hidden = torch.randn(2, 64)
+        expected = hidden
+        for layer in range(2):
+            expected = F.linear(expected, weights[layer])
+        actual = hidden
+        for stage in range(2):
+            members = [rank for rank in grid if rank.pp == stage]
+            self.assertEqual([rank.tp for rank in members], [0, 1])
+            name = f"model.layers.{stage}.self_attn.o_proj.weight"
+            parts = tuple(next(item for item in shards[rank.tp]
+                               if item.weight_name == name) for rank in members)
+            actual = tensor_parallel_linear_cpu(actual, weights[stage], parts)
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+
+    def test_two_stage_pp_ep_restores_tokens(self):
+        plan = LlamaModelAdapter().build_execution_plan(
+            tiny_config(num_hidden_layers=2), ExecutionPolicy(vocab_chunk_bytes=4096)
+        )
+        grid = plan_parallel_grid(plan, range(4), pp=2, ep=2, num_experts=4)
+        hidden = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+        routing = RoutingResult(
+            torch.tensor([[0, 3], [1, 2]], dtype=torch.long),
+            torch.tensor([[0.25, 0.75], [0.4, 0.6]]),
+        )
+        expected = hidden
+        for _stage in range(2):
+            next_hidden = torch.zeros_like(expected)
+            for token in range(2):
+                for slot in range(2):
+                    expert = routing.expert_ids[token, slot]
+                    next_hidden[token] += expected[token] * (expert + 1) * routing.expert_weights[token, slot]
+            expected = next_hidden
+        actual = hidden
+        for stage in range(2):
+            members = [rank for rank in grid if rank.pp == stage]
+            self.assertEqual([rank.expert_ids for rank in members], [(0, 1), (2, 3)])
+            work = dispatch_expert_parallel(routing, actual, expert_owners(4, 2))
+            actual = execute_expert_parallel(
+                work, lambda rank, values, experts: values * (experts[:, None] + 1),
+            )
+        torch.testing.assert_close(actual, expected)
 
 
 if __name__ == "__main__":
