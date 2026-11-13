@@ -28,6 +28,7 @@ from layer_streaming import (  # noqa: E402
     BenchmarkResult,
     BenchmarkSuiteReport,
     ExecutionPolicy,
+    GenerationSession,
     PagedKVRuntime,
     Llama31DecodeExecutor,
     MemoryPlanner,
@@ -244,6 +245,7 @@ def execute_request(
     state = manager.create_request(args.prefill_tokens + args.decode_tokens)
     cache = RequestKVCacheV1(manager, state)
     executor = None
+    session = None
     profiles = []
     vocab_profiles = []
     decode_latencies = []
@@ -252,6 +254,20 @@ def execute_request(
             config, resident, vocab_runtime=vocab, kv_cache=cache,
             top_k=min(10, config.vocab_size), return_full_logits=False,
             kv_dtype=compute_dtype(runtime.plan),
+        )
+        resident_lm_wall = 0.0
+
+        def finish_step(model_state):
+            nonlocal resident_lm_wall
+            finish_started = time.perf_counter()
+            model_state = executor.finish(model_state)
+            torch.cuda.synchronize(runtime.device)
+            resident_lm_wall = (time.perf_counter() - finish_started) * 1000.0
+            return model_state
+
+        session = GenerationSession(
+            executor, runtime, eos_token_ids=(),
+            input_device=runtime.device, finish_step=finish_step,
         )
         prompt = torch.tensor(
             [
@@ -267,13 +283,7 @@ def execute_request(
         )
         started = time.perf_counter()
         with torch.inference_mode():
-            state = runtime.run(executor, executor.begin(prompt))
-            finish_started = time.perf_counter()
-            state = executor.finish(state)
-            torch.cuda.synchronize(runtime.device)
-            resident_lm_wall = (
-                time.perf_counter() - finish_started
-            ) * 1000.0
+            session.prefill(prompt)
         ttft_ms = (time.perf_counter() - started) * 1000.0
         profiles.append(dict(runtime.last_profile or {}))
         vocab_profiles.append(
@@ -289,13 +299,7 @@ def execute_request(
             )
             started = time.perf_counter()
             with torch.inference_mode():
-                state = runtime.run(executor, executor.begin(token))
-                finish_started = time.perf_counter()
-                state = executor.finish(state)
-                torch.cuda.synchronize(runtime.device)
-                resident_lm_wall = (
-                    time.perf_counter() - finish_started
-                ) * 1000.0
+                session.continue_prefill(token)
             decode_latencies.append(
                 (time.perf_counter() - started) * 1000.0
             )
@@ -305,11 +309,15 @@ def execute_request(
                 if vocab is not None
                 else {"wall_ms": resident_lm_wall}
             )
-        del state
     finally:
-        if executor is not None:
-            executor.close()
-        cache.close()
+        try:
+            if session is not None:
+                session.close()
+            else:
+                cache.close()
+        finally:
+            if executor is not None:
+                executor.close()
     if manager.page_pool.allocated_pages:
         raise RuntimeError("benchmark request leaked KV blocks")
     return profiles, vocab_profiles, ttft_ms, decode_latencies
