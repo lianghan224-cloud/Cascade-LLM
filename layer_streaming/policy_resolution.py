@@ -32,6 +32,16 @@ def resolve_execution_policy(
     selected_format = (
         inferred.weight_format if weight_format == "auto" else WeightFormat(weight_format)
     )
+    if (
+        weight_format != "auto"
+        and inferred.quantization is not None
+        and selected_format != inferred.weight_format
+    ):
+        raise ValueError(
+            "weight format {} conflicts with checkpoint metadata {}".format(
+                selected_format.value, inferred.weight_format.value
+            )
+        )
     quantization = inferred.quantization
     if "int8" in selected_format.value or "int4" in selected_format.value:
         bits = 8 if "int8" in selected_format.value else 4
@@ -63,6 +73,8 @@ def resolve_execution_policy(
             axis=quantization.axis,
         )
     else:
+        if quant_granularity != "auto" or group_size is not None or scale_dtype != "auto":
+            raise ValueError("quantization options require an INT8 or INT4 weight format")
         quantization = None
     selected_embedding = (
         "streamed" if embedding_mode == "auto" else embedding_mode

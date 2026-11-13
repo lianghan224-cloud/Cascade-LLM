@@ -50,9 +50,19 @@ class PolicyResolutionTest(unittest.TestCase):
         policy = resolve_execution_policy(config)
         self.assertEqual(policy.weight_format, WeightFormat.INT8_DEQUANT_BF16_FALLBACK)
         self.assertEqual(policy.quantization, ExecutionPolicy.from_config(config).quantization)
-        dense = resolve_execution_policy(config, weight_format="bf16")
-        self.assertEqual(dense.weight_format, WeightFormat.BF16)
-        self.assertIsNone(dense.quantization)
+        with self.assertRaisesRegex(ValueError, "conflicts with checkpoint metadata"):
+            resolve_execution_policy(config, weight_format="bf16")
+
+    def test_dense_quantization_flags_fail_before_plan_allocation(self):
+        for option in (
+            {"quant_granularity": "per_channel"},
+            {"group_size": 64},
+            {"scale_dtype": "fp16"},
+        ):
+            with self.subTest(option=option), self.assertRaisesRegex(
+                ValueError, "quantization options require"
+            ):
+                resolve_execution_policy(tiny_config(), **option)
 
     def test_effective_policy_values_and_sources_are_json_serializable(self):
         policy = resolve_execution_policy(tiny_config(), prefetch_depth=0)
