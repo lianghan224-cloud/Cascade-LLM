@@ -6,6 +6,7 @@ from threading import Condition
 from time import monotonic
 
 from safetensors import safe_open
+import torch
 
 from .checkpoint import CheckpointManifest
 
@@ -177,6 +178,50 @@ class LocalLayerKVCache:
 
     def close(self):
         self.cache.close()
+
+
+@dataclass(frozen=True)
+class PipelineHandoff:
+    """Complete state required by the next rank after a layer boundary."""
+
+    hidden_states: torch.Tensor
+    position_ids: torch.Tensor
+    output_positions: object
+    request_ids: tuple
+
+
+def pack_pipeline_handoff(state, request_ids):
+    hidden = state.hidden_states
+    positions = state.position_ids
+    request_ids = tuple(request_ids)
+    if state.layer_values or state.logits is not None:
+        raise ValueError("pipeline handoff requires a completed layer boundary")
+    if (hidden.ndim != 3 or hidden.shape[0] != len(request_ids)
+            or positions.dtype != torch.long or positions.shape not in {
+                hidden.shape[:2], (1, hidden.shape[1])
+            }):
+        raise ValueError("pipeline handoff has invalid activation or positions")
+    output_positions = state.output_positions
+    if output_positions is not None and (
+        output_positions.dtype != torch.long or output_positions.ndim != 1
+    ):
+        raise ValueError("pipeline handoff has invalid output positions")
+    return PipelineHandoff(
+        hidden.clone(), positions.clone(),
+        None if output_positions is None else output_positions.clone(),
+        request_ids,
+    )
+
+
+def unpack_pipeline_handoff(handoff, request_ids):
+    if tuple(request_ids) != handoff.request_ids:
+        raise ValueError("pipeline handoff request order changed")
+    from .llama31 import DecodeState
+
+    return DecodeState(
+        handoff.hidden_states.clone(), handoff.position_ids.clone(),
+        None if handoff.output_positions is None else handoff.output_positions.clone(),
+    )
 
 
 def run_rank_cpu_stage(rank, plan, executor, weights, *, state=None, input_ids=None):

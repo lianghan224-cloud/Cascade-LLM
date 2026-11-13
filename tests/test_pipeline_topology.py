@@ -14,7 +14,8 @@ from layer_streaming import (
 )
 from layer_streaming.parallel_topology import (
     LocalLayerKVCache, PipelineStepCoordinator, load_rank_weight_tensors,
-    plan_pipeline_ranks, run_rank_cpu_stage,
+    pack_pipeline_handoff, plan_pipeline_ranks, run_rank_cpu_stage,
+    unpack_pipeline_handoff,
 )
 from test_checkpoint_manifest import expected_tensors
 from test_plan import tiny_config
@@ -212,6 +213,11 @@ class PipelineTopologyTest(unittest.TestCase):
                     rank, plan, executor, local_weights, state=state,
                     input_ids=tokens if rank.rank == 0 else None,
                 )
+                if rank.rank == 0:
+                    handoff = pack_pipeline_handoff(state, (17,))
+                    with self.assertRaisesRegex(ValueError, "request order"):
+                        unpack_pipeline_handoff(handoff, (18,))
+                    state = unpack_pipeline_handoff(handoff, (17,))
             torch.testing.assert_close(state.logits, expected, atol=0, rtol=0)
             self.assertEqual([manager.layer_count for manager in managers], [1, 1])
         finally:
