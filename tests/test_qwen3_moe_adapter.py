@@ -8,6 +8,9 @@ from safetensors.torch import save_file
 
 from layer_streaming import ExecutionPolicy, adapter_for_config
 from layer_streaming.model_config import load_local_model_config
+from layer_streaming.parallel_topology import (
+    load_rank_weight_tensors, plan_pipeline_ranks,
+)
 from layer_streaming.moe import (
     ExpertDispatcher, ExpertWeights, MoEFFN, NaiveExpertBackend, Router,
 )
@@ -56,6 +59,12 @@ class Qwen3MoeAdapterTest(unittest.TestCase):
             path = root / "model.safetensors"
             save_file(tensors, str(path))
             self.assertTrue(adapter.validate_checkpoint(root, config).ok)
+            ranks = plan_pipeline_ranks(plan.execution_plan, ("cpu:0", "cpu:1"))
+            loaded = [load_rank_weight_tensors(root, plan.execution_plan, rank)
+                      for rank in ranks]
+            self.assertEqual(set(loaded[0]) | set(loaded[1]), set(tensors))
+            self.assertFalse(set(loaded[0]) & set(loaded[1]))
+            self.assertTrue(any(".experts.15." in name for name in loaded[1]))
             tensors["model.layers.0.mlp.experts.gate_up_proj"] = torch.zeros(
                 16, 32, 32, dtype=torch.bfloat16,
             )
