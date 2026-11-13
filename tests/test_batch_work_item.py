@@ -1,0 +1,89 @@
+"""A batch work item invokes the dense runtime once for all requests."""
+
+from types import SimpleNamespace
+import unittest
+
+import torch
+
+from layer_streaming import run_batch_work_item
+from layer_streaming.kv import FixedBatchKVCache, RaggedBatchKVCache
+
+
+class FakeExecutor:
+    def __init__(self, cache):
+        self.kv_cache = cache
+        self.inputs = []
+
+    def begin(self, input_ids, position_ids, output_positions=None):
+        self.inputs.append((input_ids.clone(), position_ids.clone(), output_positions))
+        return SimpleNamespace(input_ids=input_ids, selected=output_positions)
+
+    def finish(self, state):
+        count = len(self.kv_cache.states)
+        shape = (1, count, 2) if state.selected is not None else (count, 1, 2)
+        state.topk_values = torch.ones(shape)
+        state.topk_indices = torch.arange(count).reshape(-1, 1).expand(count, 2)
+        if state.selected is not None:
+            state.topk_indices = state.topk_indices.unsqueeze(0)
+        else:
+            state.topk_indices = state.topk_indices.unsqueeze(1)
+        return state
+
+
+class SpyRuntime:
+    def __init__(self):
+        self.calls = 0
+
+    def run(self, executor, state):
+        self.calls += 1
+        return state
+
+
+class BatchWorkItemTest(unittest.TestCase):
+    def make_cache(self, kind, batch_size):
+        cache = object.__new__(kind)
+        cache.states = tuple(SimpleNamespace(request_id=index + 10) for index in range(batch_size))
+        if kind is RaggedBatchKVCache:
+            cache.query_lengths = None
+        return cache
+
+    def test_fixed_and_ragged_batches_use_one_runtime_call(self):
+        for kind in (FixedBatchKVCache, RaggedBatchKVCache):
+            for batch_size in (1, 2, 4, 8):
+                with self.subTest(kind=kind.__name__, batch_size=batch_size):
+                    cache = self.make_cache(kind, batch_size)
+                    executor = FakeExecutor(cache)
+                    runtime = SpyRuntime()
+                    lengths = (
+                        (2,) * batch_size if kind is FixedBatchKVCache
+                        else tuple(index + 1 for index in range(batch_size))
+                    )
+                    tokens = [torch.arange(length) + 1 for length in lengths]
+                    positions = [torch.arange(length) for length in lengths]
+                    result = run_batch_work_item(
+                        executor, runtime,
+                        [state.request_id for state in cache.states], tokens, positions,
+                    )
+                    self.assertEqual(runtime.calls, 1)
+                    self.assertEqual(tuple(result), tuple(state.request_id for state in cache.states))
+                    self.assertEqual([result[key][1][0].item() for key in result], list(range(batch_size)))
+                    if kind is RaggedBatchKVCache:
+                        self.assertEqual(cache.query_lengths, lengths)
+                        self.assertEqual(
+                            executor.inputs[0][2],
+                            tuple(sum(lengths[:index + 1]) - 1 for index in range(batch_size)),
+                        )
+
+    def test_mismatched_request_ids_fail_before_model_run(self):
+        cache = self.make_cache(FixedBatchKVCache, 2)
+        runtime = SpyRuntime()
+        with self.assertRaisesRegex(ValueError, "request IDs"):
+            run_batch_work_item(
+                FakeExecutor(cache), runtime, (10, 99),
+                ([1], [2]), ([0], [0]),
+            )
+        self.assertEqual(runtime.calls, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

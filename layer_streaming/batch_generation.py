@@ -1,0 +1,57 @@
+"""One shared Transformer work item for fixed or packed ragged requests."""
+
+import torch
+
+from .kv.api import FixedBatchKVCache
+from .kv.ragged_api import RaggedBatchKVCache
+
+
+def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
+    """Run each request once, sharing the model's weight transfer for this step."""
+
+    cache = executor.kv_cache
+    if not isinstance(cache, (FixedBatchKVCache, RaggedBatchKVCache)):
+        raise TypeError("batch work item requires a batch KV adapter")
+    request_ids = tuple(int(item) for item in request_ids)
+    if request_ids != tuple(state.request_id for state in cache.states):
+        raise ValueError("work item request IDs do not match the KV batch")
+    if len(token_ids) != len(request_ids) or len(positions) != len(request_ids):
+        raise ValueError("work item needs tokens and positions for each request")
+    tokens = tuple(torch.as_tensor(item, dtype=torch.long) for item in token_ids)
+    position_tensors = tuple(torch.as_tensor(item, dtype=torch.long) for item in positions)
+    lengths = tuple(int(item.numel()) for item in tokens)
+    if any(length < 1 for length in lengths) or any(
+        item.ndim != 1 or position.ndim != 1 or item.shape != position.shape
+        for item, position in zip(tokens, position_tensors)
+    ):
+        raise ValueError("work item tokens and positions must be nonempty 1D pairs")
+    if isinstance(cache, FixedBatchKVCache):
+        if len(set(lengths)) != 1:
+            raise ValueError("fixed batch requires equal token counts")
+        input_ids = torch.stack(tokens)
+        position_ids = torch.stack(position_tensors)
+        output_positions = None
+    else:
+        cache.set_work_item(lengths)
+        input_ids = torch.cat(tokens).unsqueeze(0)
+        position_ids = torch.cat(position_tensors).unsqueeze(0)
+        output_positions = tuple(
+            sum(lengths[:index + 1]) - 1 for index in range(len(lengths))
+        )
+    state = executor.begin(
+        input_ids, position_ids=position_ids,
+        **({"output_positions": output_positions} if output_positions is not None else {}),
+    )
+    state = executor.finish(runtime.run(executor, state))
+    values = state.topk_values
+    indices = state.topk_indices
+    if isinstance(cache, RaggedBatchKVCache):
+        values = values.squeeze(0)
+        indices = indices.squeeze(0)
+    else:
+        values = values.squeeze(1)
+        indices = indices.squeeze(1)
+    return {
+        request_id: (values[index], indices[index])
+        for index, request_id in enumerate(request_ids)
+    }
