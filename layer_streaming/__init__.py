@@ -16,6 +16,7 @@ from .generation_session import (
     GenerationSessionState,
 )
 from .batch_generation import run_batch_work_item
+from .batch_scheduler import BatchRequest, ContinuousBatchScheduler
 from .capability_state import (
     CAPABILITY_STATES,
     CapabilityEntry,
@@ -323,6 +324,8 @@ __all__ = [
     "FixedBatchKVCache",
     "RaggedBatchKVCache",
     "run_batch_work_item",
+    "BatchRequest",
+    "ContinuousBatchScheduler",
     "RequestKVState",
     "RequestLifecycleState",
     "SelectedPageView",

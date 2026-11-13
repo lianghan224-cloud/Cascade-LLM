@@ -1,0 +1,199 @@
+"""Bounded single-device request queue over packed paged KV work items."""
+
+from collections import deque
+from dataclasses import dataclass, field
+import threading
+
+import torch
+
+from .batch_generation import run_batch_work_item
+from .chat import SamplingConfig, select_next_token
+from .kv.allocator import decide_admission, pages_for_tokens
+from .kv.ragged_api import RaggedBatchKVCache
+
+
+@dataclass
+class BatchRequest:
+    request_id: int
+    prompt: tuple
+    sampling: SamplingConfig
+    eos_token_ids: frozenset
+    generator: torch.Generator
+    state: object = None
+    prefill_cursor: int = 0
+    pending_token: int | None = None
+    generated: list = field(default_factory=list)
+    status: str = "queued"
+
+    @property
+    def capacity_tokens(self):
+        return len(self.prompt) + self.sampling.max_new_tokens
+
+
+class ContinuousBatchScheduler:
+    """Fair round-robin batch steps with full-context page reservations."""
+
+    def __init__(self, kv_runtime, executor, model_runtime, *, max_queued=32,
+                 max_active=8, prefill_chunk_tokens=128, max_batch_size=8):
+        self.kv_runtime = kv_runtime
+        self.executor = executor
+        self.model_runtime = model_runtime
+        self.max_queued = int(max_queued)
+        self.max_active = int(max_active)
+        self.prefill_chunk_tokens = int(prefill_chunk_tokens)
+        self.max_batch_size = int(max_batch_size)
+        if min(self.max_queued, self.max_active, self.prefill_chunk_tokens, self.max_batch_size) < 1:
+            raise ValueError("batch queue limits must be positive")
+        if kv_runtime.active_tier_enabled or kv_runtime.selection.name != "dense":
+            raise ValueError("continuous batching currently requires dense GPU KV")
+        self.queued = deque()
+        self.active = deque()
+        self.requests = {}
+        self._lock = threading.RLock()
+
+    def submit(self, request_id, prompt_tokens, sampling=None, eos_token_ids=(), seed=0):
+        with self._lock:
+            request_id = int(request_id)
+            prompt = tuple(int(token) for token in prompt_tokens)
+            config = SamplingConfig(**(sampling or SamplingConfig()).as_dict()).validate()
+            pool = self.kv_runtime.page_pool
+            if not prompt:
+                raise ValueError("batch prompt must not be empty")
+            if len(self.queued) >= self.max_queued:
+                raise RuntimeError("batch admission queue is full")
+            if request_id in self.requests:
+                raise ValueError("duplicate batch request ID")
+            if pages_for_tokens(len(prompt) + config.max_new_tokens, pool.page_size) > pool.page_count - pool.reserved_free_pages:
+                raise ValueError("request exceeds total KV page budget")
+            if config.top_k > self.executor.top_k:
+                raise ValueError("request top_k exceeds executor top_k")
+            generator = torch.Generator(device=self.model_runtime.device).manual_seed(int(seed))
+            request = BatchRequest(
+                request_id, prompt, config,
+                frozenset(int(token) for token in eos_token_ids), generator,
+            )
+            self.requests[request_id] = request
+            self.queued.append(request)
+            return request
+
+    def admit(self):
+        with self._lock:
+            admitted = []
+            pool = self.kv_runtime.page_pool
+            while self.queued and len(self.active) < self.max_active:
+                unallocated = sum(
+                    pages_for_tokens(item.capacity_tokens, pool.page_size)
+                    - len(item.state.block_table.handles)
+                    for item in self.active
+                )
+                head = self.queued[0]
+                decision = decide_admission(
+                    head.capacity_tokens, pool.page_size, pool.free_pages,
+                    pool.reserved_free_pages + unallocated,
+                )
+                if not decision.admitted:
+                    break
+                state = self.kv_runtime.create_request(
+                    head.capacity_tokens, request_id=head.request_id
+                )
+                head.state = state
+                head.status = "active"
+                self.queued.popleft()
+                self.active.append(head)
+                admitted.append(head.request_id)
+            return admitted
+
+    def cancel(self, request_id):
+        with self._lock:
+            request = self.requests[int(request_id)]
+            if request.status == "queued":
+                self.queued.remove(request)
+            elif request.status == "active":
+                self.kv_runtime.quiesce()
+                self.kv_runtime.release(request.state)
+                self.active.remove(request)
+            else:
+                return request
+            request.status = "cancelled"
+            return request
+
+    def _cancel_failed(self, chosen, error):
+        for item in chosen:
+            if item.status != "active":
+                continue
+            try:
+                self.cancel(item.request_id)
+            except BaseException as cleanup_error:
+                errors = tuple(getattr(error, "kv_cleanup_errors", ()))
+                error.kv_cleanup_errors = errors + (cleanup_error,)
+
+    def step(self):
+        with self._lock:
+            self.admit()
+            if not self.active:
+                return {}
+            count = min(self.max_batch_size, len(self.active))
+            chosen = [self.active[index] for index in range(count)]
+            self.active.rotate(-count)
+            tokens = []
+            positions = []
+            for item in chosen:
+                if item.prefill_cursor < len(item.prompt):
+                    start = item.prefill_cursor
+                    end = min(len(item.prompt), start + self.prefill_chunk_tokens)
+                    tokens.append(item.prompt[start:end])
+                    positions.append(tuple(range(start, end)))
+                else:
+                    tokens.append((item.pending_token,))
+                    positions.append((item.state.sequence_length,))
+            cache = RaggedBatchKVCache(self.kv_runtime, [item.state for item in chosen])
+            old_cache = self.executor.kv_cache
+            self.executor.kv_cache = cache
+            try:
+                outputs = run_batch_work_item(
+                    self.executor, self.model_runtime,
+                    [item.request_id for item in chosen], tokens, positions,
+                )
+            except BaseException as error:
+                self._cancel_failed(chosen, error)
+                raise
+            finally:
+                self.executor.kv_cache = old_cache
+            emitted = {}
+            try:
+                for item, submitted in zip(chosen, tokens):
+                    if item.prefill_cursor < len(item.prompt):
+                        item.prefill_cursor += len(submitted)
+                        if item.prefill_cursor < len(item.prompt):
+                            emitted[item.request_id] = None
+                            continue
+                    values, indices = outputs[item.request_id]
+                    values = values[..., : item.sampling.top_k]
+                    indices = indices[..., : item.sampling.top_k]
+                    token = int(select_next_token(
+                        values.reshape(1, 1, -1), indices.reshape(1, 1, -1),
+                        temperature=item.sampling.temperature,
+                        top_p=item.sampling.top_p, min_p=item.sampling.min_p,
+                        repetition_penalty=item.sampling.repetition_penalty,
+                        presence_penalty=item.sampling.presence_penalty,
+                        frequency_penalty=item.sampling.frequency_penalty,
+                        token_history=item.prompt + tuple(item.generated),
+                        repetition_window=item.sampling.repetition_window,
+                        banned_token_ids=(
+                            item.eos_token_ids
+                            if len(item.generated) < item.sampling.min_new_tokens else None
+                        ),
+                        generator=item.generator,
+                    ).item())
+                    item.generated.append(token)
+                    item.pending_token = token
+                    emitted[item.request_id] = token
+                    if token in item.eos_token_ids or len(item.generated) >= item.sampling.max_new_tokens:
+                        self.kv_runtime.quiesce()
+                        self.kv_runtime.release(item.state)
+                        self.active.remove(item)
+                        item.status = "finished"
+            except BaseException as error:
+                self._cancel_failed(chosen, error)
+                raise
+            return emitted
