@@ -11,7 +11,7 @@ def load_local_model_config(checkpoint):
     path = Path(checkpoint) / "config.json"
     with path.open(encoding="utf-8") as source:
         values = json.load(source)
-    if values.get("model_type") != "qwen3":
+    if values.get("model_type") not in {"qwen3", "qwen3_moe"}:
         return AutoConfig.from_pretrained(checkpoint, local_files_only=True)
     # shortcut: only local Qwen3 Dense metadata, use native config when the pinned
     # Transformers version gains Qwen3 support and its reference path is tested.

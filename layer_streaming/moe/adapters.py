@@ -595,10 +595,77 @@ class MixtralModelAdapter(OlmoeModelAdapter):
         return ("w1", "w3", "w2")
 
 
+class Qwen3MoeModelAdapter(OlmoeModelAdapter):
+    """Text-only Qwen3-MoE with every layer sparse and no shared expert."""
+
+    def build_geometry(self, config):
+        if _config_value(config, "model_type") != "qwen3_moe":
+            raise ValueError("expected a Qwen3-MoE config")
+        if _config_value(config, "attention_bias", False):
+            raise ValueError("Qwen3-MoE attention bias is not supported")
+        if (_config_value(config, "use_sliding_window", False)
+                or _config_value(config, "sliding_window") is not None):
+            raise ValueError("Qwen3-MoE sliding attention is not supported")
+        if _config_value(config, "rope_scaling") is not None:
+            raise ValueError("Qwen3-MoE rope_scaling is not supported")
+        if _config_value(config, "decoder_sparse_step", 1) != 1:
+            raise ValueError("Qwen3-MoE decoder_sparse_step must be 1")
+        if _config_value(config, "mlp_only_layers", ()):
+            raise ValueError("Qwen3-MoE mlp_only_layers are not supported")
+        if _config_value(config, "shared_expert_intermediate_size", 0):
+            raise ValueError("Qwen3-MoE shared expert is not supported")
+        hidden = _required_int(config, "hidden_size")
+        heads = _required_int(config, "num_attention_heads")
+        return ModelGeometry(
+            model_id=str(_config_value(config, "_name_or_path") or "local-qwen3-moe"),
+            model_type="qwen3_moe", hidden_size=hidden,
+            intermediate_size=_required_int(config, "intermediate_size"),
+            num_hidden_layers=_required_int(config, "num_hidden_layers"),
+            num_attention_heads=heads,
+            num_key_value_heads=int(_config_value(config, "num_key_value_heads") or heads),
+            head_dim=int(_config_value(config, "head_dim") or hidden // heads),
+            vocab_size=_required_int(config, "vocab_size"),
+            max_position_embeddings=_required_int(config, "max_position_embeddings"),
+            rms_norm_eps=float(_config_value(config, "rms_norm_eps", 1e-6)),
+            rope_theta=float(_config_value(config, "rope_theta", 1000000.0)),
+            tie_word_embeddings=bool(_config_value(config, "tie_word_embeddings", False)),
+            hidden_act=str(_config_value(config, "hidden_act", "silu")),
+        )
+
+    def build_moe_config(self, config, policy=None):
+        policy = policy or ExecutionPolicy.from_config(config)
+        return MoEConfig(
+            num_experts=_required_int(config, "num_experts"),
+            experts_per_token=_required_int(config, "num_experts_per_tok"),
+            expert_intermediate_size=_required_int(config, "moe_intermediate_size"),
+            router_dtype=_compute_dtype(policy),
+            normalize_topk=bool(_config_value(config, "norm_topk_prob", True)),
+        )
+
+    def _attention_shapes(self, geometry):
+        query_width = geometry.num_attention_heads * geometry.head_dim
+        return (
+            ("q_proj", "attention_q", (query_width, geometry.hidden_size)),
+            ("k_proj", "attention_k", (geometry.kv_width, geometry.hidden_size)),
+            ("v_proj", "attention_v", (geometry.kv_width, geometry.hidden_size)),
+            ("o_proj", "attention_o", (geometry.hidden_size, query_width)),
+        )
+
+    def _norm_specs(self, prefix, geometry):
+        return (
+            ("{}.self_attn.q_norm.weight".format(prefix), (geometry.head_dim,)),
+            ("{}.self_attn.k_norm.weight".format(prefix), (geometry.head_dim,)),
+            ("{}.input_layernorm.weight".format(prefix), (geometry.hidden_size,)),
+            ("{}.post_attention_layernorm.weight".format(prefix), (geometry.hidden_size,)),
+        )
+
+
 def moe_adapter_for_config(config):
     model_type = str(_config_value(config, "model_type", "")).lower()
     if model_type == "olmoe":
         return OlmoeModelAdapter()
     if model_type == "mixtral":
         return MixtralModelAdapter()
+    if model_type == "qwen3_moe":
+        return Qwen3MoeModelAdapter()
     raise ValueError("no MoE adapter is registered for {!r}".format(model_type))

@@ -242,7 +242,7 @@ class ModelGeometry:
             if int(getattr(self, name)) <= 0:
                 raise ValueError("{} must be positive".format(name))
         if (
-            self.model_type != "qwen3"
+            self.model_type not in {"qwen3", "qwen3_moe"}
             and self.hidden_size != self.num_attention_heads * self.head_dim
         ):
             raise ValueError(
@@ -785,6 +785,10 @@ def adapter_for_config(config):
         from .moe.adapters import MixtralModelAdapter
 
         return MixtralModelAdapter()
+    if model_type == "qwen3_moe" or any("Qwen3Moe" in item for item in architectures):
+        from .moe.adapters import Qwen3MoeModelAdapter
+
+        return Qwen3MoeModelAdapter()
     if model_type == "qwen3":
         from .qwen3 import Qwen3ModelAdapter
 
