@@ -5,12 +5,15 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
+import torch.nn.functional as F
+from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
 
 from layer_streaming import (
     ExecutionPolicy, Qwen3DecodeExecutor, Qwen3ModelAdapter,
     adapter_for_config,
 )
 from layer_streaming.llama31 import Llama31DecodeExecutor
+from layer_streaming.llama31 import MATRIX_ORDER
 
 
 def tiny_config(**changes):
@@ -27,6 +30,82 @@ def tiny_config(**changes):
 
 
 class Qwen3AdapterTest(unittest.TestCase):
+    def test_tiny_qwen3_layer_matches_direct_cpu_equations(self):
+        class Resident(dict):
+            device = torch.device("cpu")
+
+        torch.manual_seed(29)
+        config = SimpleNamespace(**tiny_config(num_hidden_layers=1), rope_scaling=None,
+                                 hidden_act="silu")
+        weights = Resident()
+        weights["model.embed_tokens.weight"] = torch.randn(32, 12).bfloat16() / 4
+        weights["model.norm.weight"] = torch.ones(12, dtype=torch.bfloat16)
+        weights["lm_head.weight"] = torch.randn(32, 12).bfloat16() / 4
+        prefix = "model.layers.0"
+        for name, shape in (
+            ("self_attn.q_proj", (24, 12)),
+            ("self_attn.k_proj", (12, 12)),
+            ("self_attn.v_proj", (12, 12)),
+            ("self_attn.o_proj", (12, 24)),
+            ("mlp.gate_proj", (24, 12)),
+            ("mlp.up_proj", (24, 12)),
+            ("mlp.down_proj", (12, 24)),
+        ):
+            weights[f"{prefix}.{name}.weight"] = torch.randn(shape).bfloat16() / 4
+        for name, size in (
+            ("input_layernorm", 12), ("post_attention_layernorm", 12),
+            ("self_attn.q_norm", 6), ("self_attn.k_norm", 6),
+        ):
+            weights[f"{prefix}.{name}.weight"] = torch.ones(size, dtype=torch.bfloat16)
+
+        def norm(value, weight):
+            return (value.float() * torch.rsqrt(
+                value.float().square().mean(-1, keepdim=True) + 1e-6
+            )).to(value.dtype) * weight
+
+        executor = Qwen3DecodeExecutor(
+            config, weights, max_cache_length=16, allow_kv_reference=True,
+            top_k=3, return_full_logits=True,
+        )
+        input_ids = torch.tensor([[1, 2, 3]])
+        try:
+            with torch.inference_mode():
+                state = executor.begin(input_ids)
+                for operation in MATRIX_ORDER:
+                    key = executor._matrix_key(0, operation)
+                    state = executor(
+                        SimpleNamespace(layer_index=0, operation=operation),
+                        {key: weights[key]}, state,
+                    )
+                actual = executor.finish(state).logits
+
+                hidden = F.embedding(input_ids, weights["model.embed_tokens.weight"])
+                normalized = norm(hidden, weights[f"{prefix}.input_layernorm.weight"])
+                q = F.linear(normalized, weights[f"{prefix}.self_attn.q_proj.weight"]).view(1, 3, 4, 6)
+                k = F.linear(normalized, weights[f"{prefix}.self_attn.k_proj.weight"]).view(1, 3, 2, 6)
+                v = F.linear(normalized, weights[f"{prefix}.self_attn.v_proj.weight"]).view(1, 3, 2, 6)
+                q = norm(q, weights[f"{prefix}.self_attn.q_norm.weight"]).transpose(1, 2)
+                k = norm(k, weights[f"{prefix}.self_attn.k_norm.weight"]).transpose(1, 2)
+                v = v.transpose(1, 2)
+                positions = torch.arange(3).unsqueeze(0)
+                cos, sin = executor.rotary(v, positions)
+                q, k = apply_rotary_pos_emb(q, k, cos, sin)
+                attention = F.scaled_dot_product_attention(
+                    q, k.repeat_interleave(2, dim=1),
+                    v.repeat_interleave(2, dim=1), is_causal=True,
+                )
+                attention = attention.transpose(1, 2).reshape(1, 3, 24)
+                hidden = hidden + F.linear(attention, weights[f"{prefix}.self_attn.o_proj.weight"])
+                normalized = norm(hidden, weights[f"{prefix}.post_attention_layernorm.weight"])
+                gate = F.silu(F.linear(normalized, weights[f"{prefix}.mlp.gate_proj.weight"]))
+                up = F.linear(normalized, weights[f"{prefix}.mlp.up_proj.weight"])
+                hidden = hidden + F.linear(gate * up, weights[f"{prefix}.mlp.down_proj.weight"])
+                expected = F.linear(norm(hidden, weights["model.norm.weight"]), weights["lm_head.weight"]).float()
+            torch.testing.assert_close(actual, expected, atol=3e-2, rtol=3e-2)
+            self.assertEqual(int(actual[0, -1].argmax()), int(expected[0, -1].argmax()))
+        finally:
+            executor.close()
+
     def test_qk_norm_is_per_head_before_rotary(self):
         class Resident(dict):
             device = torch.device("cpu")
