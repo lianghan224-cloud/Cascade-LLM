@@ -18,12 +18,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from layer_streaming import (  # noqa: E402
-    ExecutionPolicy,
     Int8DoubleBufferRuntime,
     Int8ResidentDeviceArena,
     Llama31DecodeExecutor,
     MemoryPlanner,
-    PlacementMode,
     SamplingConfig,
     VocabStreamingRuntime,
     WeightFormat,
@@ -35,6 +33,8 @@ from layer_streaming import (  # noqa: E402
     render_chat_prompt,
     select_next_token,
 )
+from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
 
 
 DEFAULT_CHECKPOINT = Path(
@@ -155,7 +155,7 @@ def parse_args():
         action="store_true",
         help="Print each response only after generation finishes",
     )
-    return parser.parse_args()
+    return parse_with_config(parser)
 
 
 class ConsoleRenderer:
@@ -794,16 +794,17 @@ def initialize(args):
     if not tokenizer.chat_template:
         raise SystemExit("checkpoint tokenizer has no chat template")
 
-    prefetch_depth = args.prefetch_depth or args.slots
-    policy = ExecutionPolicy(
+    policy = resolve_execution_policy(
+        config,
         granularity=args.granularity,
+        weight_store=args.weight_store,
+        embedding_mode=args.embedding_mode,
+        lm_head_mode=args.lm_head_mode,
+        slots=args.slots,
+        prefetch_depth=args.prefetch_depth,
         weight_format=WeightFormat.INT8_DEQUANT_BF16_FALLBACK,
-        cpu_weight_mode=args.weight_store,
-        embedding_mode=PlacementMode(args.embedding_mode),
-        lm_head_mode=PlacementMode(args.lm_head_mode),
-        slot_count=args.slots,
-        prefetch_depth=prefetch_depth,
     )
+    prefetch_depth = policy.prefetch_depth
     adapter = adapter_for_config(config)
     geometry = adapter.build_geometry(config)
     plan = adapter.build_plan(config, policy)

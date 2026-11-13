@@ -35,7 +35,6 @@ from layer_streaming import (  # noqa: E402
     MixedResidentDeviceArena,
     MixedVocabStreamingRuntime,
     MultiDtypeWeightStore,
-    PlacementMode,
     adapter_for_config,
     build_backend_phase_plan,
     build_static_transformer_placement,
@@ -43,6 +42,8 @@ from layer_streaming import (  # noqa: E402
     median_metrics,
     metric_variability,
 )
+from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
 from layer_streaming.kv.api import RequestKVCacheV1
 
 
@@ -158,7 +159,7 @@ def parse_args():
             "Use this only after verifying that the CUDA pinned allocator works."
         ),
     )
-    return parser.parse_args()
+    return parse_with_config(parser)
 
 
 def preset_axes(preset):
@@ -425,13 +426,13 @@ def make_metrics(
 
 
 def benchmark_case(case, config, adapter, args):
-    policy = ExecutionPolicy.from_config(
+    policy = resolve_execution_policy(
         config,
         granularity=case.granularity,
-        cpu_weight_mode=case.weight_store,
-        embedding_mode=PlacementMode(case.embedding_placement),
-        lm_head_mode=PlacementMode(case.lm_head_placement),
-        slot_count=case.slot_count,
+        weight_store=case.weight_store,
+        embedding_mode=case.embedding_placement,
+        lm_head_mode=case.lm_head_placement,
+        slots=case.slot_count,
         prefetch_depth=case.prefetch_depth,
         vocab_chunk_bytes=int(args.vocab_chunk_mib * 1024 * 1024),
         linear_backend=case.backend_requested,

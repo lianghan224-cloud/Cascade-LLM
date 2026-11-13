@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from layer_streaming.config_cli import parse_with_config
+from tools import benchmark, chat_llama31_70b_int8
 
 
 class ConfigCLITest(unittest.TestCase):
@@ -47,6 +49,21 @@ class ConfigCLITest(unittest.TestCase):
                 path.write_text(json.dumps(payload))
                 with self.assertRaises(SystemExit):
                     parse_with_config(self.parser(), ["--config", str(path)])
+
+    def test_chat_and_benchmark_accept_config_without_running_cuda(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps({"prefetch_depth": 1}))
+            with mock.patch("sys.argv", ["chat", "--config", str(path)]):
+                self.assertEqual(chat_llama31_70b_int8.parse_args().prefetch_depth, 1)
+            path.write_text(json.dumps({
+                "checkpoint": ["/models/tiny"], "output": "/tmp/benchmark.json",
+                "prefetch_depth": 1,
+            }))
+            with mock.patch("sys.argv", ["benchmark", "--config", str(path)]):
+                args = benchmark.parse_args()
+            self.assertEqual(args.checkpoint, [Path("/models/tiny")])
+            self.assertEqual(args.prefetch_depth, 1)
 
 
 if __name__ == "__main__":
