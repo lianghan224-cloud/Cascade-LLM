@@ -91,6 +91,24 @@ def _rank_worker(rank, init_file, result_queue):
         )
         if rank == 0:
             torch.testing.assert_close(result, torch.tensor([[2., 3.]]))
+        def fail_remote(local_rank, values, experts):
+            if local_rank == 1:
+                raise RuntimeError("expert broke")
+            return values
+
+        try:
+            execute_expert_parallel_gloo(work, fail_remote)
+        except RuntimeError as error:
+            expected = "remote ranks failed" if rank == 0 else "expert broke"
+            if expected not in str(error):
+                raise
+        else:
+            raise AssertionError("EP remote failure was not propagated")
+        retry = execute_expert_parallel_gloo(
+            work, lambda local_rank, values, experts: values * (experts[:, None] + 1),
+        )
+        if rank == 0:
+            torch.testing.assert_close(retry, torch.tensor([[1.5, 3.], [3., 4.], [5., 6.]]))
         result_queue.put((rank, local_result))
     except Exception as error:
         result_queue.put((rank, repr(error)))

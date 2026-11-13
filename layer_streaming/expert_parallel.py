@@ -131,15 +131,29 @@ def execute_expert_parallel_gloo(work, run_local, *, coordinator=0):
             if count:
                 dist.send(hidden, dst=peer)
                 dist.send(experts, dst=peer)
-        outputs[rank] = run_local(rank, work.hidden_by_rank[rank],
-                                  work.experts_by_rank[rank])
+        local_error = None
+        try:
+            outputs[rank] = run_local(rank, work.hidden_by_rank[rank],
+                                      work.experts_by_rank[rank])
+        except BaseException as error:
+            local_error = error
+        remote_failures = []
         for peer in range(size):
             if peer == coordinator:
+                continue
+            status = torch.empty(1, dtype=torch.int64)
+            dist.recv(status, src=peer)
+            if int(status[0]):
+                remote_failures.append(peer)
                 continue
             output = torch.empty_like(work.hidden_by_rank[peer])
             if output.numel():
                 dist.recv(output, src=peer)
             outputs[peer] = output
+        if local_error is not None:
+            raise local_error
+        if remote_failures:
+            raise RuntimeError("EP remote ranks failed: {}".format(remote_failures))
         return work.combine(outputs)
     if work is not None:
         raise ValueError("only the EP coordinator may hold dispatch work")
@@ -153,9 +167,17 @@ def execute_expert_parallel_gloo(work, run_local, *, coordinator=0):
     if count:
         dist.recv(hidden, src=coordinator)
         dist.recv(experts, src=coordinator)
-    output = run_local(rank, hidden, experts)
-    if output.shape != hidden.shape or output.dtype != hidden.dtype:
-        raise ValueError("EP local output shape or dtype mismatch")
+    error = None
+    try:
+        output = run_local(rank, hidden, experts)
+        if output.shape != hidden.shape or output.dtype != hidden.dtype:
+            raise ValueError("EP local output shape or dtype mismatch")
+    except BaseException as failure:
+        error = failure
+    dist.send(torch.tensor((int(error is not None),), dtype=torch.int64),
+              dst=coordinator)
+    if error is not None:
+        raise error
     if output.numel():
         dist.send(output.contiguous(), dst=coordinator)
     return None
