@@ -224,6 +224,39 @@ def unpack_pipeline_handoff(handoff, request_ids):
     )
 
 
+def send_pipeline_handoff(transport, edge, handoff, *, step, microbatch):
+    """Send a standard PP handoff as hidden and position Gloo frames."""
+    from .cross_node import ActivationMessage
+
+    if handoff.output_positions is not None:
+        raise ValueError("selected output positions need a separate PP protocol")
+    sequence = transport.next_send[edge]
+    positions = handoff.position_ids.expand(
+        len(handoff.request_ids), -1
+    ).contiguous()
+    transport.send(edge, ActivationMessage(
+        step, microbatch, sequence, handoff.request_ids,
+        handoff.hidden_states,
+    ))
+    transport.send(edge, ActivationMessage(
+        step, microbatch, sequence + 1, handoff.request_ids, positions,
+    ))
+
+
+def receive_pipeline_handoff(transport, edge, *, step, microbatch):
+    """Publish a handoff only after both frames pass shape/order checks."""
+    hidden = transport.receive(edge, step=step, microbatch=microbatch)
+    positions = transport.receive(edge, step=step, microbatch=microbatch)
+    if (hidden.request_ids != positions.request_ids
+            or positions.payload.dtype != torch.long
+            or positions.payload.shape != hidden.payload.shape[:2]
+            or positions.sequence != hidden.sequence + 1):
+        raise ValueError("pipeline handoff frames disagree")
+    return PipelineHandoff(
+        hidden.payload, positions.payload, None, hidden.request_ids,
+    )
+
+
 def run_rank_cpu_stage(rank, plan, executor, weights, *, state=None, input_ids=None):
     """Exercise a rank's global layer units with an existing model executor."""
     # shortcut: direct CPU weight map only; use rank-local runtime slots for GPU transport.

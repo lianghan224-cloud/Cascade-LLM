@@ -153,7 +153,7 @@ class GlooActivationTransport:
     receiver must process each directed edge in sequence.
     """
 
-    _DTYPES = (torch.float32, torch.float16, torch.bfloat16)
+    _DTYPES = (torch.float32, torch.float16, torch.bfloat16, torch.int64)
 
     def __init__(self, edges, max_payload_elements=1_000_000):
         import torch.distributed as dist
