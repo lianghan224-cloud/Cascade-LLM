@@ -75,6 +75,31 @@ def tensor_parallel_linear_cpu(hidden, weight, shards):
     return torch.stack(parts).sum(dim=0)
 
 
+def tensor_parallel_linear_gloo(hidden, weight_shard, shard, *, group=None):
+    """CPU Gloo reference: gather output shards or reduce input shards."""
+    import torch.distributed as dist
+
+    if not dist.is_initialized() or dist.get_backend(group) != "gloo":
+        raise RuntimeError("TP reference requires an initialized Gloo group")
+    size = dist.get_world_size(group)
+    rank = dist.get_rank(group)
+    if (shard.rank != rank or shard.axis not in {0, 1}
+            or shard.stop <= shard.start or weight_shard.ndim != 2
+            or weight_shard.shape[shard.axis] != shard.stop - shard.start
+            or shard.start != rank * (shard.stop - shard.start)):
+        raise ValueError("TP shard does not match local rank or slice")
+    if shard.axis == 0:
+        local = F.linear(hidden, weight_shard).contiguous()
+        parts = [torch.empty_like(local) for _ in range(size)]
+        dist.all_gather(parts, local, group=group)
+        return torch.cat(parts, dim=-1)
+    if hidden.shape[-1] < shard.stop:
+        raise ValueError("TP input does not cover local shard")
+    result = F.linear(hidden[..., shard.start:shard.stop], weight_shard).contiguous()
+    dist.all_reduce(result, group=group)
+    return result
+
+
 def shard_canonical_int4_cpu(spec, packed, scale, shard):
     """Repack a canonical symmetric INT4 shard and slice its scale groups."""
     quant = spec.quantization

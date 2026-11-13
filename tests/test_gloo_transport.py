@@ -17,6 +17,9 @@ from layer_streaming.parallel_topology import (
     pack_pipeline_handoff, receive_pipeline_handoff, send_pipeline_handoff,
     unpack_pipeline_handoff,
 )
+from layer_streaming.tensor_parallel import (
+    TensorParallelShard, tensor_parallel_linear_gloo,
+)
 
 
 def _rank_worker(rank, init_file, result_queue):
@@ -38,16 +41,25 @@ def _rank_worker(rank, init_file, result_queue):
                 torch.ones(2, 3, 4), torch.tensor([[5, 6, 7]]),
             ), (4, 7))
             send_pipeline_handoff(transport, edge, handoff, step=1, microbatch=0)
-            result_queue.put((rank, "sent"))
+            local_result = "sent"
         else:
             empty = transport.receive(edge, step=0, microbatch=0)
             full = transport.receive(edge, step=0, microbatch=1)
             handoff = receive_pipeline_handoff(transport, edge, step=1, microbatch=0)
             state = unpack_pipeline_handoff(handoff, (4, 7))
-            result_queue.put((rank, (
+            local_result = (
                 empty.payload.shape, full.request_ids, full.payload.sum().item(),
                 tuple(state.position_ids.shape), state.position_ids[1].tolist(),
-            )))
+            )
+        hidden = torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+        weight = torch.arange(16, dtype=torch.float32).reshape(4, 4) / 10
+        for axis in (0, 1):
+            start, stop = rank * 2, (rank + 1) * 2
+            shard = TensorParallelShard("linear.weight", rank, axis, start, stop)
+            local_weight = weight[start:stop] if axis == 0 else weight[:, start:stop]
+            actual = tensor_parallel_linear_gloo(hidden, local_weight, shard)
+            torch.testing.assert_close(actual, torch.nn.functional.linear(hidden, weight))
+        result_queue.put((rank, local_result))
     except Exception as error:
         result_queue.put((rank, repr(error)))
     finally:
