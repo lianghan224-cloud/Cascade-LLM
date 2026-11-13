@@ -65,3 +65,69 @@ class RequestKVCacheV1:
 
     def profile_stats(self):
         return self.runtime.profile_stats()
+
+
+class FixedBatchKVCache:
+    """Equal-length request adapter for one shared Transformer work item."""
+
+    def __init__(self, runtime, states):
+        self.runtime = runtime
+        self.states = tuple(states)
+        if not self.states or len({state.request_id for state in self.states}) != len(self.states):
+            raise ValueError("fixed batch requires distinct requests")
+        self._pending_phase = None
+
+    def sequence_length(self):
+        lengths = {state.sequence_length for state in self.states}
+        if len(lengths) != 1:
+            raise ValueError("fixed batch requests have different sequence lengths")
+        return lengths.pop()
+
+    @staticmethod
+    def _flatten(tensor, batch_size, heads):
+        if tensor.ndim != 4 or tensor.shape[0] != batch_size or tensor.shape[1] != heads:
+            raise ValueError("fixed batch tensor must be [batch, head, token, dim]")
+        return tensor.permute(0, 2, 1, 3).reshape(-1, heads, tensor.shape[-1])
+
+    def append_only(self, layer_index, key, value):
+        batch_size = len(self.states)
+        token_count = int(key.shape[2])
+        past = self.sequence_length()
+        if self.states[0].pending_append is not None:
+            past = self.states[0].pending_append.start
+        self._pending_phase = "prefill" if past == 0 or token_count > 1 else "decode"
+        lengths = (token_count,) * batch_size
+        return self.runtime.append(
+            self.states, layer_index,
+            self._flatten(key, batch_size, self.runtime.num_kv_heads),
+            self._flatten(value, batch_size, self.runtime.num_kv_heads),
+            lengths,
+        )
+
+    def attend(self, layer_index, query, kv_groups=1, position_ids=None):
+        batch_size = len(self.states)
+        if int(kv_groups) != self.runtime.num_query_heads // self.runtime.num_kv_heads:
+            raise ValueError("executor KV group count does not match runtime")
+        token_count = int(query.shape[2])
+        positions = None
+        if position_ids is not None:
+            if tuple(position_ids.shape) != (batch_size, token_count):
+                raise ValueError("fixed batch positions must be [batch, token]")
+            positions = tuple(position_ids[index] for index in range(batch_size))
+        result = self.runtime.attend(
+            self.states, layer_index,
+            self._flatten(query, batch_size, self.runtime.num_query_heads),
+            (token_count,) * batch_size,
+            query_positions=positions, causal=True, phase=self._pending_phase,
+        )
+        return result.output.reshape(
+            batch_size, token_count, self.runtime.num_query_heads, self.runtime.head_dim
+        ).permute(0, 2, 1, 3).contiguous()
+
+    def clear(self):
+        for state in self.states:
+            self.runtime.reset(state)
+
+    def close(self):
+        for state in self.states:
+            self.runtime.release(state)

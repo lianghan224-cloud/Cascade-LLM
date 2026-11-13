@@ -1,7 +1,7 @@
 """Cascade-LLM KV Framework V1 public surface."""
 
 from .block_table import LogicalBlockTable
-from .api import RequestKVCacheV1
+from .api import FixedBatchKVCache, RequestKVCacheV1
 from .batch_state import (
     PAGED_BATCH_ABI_VERSION,
     PAGED_BATCH_V2_ABI_VERSION,
@@ -108,6 +108,7 @@ __all__ = [
     "KVPerformanceReport",
     "KVQualificationReport",
     "RequestKVCacheV1",
+    "FixedBatchKVCache",
     "RequestKVState",
     "RequestLifecycleState",
     "ResourceDrift",
