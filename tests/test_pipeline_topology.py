@@ -1,7 +1,16 @@
 import unittest
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from unittest.mock import patch
+
+import torch
+from safetensors.torch import save_file
 
 from layer_streaming import ExecutionPolicy, LlamaModelAdapter
-from layer_streaming.parallel_topology import plan_pipeline_ranks
+from layer_streaming.parallel_topology import (
+    load_rank_weight_tensors, plan_pipeline_ranks,
+)
+from test_checkpoint_manifest import expected_tensors
 from test_plan import tiny_config
 
 
@@ -37,6 +46,27 @@ class PipelineTopologyTest(unittest.TestCase):
         ranks = plan_pipeline_ranks(plan, range(2))
         self.assertIn("model.embed_tokens.weight", ranks[-1].weight_names)
         self.assertIn("lm_head.weight", ranks[-1].weight_names)
+
+    def test_rank_loads_only_owned_tensors_after_metadata_validation(self):
+        plan = LlamaModelAdapter().build_execution_plan(
+            tiny_config(num_hidden_layers=2), ExecutionPolicy(vocab_chunk_bytes=4096)
+        )
+        ranks = plan_pipeline_ranks(plan, ("cpu:0", "cpu:1"))
+        tensors = expected_tensors(plan.weights.values())
+        with TemporaryDirectory() as directory:
+            filename = Path(directory) / "model.safetensors"
+            save_file(tensors, str(filename))
+            for rank in ranks:
+                loaded = load_rank_weight_tensors(directory, plan, rank)
+                self.assertEqual(set(loaded), set(rank.weight_names))
+                self.assertTrue(all(torch.equal(loaded[name], tensors[name])
+                                    for name in loaded))
+            tensors["model.layers.1.self_attn.q_proj.weight"] = torch.zeros(1)
+            save_file(tensors, str(filename))
+            with patch("layer_streaming.parallel_topology.safe_open") as opening:
+                with self.assertRaisesRegex(ValueError, "shape conflicts"):
+                    load_rank_weight_tensors(directory, plan, ranks[1])
+                opening.assert_not_called()
 
 
 if __name__ == "__main__":

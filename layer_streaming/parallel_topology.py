@@ -3,6 +3,10 @@
 from dataclasses import dataclass
 import re
 
+from safetensors import safe_open
+
+from .checkpoint import CheckpointManifest
+
 
 _LAYER_NAME = re.compile(r"^model\.layers\.(\d+)\.")
 
@@ -71,3 +75,24 @@ def plan_pipeline_ranks(plan, devices):
                                          if first <= unit.layer_id < last),
         ))
     return tuple(result)
+
+
+def load_rank_weight_tensors(checkpoint, plan, rank):
+    """Validate the complete index, then read only this rank's physical tensors."""
+    names = set(rank.weight_names)
+    if not names <= set(plan.weights):
+        raise ValueError("rank references weights outside execution plan")
+    manifest = CheckpointManifest.from_path(checkpoint, aliases=plan.aliases)
+    manifest.validate(
+        (plan.weights[name] for name in names), allow_extra=True
+    ).raise_for_error()
+    by_file = {}
+    for name in names:
+        if plan.weights[name].alias_of is None:
+            by_file.setdefault(manifest.tensors[name].file, []).append(name)
+    tensors = {}
+    for filename, file_names in by_file.items():
+        with safe_open(filename, framework="pt", device="cpu") as source:
+            for name in file_names:
+                tensors[name] = source.get_tensor(name)
+    return tensors
