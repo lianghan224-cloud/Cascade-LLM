@@ -1,5 +1,8 @@
 from dataclasses import dataclass
+from contextlib import nullcontext
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from layer_streaming.moe import (
     ExpertCache,
@@ -252,6 +255,62 @@ class ExpertCacheTest(unittest.TestCase):
         self.assertEqual(schedule.tickets, (ticket,))
         self.manager.rollback_inflight(self.keys[0])
         cache.rollback_reservation(self.keys[0])
+
+    def test_single_cache_slot_advances_misses_after_use_event(self):
+        cache = self._cache(1)
+        events = []
+
+        class Event:
+            done = False
+
+            def record(self, stream):
+                return None
+
+            def query(self):
+                return self.done
+
+            def synchronize(self):
+                events.append("wait")
+                self.done = True
+
+        class Engine:
+            profile = False
+            compute_stream = object()
+            _compute_timing_pairs = []
+
+            def __init__(self):
+                self.cache = cache
+                self._tickets = {}
+
+            def submit(self, key, unit):
+                cache.reserve(key, unit.transfer_bytes)
+                cache.residency.mark_inflight(key)
+                ticket = SimpleNamespace(key=key, unit=unit, ready_event=Event())
+                self._tickets[key] = ticket
+                events.append(("submit", key))
+                return ticket
+
+            def activate(self, ticket):
+                cache.residency.mark_ready(ticket.key, location="slot")
+                cache.mark_ready(ticket.key, location="slot")
+                self._tickets.pop(ticket.key)
+                return "slot"
+
+        engine = Engine()
+        scheduler = ExpertScheduler(
+            engine, lambda key: SimpleNamespace(transfer_bytes=10)
+        )
+        schedule = scheduler.build_schedule(0, (0, 1))
+        self.assertEqual(len(schedule.tickets), 1)
+        with patch("torch.cuda.stream", side_effect=lambda stream: nullcontext()), patch(
+            "torch.cuda.Event", side_effect=lambda **kwargs: Event()
+        ):
+            results = scheduler.execute(schedule, lambda key, views: key.expert_id)
+        self.assertEqual(results, {self.keys[0]: 0, self.keys[1]: 1})
+        self.assertEqual(events, [
+            ("submit", self.keys[0]), "wait", ("submit", self.keys[1]),
+        ])
+        self.assertEqual(cache.stats()["used_bytes"], 10)
 
 
 @dataclass

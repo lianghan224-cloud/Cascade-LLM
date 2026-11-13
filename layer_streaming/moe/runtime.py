@@ -369,9 +369,15 @@ class ExpertScheduler:
                 else:
                     missing.append(key)
             for key in missing:
-                tickets.append(
-                    self.transfer_engine.submit(key, self.unit_lookup(key))
-                )
+                unit = self.unit_lookup(key)
+                try:
+                    tickets.append(self.transfer_engine.submit(key, unit))
+                except MemoryError:
+                    # Earlier tickets and pinned hits must compute before this
+                    # cache slot can be reused. Keep the miss in FIFO order.
+                    if unit.transfer_bytes > self.cache.capacity_bytes:
+                        raise
+                    break
         except BaseException:
             self._cancel_tickets(tickets)
             for key in resident:
@@ -384,13 +390,15 @@ class ExpertScheduler:
     def execute(self, schedule, compute_expert):
         """Compute hits first, then each miss as its own event becomes ready."""
         results = {}
+        tickets = list(schedule.tickets)
+        pinned = set(schedule.resident_keys)
         try:
-            return self._execute_pinned(schedule, compute_expert, results)
+            return self._execute_pinned(schedule, compute_expert, results, tickets, pinned)
         except BaseException:
-            self._cancel_tickets(schedule.tickets)
+            self._cancel_tickets(tickets)
             raise
         finally:
-            for key in schedule.resident_keys:
+            for key in pinned:
                 self.cache.residency.unpin(key)
 
     def cancel(self, schedule):
@@ -410,7 +418,14 @@ class ExpertScheduler:
             engine.arena.free(ticket.key)
             engine._tickets.pop(ticket.key, None)
 
-    def _execute_pinned(self, schedule, compute_expert, results):
+    def _wait_for_reusable_slot(self):
+        for key in tuple(self.cache.entries):
+            record = self.cache.residency.require(key)
+            event = record.last_use_event
+            if event is not None and not record.use_count and not record.pin_count:
+                event.synchronize()
+
+    def _execute_pinned(self, schedule, compute_expert, results, tickets, pinned):
         for key in schedule.resident_keys:
             unit = self.unit_lookup(key)
             self.cache.acquire(key)
@@ -429,7 +444,15 @@ class ExpertScheduler:
                 event = torch.cuda.Event(enable_timing=False)
                 event.record(self.transfer_engine.compute_stream)
                 self.cache.release(key, event=event)
-        for ticket in schedule.tickets:
+                self.cache.residency.unpin(key)
+                pinned.remove(key)
+        prefetched = {ticket.key: ticket for ticket in schedule.tickets}
+        for key in schedule.missing_keys:
+            ticket = prefetched.get(key)
+            if ticket is None:
+                self._wait_for_reusable_slot()
+                ticket = self.transfer_engine.submit(key, self.unit_lookup(key))
+                tickets.append(ticket)
             views = self.transfer_engine.activate(ticket)
             self.cache.acquire(ticket.key)
             try:
