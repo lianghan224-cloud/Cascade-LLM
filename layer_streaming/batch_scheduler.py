@@ -63,7 +63,7 @@ class ContinuousBatchScheduler:
                 raise RuntimeError("batch admission queue is full")
             if request_id in self.requests:
                 raise ValueError("duplicate batch request ID")
-            if pages_for_tokens(len(prompt) + config.max_new_tokens, pool.page_size) > pool.page_count - pool.reserved_free_pages:
+            if pages_for_tokens(len(prompt) + config.max_new_tokens, self.kv_runtime.page_size) > pool.page_count - pool.reserved_free_pages:
                 raise ValueError("request exceeds total KV page budget")
             if config.top_k > self.executor.top_k:
                 raise ValueError("request top_k exceeds executor top_k")
@@ -82,13 +82,13 @@ class ContinuousBatchScheduler:
             pool = self.kv_runtime.page_pool
             while self.queued and len(self.active) < self.max_active:
                 unallocated = sum(
-                    pages_for_tokens(item.capacity_tokens, pool.page_size)
+                    pages_for_tokens(item.capacity_tokens, self.kv_runtime.page_size)
                     - len(item.state.block_table.handles)
                     for item in self.active
                 )
                 head = self.queued[0]
                 decision = decide_admission(
-                    head.capacity_tokens, pool.page_size, pool.free_pages,
+                    head.capacity_tokens, self.kv_runtime.page_size, pool.free_pages,
                     pool.reserved_free_pages + unallocated,
                 )
                 if not decision.admitted:

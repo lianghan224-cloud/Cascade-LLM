@@ -6,12 +6,17 @@ import unittest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from layer_streaming import Llama31DecodeExecutor, run_batch_work_item
+from layer_streaming import (
+    ContinuousBatchScheduler, Llama31DecodeExecutor, SamplingConfig,
+    run_batch_work_item,
+)
 from layer_streaming.kv import PagedKVRuntime, RaggedBatchKVCache
 from layer_streaming.llama31 import MATRIX_ORDER
 
 
 class ResidentCPUModelRuntime:
+    device = torch.device("cpu")
+
     def __init__(self, weights):
         self.weights = weights
         self.calls = 0
@@ -33,6 +38,51 @@ class ResidentWeights(dict):
 
 
 class TinyRaggedBatchE2ETest(unittest.TestCase):
+    def test_scheduler_mixes_chunked_prefill_with_decode(self):
+        torch.manual_seed(31)
+        config = LlamaConfig(
+            hidden_size=16, intermediate_size=32, num_attention_heads=4,
+            num_key_value_heads=2, num_hidden_layers=1, vocab_size=32,
+            max_position_embeddings=64,
+        )
+        reference = LlamaForCausalLM(config).to(torch.bfloat16).eval()
+        weights = ResidentWeights(reference.state_dict())
+        prompts = ((1, 2), (3, 4, 5))
+        with PagedKVRuntime(
+            layer_count=1, num_query_heads=4, num_kv_heads=2, head_dim=4,
+            page_count=2, page_size=16, dtype=torch.bfloat16,
+            device="cpu", allow_reference=True,
+        ) as kv:
+            executor = Llama31DecodeExecutor(
+                config, weights, kv_cache=SimpleNamespace(sequence_length=lambda: 0),
+                top_k=3,
+            )
+            runtime = ResidentCPUModelRuntime(weights)
+            scheduler = ContinuousBatchScheduler(
+                kv, executor, runtime, prefill_chunk_tokens=2,
+            )
+            sampling = SamplingConfig(top_k=3, max_new_tokens=2)
+            for index, prompt in enumerate(prompts, 1):
+                scheduler.submit(index, prompt, sampling)
+            try:
+                with torch.inference_mode():
+                    for _ in range(5):
+                        scheduler.step()
+                        if all(item.status == "finished" for item in scheduler.requests.values()):
+                            break
+                    self.assertTrue(all(item.status == "finished" for item in scheduler.requests.values()))
+                    for index, prompt in enumerate(prompts, 1):
+                        serial = list(prompt)
+                        expected = []
+                        for _ in range(2):
+                            token = int(reference(torch.tensor([serial])).logits[0, -1].argmax())
+                            expected.append(token)
+                            serial.append(token)
+                        self.assertEqual(scheduler.requests[index].generated, expected)
+                self.assertEqual(kv.page_pool.allocated_pages, 0)
+            finally:
+                executor.close()
+
     def test_ragged_prefill_and_decode_match_serial_model(self):
         torch.manual_seed(23)
         config = LlamaConfig(

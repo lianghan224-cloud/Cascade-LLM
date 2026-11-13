@@ -15,6 +15,7 @@ class FakeKVRuntime:
     selection = SimpleNamespace(name="dense")
 
     def __init__(self, pages=8):
+        self.page_size = 2
         self.page_pool = SimpleNamespace(
             page_count=pages, page_size=2, free_pages=pages,
             reserved_free_pages=0,
