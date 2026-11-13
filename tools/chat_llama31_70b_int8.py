@@ -18,6 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from layer_streaming import (  # noqa: E402
+    GenerationSession,
     Int8DoubleBufferRuntime,
     Int8ResidentDeviceArena,
     Llama31DecodeExecutor,
@@ -31,7 +32,6 @@ from layer_streaming import (  # noqa: E402
     create_int8_weight_store,
     first_stop_string,
     render_chat_prompt,
-    select_next_token,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
 from layer_streaming.policy_resolution import (  # noqa: E402
@@ -363,33 +363,6 @@ class ChatSession:
         removed = self.undo()
         return removed[0]["content"]
 
-    def _model_step(self, input_ids, token_history, banned_token_ids):
-        started = time.perf_counter()
-        state = self.executor.begin(input_ids)
-        state = self.runtime.run(self.executor, state)
-        state = self.executor.finish(state)
-        next_token = select_next_token(
-            state.topk_values,
-            state.topk_indices,
-            temperature=self.sampling.temperature,
-            top_p=self.sampling.top_p,
-            min_p=self.sampling.min_p,
-            repetition_penalty=self.sampling.repetition_penalty,
-            presence_penalty=self.sampling.presence_penalty,
-            frequency_penalty=self.sampling.frequency_penalty,
-            token_history=token_history,
-            repetition_window=self.sampling.repetition_window,
-            banned_token_ids=banned_token_ids,
-            generator=self.generator,
-        )
-        torch.cuda.synchronize(self.device)
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        self._runtime_profiles.append(dict(self.runtime.last_profile or {}))
-        vocab_runtime = self.executor.vocab_runtime
-        if vocab_runtime is not None:
-            self._vocab_profiles.append(vocab_runtime.profile_stats())
-        return next_token, elapsed_ms
-
     def ask(self, user_text, stream=True):
         user_text = user_text.strip()
         if not user_text:
@@ -409,8 +382,16 @@ class ChatSession:
         # and GPU streaming buffers resident.
         self.executor.kv_cache.clear()
         current = rendered.input_ids.to(self.device)
+        generation = GenerationSession(
+            self.executor,
+            self.runtime,
+            self.sampling,
+            eos_token_ids=(),
+            stop_token_ids=self.stop_token_ids,
+            generator=self.generator,
+            input_device=self.device,
+        )
         generated = []
-        token_history = rendered.input_ids.reshape(-1).tolist()
         token_latencies_ms = []
         self._runtime_profiles = []
         self._vocab_profiles = []
@@ -422,24 +403,23 @@ class ChatSession:
 
         try:
             with torch.inference_mode():
-                for _ in range(self.sampling.max_new_tokens):
-                    banned = (
-                        self.stop_token_ids
-                        if len(generated) < self.sampling.min_new_tokens
-                        else ()
-                    )
-                    next_token, elapsed_ms = self._model_step(
-                        current,
-                        token_history,
-                        banned,
-                    )
+                for index in range(self.sampling.max_new_tokens):
+                    started = time.perf_counter()
+                    if index == 0:
+                        generation.prefill(current)
+                    next_token = generation.decode_one()
+                    torch.cuda.synchronize(self.device)
+                    elapsed_ms = (time.perf_counter() - started) * 1000.0
                     token_id = int(next_token.item())
                     token_latencies_ms.append(elapsed_ms)
+                    self._runtime_profiles.append(dict(self.runtime.last_profile or {}))
+                    vocab_runtime = self.executor.vocab_runtime
+                    if vocab_runtime is not None:
+                        self._vocab_profiles.append(vocab_runtime.profile_stats())
                     if token_id in self.stop_token_ids:
                         stop_reason = "eos"
                         break
                     generated.append(token_id)
-                    token_history.append(token_id)
                     decoded = self.tokenizer.decode(
                         generated,
                         skip_special_tokens=True,
@@ -457,7 +437,6 @@ class ChatSession:
                             break
                     if renderer is not None:
                         renderer.update(decoded)
-                    current = next_token
         except BaseException:
             self.messages = previous_messages
             self.executor.kv_cache.clear()
