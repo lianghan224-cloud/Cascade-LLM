@@ -144,3 +144,83 @@ class MockCrossNodeTransport:
             for queue in self.pending.values():
                 queue.clear()
             self.condition.notify_all()
+
+
+class GlooActivationTransport:
+    """CPU point-to-point transport over an initialized Gloo process group.
+
+    The process group owns the blocking-operation timeout. One sender and one
+    receiver must process each directed edge in sequence.
+    """
+
+    _DTYPES = (torch.float32, torch.float16, torch.bfloat16)
+
+    def __init__(self, edges, max_payload_elements=1_000_000):
+        import torch.distributed as dist
+
+        if not dist.is_initialized() or dist.get_backend() != "gloo":
+            raise RuntimeError("GlooActivationTransport requires an initialized Gloo group")
+        self.dist = dist
+        self.edges = frozenset(edges)
+        self.max_payload_elements = int(max_payload_elements)
+        if self.max_payload_elements < 1:
+            raise ValueError("max_payload_elements must be positive")
+        self.next_send = {edge: 0 for edge in self.edges}
+        self.next_receive = {edge: 0 for edge in self.edges}
+
+    def _check(self, edge, rank):
+        if edge not in self.edges:
+            raise ValueError("message uses unplanned cross-node link")
+        if self.dist.get_rank() != rank:
+            raise ValueError("process rank does not own link endpoint")
+
+    def send(self, edge, message):
+        self._check(edge, edge.source_rank)
+        payload = message.payload
+        if (not isinstance(payload, torch.Tensor) or payload.device.type != "cpu"
+                or payload.ndim not in {2, 3} or payload.dtype not in self._DTYPES
+                or payload.shape[0] != len(message.request_ids)
+                or payload.numel() > self.max_payload_elements
+                or any(size < 1 for size in payload.shape[1:])
+                or min(message.step, message.microbatch, message.sequence) < 0
+                or message.sequence != self.next_send[edge]):
+            raise ValueError("invalid or out-of-order activation message")
+        shape = tuple(payload.shape)
+        header = torch.tensor((
+            message.step, message.microbatch, message.sequence,
+            shape[0], len(shape), shape[1], shape[2] if len(shape) == 3 else 1,
+            self._DTYPES.index(payload.dtype),
+        ), dtype=torch.int64)
+        ids = torch.tensor(message.request_ids, dtype=torch.int64)
+        self.dist.send(header, dst=edge.target_rank)
+        if ids.numel():
+            self.dist.send(ids, dst=edge.target_rank)
+        if payload.numel():
+            self.dist.send(payload.contiguous(), dst=edge.target_rank)
+        self.next_send[edge] += 1
+
+    def receive(self, edge, *, step, microbatch):
+        self._check(edge, edge.target_rank)
+        header = torch.empty(8, dtype=torch.int64)
+        self.dist.recv(header, src=edge.source_rank)
+        got_step, got_microbatch, sequence, count, ndim, d1, d2, dtype_code = (
+            int(item) for item in header
+        )
+        if (got_step != step or got_microbatch != microbatch
+                or sequence != self.next_receive[edge]
+                or count < 0 or ndim not in {2, 3} or d1 < 1 or d2 < 1
+                or dtype_code not in range(len(self._DTYPES))
+                or count * d1 * d2 > self.max_payload_elements):
+            raise ValueError("invalid or out-of-order activation header")
+        ids = torch.empty(count, dtype=torch.int64)
+        if count:
+            self.dist.recv(ids, src=edge.source_rank)
+        shape = (count, d1) if ndim == 2 else (count, d1, d2)
+        payload = torch.empty(shape, dtype=self._DTYPES[dtype_code])
+        if payload.numel():
+            self.dist.recv(payload, src=edge.source_rank)
+        self.next_receive[edge] += 1
+        return ActivationMessage(
+            got_step, got_microbatch, sequence,
+            tuple(int(item) for item in ids), payload,
+        )
