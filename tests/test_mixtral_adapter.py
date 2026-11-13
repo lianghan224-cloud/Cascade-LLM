@@ -9,6 +9,7 @@ from transformers.models.mixtral.modeling_mixtral import MixtralSparseMoeBlock
 
 from layer_streaming import ExecutionPolicy, adapter_for_config
 from layer_streaming.moe.adapters import MixtralModelAdapter
+from layer_streaming.parallel_topology import plan_pipeline_ranks
 from layer_streaming.moe import (
     ExpertDispatcher, ExpertWeights, MoEFFN, NaiveExpertBackend, Router,
 )
@@ -83,6 +84,33 @@ class MixtralAdapterTest(unittest.TestCase):
         actual, routing, _ = runtime(hidden)
         torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
         torch.testing.assert_close(routing.router_logits.reshape(logits.shape), logits)
+
+    def test_two_pipeline_rank_experts_match_serial_hf_cpu(self):
+        torch.manual_seed(37)
+        config = tiny_mixtral(num_hidden_layers=2)
+        adapter = MixtralModelAdapter()
+        sidecar = adapter.build_moe_plan(config, ExecutionPolicy(vocab_chunk_bytes=4096))
+        ranks = plan_pipeline_ranks(sidecar.execution_plan, ("cpu:0", "cpu:1"))
+        references = [MixtralSparseMoeBlock(config).float() for _ in ranks]
+        hidden = torch.randn(1, 2, config.hidden_size)
+        expected = hidden
+        for reference in references:
+            expected = reference(expected)[0]
+        actual = hidden
+        for rank, reference in zip(ranks, references):
+            self.assertEqual(rank.kv_layer_ids, (rank.rank,))
+            moe = replace(sidecar.moe_config, router_dtype="float32")
+            weights = {
+                index: ExpertWeights(expert.w1.weight, expert.w3.weight,
+                                     expert.w2.weight)
+                for index, expert in enumerate(reference.experts)
+            }
+            runtime = MoEFFN(
+                Router(moe, reference.gate.weight),
+                ExpertDispatcher(moe.num_experts), NaiveExpertBackend(), weights,
+            )
+            actual = runtime(actual)[0]
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
 
 
 if __name__ == "__main__":
