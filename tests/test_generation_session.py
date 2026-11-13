@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -288,6 +289,49 @@ class GenerationSessionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not extend"):
             session.prefill_messages([])
         session.close()
+
+    def test_cancel_waits_for_chat_prefix_and_prefill_transaction(self):
+        tokenizer = FakeTokenizer()
+        tokenizer.rendered = [1, 20, 21]
+        session = GenerationSession(
+            FakeExecutor(), FakeModelRuntime(), tokenizer=tokenizer
+        )
+        started = threading.Event()
+        resume = threading.Event()
+        cancelled = threading.Event()
+        errors = []
+        original = tokenizer.apply_chat_template
+
+        def blocking_render(*args, **kwargs):
+            started.set()
+            if not resume.wait(2):
+                raise TimeoutError("chat render did not resume")
+            return original(*args, **kwargs)
+
+        def prefill():
+            try:
+                session.prefill_messages([{"role": "user", "content": "one"}])
+            except BaseException as error:
+                errors.append(error)
+
+        def cancel():
+            session.cancel()
+            cancelled.set()
+
+        with patch.object(tokenizer, "apply_chat_template", side_effect=blocking_render):
+            first = threading.Thread(target=prefill)
+            second = threading.Thread(target=cancel)
+            first.start()
+            self.assertTrue(started.wait(1))
+            second.start()
+            self.assertFalse(cancelled.wait(0.05))
+            resume.set()
+            first.join(2)
+            second.join(2)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(session.state, GenerationSessionState.CANCELLED)
+        self.assertEqual(session.kv_cache.clear_calls, 1)
 
     def test_reset_cancel_close_idempotence_and_illegal_transitions(self):
         session, executor, _ = self.make_session(eos=())

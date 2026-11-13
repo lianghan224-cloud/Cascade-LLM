@@ -247,6 +247,11 @@ class GenerationSession:
         turn. A prefix mismatch is rejected instead of silently recomputing KV.
         """
 
+        with self._lifecycle_lock:
+            return self._prefill_messages_locked(messages)
+
+    def _prefill_messages_locked(self, messages):
+
         self._ensure_open()
         self._ensure_not_streaming("prefill messages")
         if self.tokenizer is None:
