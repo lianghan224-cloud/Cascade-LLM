@@ -95,6 +95,47 @@ class SSEServiceTest(unittest.TestCase):
             server.server_close()
             worker.join(timeout=2)
 
+    def test_text_prompt_uses_tokenizer_and_streams_cumulative_text(self):
+        class TinyTokenizer:
+            def encode(self, prompt, add_special_tokens=True):
+                return [1, 2] if prompt == "hello" and add_special_tokens else []
+
+            def decode(self, tokens, skip_special_tokens=True):
+                return "".join({5: "a", 2: "b"}[token] for token in tokens)
+
+        service, kv = self.service()
+        service.tokenizer = TinyTokenizer()
+        server = make_http_server(service)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+
+        def work(executor, runtime, request_ids, tokens, positions):
+            for state, submitted in zip(executor.kv_cache.states, tokens):
+                state.sequence_length += len(submitted)
+            return {request_id: (torch.tensor([2.0, 1.0]), torch.tensor([5, 2]))
+                    for request_id in request_ids}
+
+        try:
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            connection.request("POST", "/v1/generate", body=json.dumps({
+                "request_id": 9, "prompt": "hello",
+                "sampling": {"top_k": 1, "max_new_tokens": 2},
+            }), headers={"Content-Type": "application/json"})
+            with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+                response = connection.getresponse()
+                body = response.read()
+            self.assertEqual(response.status, 200)
+            self.assertIn(b'"text":"a"', body)
+            self.assertEqual(kv.released, [9])
+            self.assertEqual(service.generated, {})
+            connection.close()
+            with self.assertRaisesRegex(ValueError, "require a tokenizer"):
+                StreamingBatchService(service.scheduler).encode_prompt("hello")
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

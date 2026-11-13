@@ -15,9 +15,11 @@ def sse_event(event, value):
 
 
 class StreamingBatchService:
-    def __init__(self, scheduler):
+    def __init__(self, scheduler, tokenizer=None):
         self.scheduler = scheduler
+        self.tokenizer = tokenizer
         self.streams = {}
+        self.generated = {}
         self.completed = set()
         self.lock = RLock()
 
@@ -27,7 +29,18 @@ class StreamingBatchService:
                 raise ValueError("duplicate stream request ID")
             request = self.scheduler.submit(request_id, prompt_tokens, **kwargs)
             self.streams[request_id] = Queue()
+            self.generated[request_id] = []
             return request
+
+    def encode_prompt(self, prompt):
+        if self.tokenizer is None:
+            raise ValueError("text prompts require a tokenizer")
+        if not isinstance(prompt, str) or not prompt:
+            raise ValueError("prompt must be non-empty text")
+        tokens = self.tokenizer.encode(prompt, add_special_tokens=True)
+        if not tokens:
+            raise ValueError("tokenizer produced an empty prompt")
+        return tokens
 
     def cancel(self, request_id):
         with self.lock:
@@ -50,7 +63,13 @@ class StreamingBatchService:
             for request_id, token in emitted.items():
                 queue = self.streams.get(request_id)
                 if queue is not None and token is not None:
-                    queue.put(("token", {"request_id": request_id, "token_id": token}))
+                    value = {"request_id": request_id, "token_id": token}
+                    if self.tokenizer is not None:
+                        self.generated[request_id].append(int(token))
+                        value["text"] = self.tokenizer.decode(
+                            self.generated[request_id], skip_special_tokens=True
+                        )
+                    queue.put(("token", value))
             for request_id, queue in self.streams.items():
                 if request_id in self.completed:
                     continue
@@ -88,11 +107,12 @@ class StreamingBatchService:
                 self.cancel(request_id)
             with self.lock:
                 self.streams.pop(request_id, None)
+                self.generated.pop(request_id, None)
                 self.completed.discard(request_id)
 
 
 def make_http_server(service, host="127.0.0.1", port=0):
-    """Create a local token-ID SSE endpoint; caller owns server lifetime."""
+    """Create a local SSE endpoint; caller owns server lifetime."""
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -107,9 +127,14 @@ def make_http_server(service, host="127.0.0.1", port=0):
                     raise ValueError("request body size must be 1..65536 bytes")
                 body = json.loads(self.rfile.read(size))
                 request_id = int(body["request_id"])
-                prompt = body["prompt_tokens"]
-                if not isinstance(prompt, list):
-                    raise ValueError("prompt_tokens must be a list")
+                if ("prompt" in body) == ("prompt_tokens" in body):
+                    raise ValueError("provide exactly one of prompt or prompt_tokens")
+                if "prompt" in body:
+                    prompt = service.encode_prompt(body["prompt"])
+                else:
+                    prompt = body["prompt_tokens"]
+                    if not isinstance(prompt, list):
+                        raise ValueError("prompt_tokens must be a list")
                 sampling = SamplingConfig(**body.get("sampling", {})).validate()
                 service.submit(
                     request_id, prompt, sampling=sampling,
