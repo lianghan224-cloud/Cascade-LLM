@@ -28,7 +28,7 @@ from layer_streaming import (  # noqa: E402
     BenchmarkResult,
     BenchmarkSuiteReport,
     ExecutionPolicy,
-    KVCacheManager,
+    PagedKVRuntime,
     Llama31DecodeExecutor,
     MemoryPlanner,
     MixedDtypeRuntime,
@@ -43,6 +43,7 @@ from layer_streaming import (  # noqa: E402
     median_metrics,
     metric_variability,
 )
+from layer_streaming.kv.api import RequestKVCacheV1
 
 
 BACKEND_FOR_FORMAT = {
@@ -235,23 +236,18 @@ def execute_request(
     config,
     args,
 ):
-    handle = manager.allocate(
-        args.prefill_tokens + args.decode_tokens
-    )
-    cache = manager.bind(handle)
-    executor = Llama31DecodeExecutor(
-        config,
-        resident,
-        vocab_runtime=vocab,
-        kv_cache=cache,
-        top_k=min(10, config.vocab_size),
-        return_full_logits=False,
-        kv_dtype=compute_dtype(runtime.plan),
-    )
+    state = manager.create_request(args.prefill_tokens + args.decode_tokens)
+    cache = RequestKVCacheV1(manager, state)
+    executor = None
     profiles = []
     vocab_profiles = []
     decode_latencies = []
     try:
+        executor = Llama31DecodeExecutor(
+            config, resident, vocab_runtime=vocab, kv_cache=cache,
+            top_k=min(10, config.vocab_size), return_full_logits=False,
+            kv_dtype=compute_dtype(runtime.plan),
+        )
         prompt = torch.tensor(
             [
                 [
@@ -306,9 +302,10 @@ def execute_request(
             )
         del state
     finally:
-        executor.close()
+        if executor is not None:
+            executor.close()
         cache.close()
-    if manager.allocated_blocks:
+    if manager.page_pool.allocated_pages:
         raise RuntimeError("benchmark request leaked KV blocks")
     return profiles, vocab_profiles, ttft_ms, decode_latencies
 
@@ -560,15 +557,15 @@ def benchmark_case(case, config, adapter, args):
                 )
             )
             manager = resources.enter_context(
-                KVCacheManager(
+                PagedKVRuntime(
                     layer_count=config.num_hidden_layers,
-                    num_key_value_heads=config.num_key_value_heads,
+                    num_query_heads=config.num_attention_heads,
+                    num_kv_heads=config.num_key_value_heads,
                     head_dim=(
                         config.hidden_size // config.num_attention_heads
                     ),
-                    total_blocks=blocks,
-                    block_size=args.kv_block_size,
-                    max_batch_size=1,
+                    page_count=blocks,
+                    page_size=args.kv_block_size,
                     dtype=compute_dtype(plan),
                     device=args.device,
                 )

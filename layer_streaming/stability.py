@@ -133,9 +133,17 @@ def capture_resource_snapshot(
 ):
     runtime_stats = runtime.resource_stats() if runtime is not None else {}
     store_stats = store.resource_stats() if store is not None else {}
-    kv_stats = (
-        kv_manager.resource_stats() if kv_manager is not None else {}
-    )
+    if kv_manager is None:
+        kv_stats = {}
+    elif hasattr(kv_manager, "resource_stats"):
+        kv_stats = kv_manager.resource_stats()
+    else:
+        profile = kv_manager.profile_stats()
+        kv_stats = {
+            "total_blocks": profile["kv_pool_total_pages"],
+            "allocated_blocks": profile["kv_pool_allocated_pages"],
+            "active_handles": profile["active_requests"],
+        }
     vocab_stats = (
         vocab_runtime.resource_stats()
         if vocab_runtime is not None

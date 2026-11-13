@@ -11,6 +11,8 @@ from layer_streaming import (
     capture_resource_snapshot,
 )
 from layer_streaming.experimental import KVCacheManager
+from layer_streaming.kv.api import RequestKVCacheV1
+from layer_streaming.kv.runtime import PagedKVRuntime
 
 
 def snapshot(index, latency, *, allocated=100, reserved=200, pinned=300):
@@ -101,6 +103,24 @@ class StabilityTest(unittest.TestCase):
         self.assertEqual(after.kv_active_handles, 0)
         manager.close()
         manager.close()
+
+    def test_paged_kv_snapshot_tracks_request_release(self):
+        with PagedKVRuntime(
+            layer_count=1, num_query_heads=1, num_kv_heads=1,
+            head_dim=4, page_count=4, page_size=16,
+            dtype=torch.float32, device="cpu", allow_reference=True,
+        ) as manager:
+            state = manager.create_request(17)
+            cache = RequestKVCacheV1(manager, state)
+            tensor = torch.zeros((1, 1, 17, 4), dtype=torch.float32)
+            cache.append_only(0, tensor, tensor)
+            during = capture_resource_snapshot(0, 0, kv_manager=manager)
+            cache.close()
+            after = capture_resource_snapshot(1, 0, kv_manager=manager)
+            self.assertEqual(during.kv_allocated_blocks, 2)
+            self.assertEqual(during.kv_active_handles, 1)
+            self.assertEqual(after.kv_allocated_blocks, 0)
+            self.assertEqual(after.kv_active_handles, 0)
 
 
 if __name__ == "__main__":

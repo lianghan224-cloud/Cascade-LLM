@@ -20,8 +20,7 @@ jobs:
           set +a
           python -m pip install --upgrade "pip==${PIP_VERSION}" "setuptools==${SETUPTOOLS_VERSION}" "wheel==${WHEEL_VERSION}"
           python -m pip install "torch==${PYTORCH_VERSION}" --index-url https://download.pytorch.org/whl/cpu
-          grep -v '^torch==' requirements.lock > /tmp/cascade-requirements.lock
-          python -m pip install -r /tmp/cascade-requirements.lock
+          python -m pip install -r requirements.cpu.lock
           python -m pip install --no-deps --no-build-isolation --editable .
           python -m pip check
       - name: Run unit tests

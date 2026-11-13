@@ -1,0 +1,28 @@
+
+# Runtime roots and their direct transitive dependencies. Versions are updated
+# only together with docker/versions.env and a container regression run.
+transformers==${TRANSFORMERS_VERSION}
+safetensors==${SAFETENSORS_VERSION}
+huggingface-hub==${HUGGINGFACE_HUB_VERSION}
+tokenizers==0.20.3
+accelerate==0.34.2
+numpy==1.24.4
+psutil==7.2.2
+sentencepiece==0.2.0
+PyYAML==6.0.3
+requests==2.32.4
+regex==2024.11.6
+tqdm==4.69.1
+filelock==3.16.1
+fsspec==2025.3.0
+packaging==26.2
+typing-extensions==4.13.2
+MarkupSafe==2.1.5
+certifi==2026.7.22
+charset-normalizer==3.4.9
+idna==3.15
+Jinja2==3.1.6
+mpmath==1.3.0
+networkx==3.1
+sympy==1.13.3
+urllib3==2.2.3

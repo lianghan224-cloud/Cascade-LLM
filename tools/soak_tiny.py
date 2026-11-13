@@ -20,7 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from layer_streaming import (  # noqa: E402
     ExecutionPolicy,
-    KVCacheManager,
+    PagedKVRuntime,
     Llama31DecodeExecutor,
     MixedDtypeRuntime,
     MixedResidentDeviceArena,
@@ -32,6 +32,7 @@ from layer_streaming import (  # noqa: E402
     analyze_stability,
     capture_resource_snapshot,
 )
+from layer_streaming.kv.api import RequestKVCacheV1
 
 
 SOAK_SUITE_SCHEMA_VERSION = 1
@@ -132,20 +133,17 @@ def run_tokens(
     sample_start,
     warmup=False,
 ):
-    handle = manager.allocate(token_count)
-    cache = manager.bind(handle)
+    state = manager.create_request(token_count)
+    cache = RequestKVCacheV1(manager, state)
     snapshots = []
     latencies = []
-    executor = Llama31DecodeExecutor(
-        config,
-        resident,
-        vocab_runtime=vocab,
-        kv_cache=cache,
-        top_k=min(10, config.vocab_size),
-        return_full_logits=False,
-        kv_dtype=compute_dtype_for_plan(runtime.plan),
-    )
+    executor = None
     try:
+        executor = Llama31DecodeExecutor(
+            config, resident, vocab_runtime=vocab, kv_cache=cache,
+            top_k=min(10, config.vocab_size), return_full_logits=False,
+            kv_dtype=compute_dtype_for_plan(runtime.plan),
+        )
         with torch.inference_mode():
             for local_index in range(token_count):
                 token_index = token_base + local_index
@@ -181,9 +179,10 @@ def run_tokens(
                         )
                     )
     finally:
-        executor.close()
+        if executor is not None:
+            executor.close()
         cache.close()
-    if manager.allocated_blocks or manager.resource_stats()["active_handles"]:
+    if manager.page_pool.allocated_pages or manager.profile_stats()["active_requests"]:
         raise RuntimeError("KV blocks remained allocated after request release")
     return snapshots, latencies
 
@@ -314,19 +313,19 @@ def run_mode(args, config, adapter, mode):
                 + [args.warmup_tokens]
             )
             manager = resources.enter_context(
-                KVCacheManager(
+                PagedKVRuntime(
                     layer_count=config.num_hidden_layers,
-                    num_key_value_heads=config.num_key_value_heads,
+                    num_query_heads=config.num_attention_heads,
+                    num_kv_heads=config.num_key_value_heads,
                     head_dim=(
                         config.hidden_size // config.num_attention_heads
                     ),
-                    total_blocks=int(
+                    page_count=int(
                         math.ceil(
                             maximum_request / float(args.kv_block_size)
                         )
                     ),
-                    block_size=args.kv_block_size,
-                    max_batch_size=1,
+                    page_size=args.kv_block_size,
                     dtype=compute_dtype_for_plan(plan),
                     device=args.device,
                 )
