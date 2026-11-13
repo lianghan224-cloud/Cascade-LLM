@@ -177,3 +177,24 @@ class LocalLayerKVCache:
 
     def close(self):
         self.cache.close()
+
+
+def run_rank_cpu_stage(rank, plan, executor, weights, *, state=None, input_ids=None):
+    """Exercise a rank's global layer units with an existing model executor."""
+    # shortcut: direct CPU weight map only; use rank-local runtime slots for GPU transport.
+    if rank.rank == 0:
+        if state is not None or input_ids is None:
+            raise ValueError("first pipeline rank requires input IDs")
+        state = executor.begin(input_ids)
+    elif state is None or input_ids is not None:
+        raise ValueError("later pipeline ranks require activation state")
+    if state.layer_values:
+        raise ValueError("pipeline handoff cannot contain partial layer state")
+    if state.hidden_states.shape[-1] != plan.geometry.hidden_size:
+        raise ValueError("pipeline activation hidden width mismatch")
+    for unit in plan.units:
+        if rank.layer_start <= unit.layer_id < rank.layer_stop:
+            state = executor(unit, weights, state)
+    if state.layer_values:
+        raise ValueError("pipeline rank ended within a layer")
+    return executor.finish(state) if rank.layer_stop == plan.geometry.num_hidden_layers else state

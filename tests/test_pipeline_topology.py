@@ -3,14 +3,18 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest.mock import patch
 from threading import Thread
+from types import SimpleNamespace
 
 import torch
 from safetensors.torch import save_file
 
-from layer_streaming import ExecutionPolicy, LlamaModelAdapter
+from layer_streaming import (
+    ExecutionPolicy, Llama31DecodeExecutor, LlamaModelAdapter,
+    PagedKVRuntime, RequestKVCacheV1,
+)
 from layer_streaming.parallel_topology import (
     LocalLayerKVCache, PipelineStepCoordinator, load_rank_weight_tensors,
-    plan_pipeline_ranks,
+    plan_pipeline_ranks, run_rank_cpu_stage,
 )
 from test_checkpoint_manifest import expected_tensors
 from test_plan import tiny_config
@@ -131,6 +135,66 @@ class PipelineTopologyTest(unittest.TestCase):
             view.append_only(1, None, None)
         view.close()
         self.assertEqual(cache.calls, [("append", 0), ("attend", 0), ("close",)])
+
+    def test_two_rank_cpu_logits_match_single_executor(self):
+        class Resident(dict):
+            device = torch.device("cpu")
+
+        config = SimpleNamespace(**tiny_config(
+            num_hidden_layers=2, hidden_size=32, intermediate_size=64,
+            vocab_size=65, max_position_embeddings=64, rope_scaling=None,
+            rope_theta=10000.0, hidden_act="silu", torch_dtype=torch.bfloat16,
+        ))
+        plan = LlamaModelAdapter().build_execution_plan(
+            config, ExecutionPolicy(vocab_chunk_bytes=4096)
+        )
+        ranks = plan_pipeline_ranks(plan, ("cpu:0", "cpu:1"))
+        torch.manual_seed(7)
+        weights = Resident({
+            name: (torch.ones(spec.storage_shape, dtype=torch.bfloat16)
+                   if spec.role == "norm" else
+                   torch.randn(spec.storage_shape, dtype=torch.bfloat16) / 8)
+            for name, spec in plan.weights.items() if spec.alias_of is None
+        })
+        tokens = torch.tensor([[1, 2, 3]])
+        with Llama31DecodeExecutor(config, weights, max_cache_length=16,
+                                   allow_kv_reference=True) as single:
+            state = single.begin(tokens)
+            for unit in plan.units:
+                state = single(unit, weights, state)
+            expected = single.finish(state).logits
+        local_executors = []
+        managers = []
+        try:
+            state = None
+            for rank in ranks:
+                manager = PagedKVRuntime(
+                    layer_count=len(rank.kv_layer_ids), num_query_heads=4,
+                    num_kv_heads=2, head_dim=8, page_count=1,
+                    page_size=16, dtype=torch.bfloat16, device="cpu",
+                    allow_reference=True,
+                )
+                managers.append(manager)
+                cache = LocalLayerKVCache(
+                    RequestKVCacheV1(manager, manager.create_request(16)), rank,
+                )
+                resident = Resident({name: weights[name] for name in rank.weight_names
+                                     if name in weights})
+                executor = Llama31DecodeExecutor(config, resident, kv_cache=cache)
+                local_executors.append(executor)
+                local_weights = {name: weights[name] for name in rank.weight_names
+                                 if name in weights}
+                state = run_rank_cpu_stage(
+                    rank, plan, executor, local_weights, state=state,
+                    input_ids=tokens if rank.rank == 0 else None,
+                )
+            torch.testing.assert_close(state.logits, expected, atol=0, rtol=0)
+            self.assertEqual([manager.layer_count for manager in managers], [1, 1])
+        finally:
+            for executor in local_executors:
+                executor.close()
+            for manager in managers:
+                manager.close()
 
     @staticmethod
     def _wait_for_abort(coordinator):
