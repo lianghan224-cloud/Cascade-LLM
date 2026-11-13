@@ -9,7 +9,7 @@ import torch
 from safetensors.torch import save_file
 
 from layer_streaming import (
-    ExecutionPolicy, Llama31DecodeExecutor, LlamaModelAdapter,
+    ExecutionPolicy, Llama31DecodeExecutor, LlamaModelAdapter, adapter_for_config,
     PagedKVRuntime, RequestKVCacheV1,
 )
 from layer_streaming.parallel_topology import (
@@ -18,6 +18,8 @@ from layer_streaming.parallel_topology import (
 )
 from test_checkpoint_manifest import expected_tensors
 from test_plan import tiny_config
+from test_mixtral_adapter import tiny_mixtral
+from test_qwen3_moe_adapter import tiny_qwen3_moe
 
 
 class PipelineTopologyTest(unittest.TestCase):
@@ -73,6 +75,28 @@ class PipelineTopologyTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "shape conflicts"):
                     load_rank_weight_tensors(directory, plan, ranks[1])
                 opening.assert_not_called()
+
+    def test_moe_experts_and_router_follow_layer_ownership(self):
+        for config in (tiny_mixtral(), tiny_qwen3_moe()):
+            model_type = config["model_type"] if isinstance(config, dict) else config.model_type
+            with self.subTest(model=model_type):
+                plan = adapter_for_config(config).build_execution_plan(
+                    config, ExecutionPolicy(vocab_chunk_bytes=4096),
+                )
+                ranks = plan_pipeline_ranks(plan, ("cpu:0", "cpu:1"))
+                for rank in ranks:
+                    self.assertEqual(rank.kv_layer_ids, (rank.rank,))
+                    expert_names = [name for name in rank.weight_names
+                                    if ".experts." in name]
+                    self.assertTrue(expert_names)
+                    self.assertTrue(all(name.startswith(
+                        "model.layers.{}.".format(rank.rank),
+                    ) for name in expert_names))
+                    self.assertTrue(any(".gate.weight" in name
+                                        for name in rank.weight_names))
+                self.assertEqual(sum(item.host_weight_bytes for item in ranks),
+                                 sum(spec.storage_nbytes for spec in plan.weights.values()
+                                     if spec.alias_of is None))
 
     def test_ordered_handoff_empty_batch_and_step_reuse(self):
         for count in (1, 2, 3, 4, 8):
