@@ -43,7 +43,10 @@ from layer_streaming import (  # noqa: E402
     metric_variability,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
-from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
+from layer_streaming.policy_resolution import (  # noqa: E402
+    effective_policy_report,
+    resolve_execution_policy,
+)
 from layer_streaming.kv.api import RequestKVCacheV1
 
 
@@ -436,6 +439,11 @@ def benchmark_case(case, config, adapter, args):
         prefetch_depth=case.prefetch_depth,
         vocab_chunk_bytes=int(args.vocab_chunk_mib * 1024 * 1024),
         linear_backend=case.backend_requested,
+    )
+    print(
+        "Effective execution policy: "
+        + json.dumps(effective_policy_report(policy, args._option_sources), sort_keys=True),
+        flush=True,
     )
     plan = adapter.build_execution_plan(config, policy)
     placement = build_static_transformer_placement(

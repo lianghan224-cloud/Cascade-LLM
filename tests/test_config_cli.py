@@ -35,12 +35,15 @@ class ConfigCLITest(unittest.TestCase):
             self.assertEqual(args.prefetch_depth, 0)
             self.assertFalse(args.profile)
             self.assertEqual(args.gpu_pages, 4)
+            self.assertEqual(args._option_sources["prefetch_depth"], "config")
+            self.assertEqual(args._option_sources["profile"], "config")
             args = parse_with_config(self.parser(), [
                 "--config", str(path), "--slots", "1",
                 "--gpu-budget", "8", "--prefetch-depth", "2",
             ])
             self.assertEqual((args.slots, args.prefetch_depth), (1, 2))
             self.assertEqual(args.gpu_budget, 8)
+            self.assertEqual(args._option_sources["slots"], "cli")
 
     def test_unknown_and_invalid_config_fail_before_execution(self):
         with tempfile.TemporaryDirectory() as directory:

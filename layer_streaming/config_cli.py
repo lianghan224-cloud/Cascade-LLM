@@ -13,12 +13,12 @@ def parse_with_config(parser, argv=None):
     locator = argparse.ArgumentParser(add_help=False)
     locator.add_argument("--config", type=Path)
     config_path = locator.parse_known_args(argv)[0].config
-    if config_path is None:
-        return parser.parse_args(argv)
-    try:
-        values = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        parser.error("cannot read --config {}: {}".format(config_path, error))
+    values = {}
+    if config_path is not None:
+        try:
+            values = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            parser.error("cannot read --config {}: {}".format(config_path, error))
     if not isinstance(values, dict):
         parser.error("--config must contain a JSON object")
     actions = {action.dest: action for action in parser._actions}
@@ -64,4 +64,10 @@ def parse_with_config(parser, argv=None):
                     if option in configured:
                         index = configured.index(option)
                         del configured[index : index + (1 if action.nargs == 0 else 2)]
-    return parser.parse_args(configured + argv)
+    args = parser.parse_args(configured + argv)
+    args._option_sources = {
+        name: "cli" if name in explicit else "config" if name in values else "default"
+        for name in actions
+        if name not in {"help", "config"}
+    }
+    return args

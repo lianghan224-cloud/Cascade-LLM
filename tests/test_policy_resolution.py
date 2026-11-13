@@ -1,9 +1,13 @@
 """Shared policy inputs used by validate and run."""
 
 import unittest
+import json
 
 from layer_streaming import ExecutionPolicy, LlamaModelAdapter, WeightFormat
-from layer_streaming.policy_resolution import resolve_execution_policy
+from layer_streaming.policy_resolution import (
+    effective_policy_report,
+    resolve_execution_policy,
+)
 from test_plan import tiny_config
 
 
@@ -49,6 +53,13 @@ class PolicyResolutionTest(unittest.TestCase):
         dense = resolve_execution_policy(config, weight_format="bf16")
         self.assertEqual(dense.weight_format, WeightFormat.BF16)
         self.assertIsNone(dense.quantization)
+
+    def test_effective_policy_values_and_sources_are_json_serializable(self):
+        policy = resolve_execution_policy(tiny_config(), prefetch_depth=0)
+        report = effective_policy_report(policy, {"prefetch_depth": "cli"})
+        self.assertEqual(report["values"]["prefetch_depth"], 0)
+        self.assertEqual(report["option_sources"]["prefetch_depth"], "cli")
+        json.dumps(report)
 
 
 if __name__ == "__main__":

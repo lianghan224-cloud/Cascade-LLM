@@ -22,7 +22,10 @@ from layer_streaming import (  # noqa: E402
     adapter_for_config,
     build_static_transformer_placement,
 )
-from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
+from layer_streaming.policy_resolution import (  # noqa: E402
+    effective_policy_report,
+    resolve_execution_policy,
+)
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
 from compare_reference import (  # noqa: E402
     compare,
@@ -307,6 +310,7 @@ def main():
             (args.checkpoint / "generation_manifest.json").is_file()
         ),
         "metadata_only": args.metadata_only,
+        "effective_policy": effective_policy_report(policy, args._option_sources),
         "geometry": geometry.as_dict(),
         "weight_format": inferred.weight_format.value,
         "backend_requested": args.backend,

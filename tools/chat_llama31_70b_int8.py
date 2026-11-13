@@ -34,7 +34,10 @@ from layer_streaming import (  # noqa: E402
     select_next_token,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
-from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
+from layer_streaming.policy_resolution import (  # noqa: E402
+    effective_policy_report,
+    resolve_execution_policy,
+)
 
 
 DEFAULT_CHECKPOINT = Path(
@@ -805,6 +808,11 @@ def initialize(args):
         weight_format=WeightFormat.INT8_DEQUANT_BF16_FALLBACK,
     )
     prefetch_depth = policy.prefetch_depth
+    print(
+        "Effective execution policy: "
+        + json.dumps(effective_policy_report(policy, args._option_sources), sort_keys=True),
+        flush=True,
+    )
     adapter = adapter_for_config(config)
     geometry = adapter.build_geometry(config)
     plan = adapter.build_plan(config, policy)

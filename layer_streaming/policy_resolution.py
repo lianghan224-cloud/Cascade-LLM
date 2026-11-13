@@ -1,6 +1,7 @@
 """Shared checkpoint and CLI execution-policy resolution."""
 
-from dataclasses import replace
+from dataclasses import fields, replace
+from enum import Enum
 
 from .adapter import ExecutionPolicy, WeightFormat
 from .specs import QuantizationSpec
@@ -94,3 +95,20 @@ def resolve_execution_policy(
         ),
         linear_backend=linear_backend,
     )
+
+
+def effective_policy_report(policy, option_sources):
+    """Describe effective values beside the input sources that selected them."""
+    values = {}
+    for field in fields(policy):
+        value = getattr(policy, field.name)
+        if isinstance(value, Enum):
+            value = value.value
+        elif value is not None and hasattr(value, "as_dict"):
+            value = value.as_dict()
+        values[field.name] = value
+    return {
+        "values": values,
+        "option_sources": dict(sorted(option_sources.items())),
+        "inferred_from": "checkpoint config.json",
+    }

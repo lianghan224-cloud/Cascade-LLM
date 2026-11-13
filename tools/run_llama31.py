@@ -38,7 +38,10 @@ from layer_streaming import (  # noqa: E402
     build_static_transformer_placement,
     default_provider_registry,
 )
-from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
+from layer_streaming.policy_resolution import (  # noqa: E402
+    effective_policy_report,
+    resolve_execution_policy,
+)
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
 
 
@@ -497,6 +500,8 @@ def main():
         norm_dtype=args.norm_dtype,
         linear_backend=plan_backend,
     )
+    effective_policy = effective_policy_report(policy, args._option_sources)
+    print("Effective execution policy: " + json.dumps(effective_policy, sort_keys=True), file=sys.stderr)
     adapter = adapter_for_config(config)
     geometry = adapter.build_geometry(config)
     plan = adapter.build_execution_plan(config, policy)
@@ -869,6 +874,7 @@ def main():
             device=device,
         )
         result = report.as_dict()
+        result["runtime_config"]["effective_policy"] = effective_policy
         result["runtime_config"]["kv_active_tier"] = (
             active_tier_cli_config
         )
