@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from contextlib import nullcontext
+import queue
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -15,8 +16,11 @@ from layer_streaming.moe import (
     UnifiedResidentWeightBudget,
 )
 from layer_streaming.moe.runtime import (
-    ExpertDeviceArena, ExpertScheduler, ExpertTransferEngine,
+    ExpertDeviceArena, ExpertExecutionSchedule, ExpertScheduler,
+    ExpertTransferEngine, ExpertTransferTicket,
 )
+from layer_streaming.pipeline import StageLease
+import torch
 
 
 class ResidencyTest(unittest.TestCase):
@@ -311,6 +315,149 @@ class ExpertCacheTest(unittest.TestCase):
             ("submit", self.keys[0]), "wait", ("submit", self.keys[1]),
         ])
         self.assertEqual(cache.stats()["used_bytes"], 10)
+
+    def test_zero_cache_executes_two_misses_through_one_temporary_slot(self):
+        class Event:
+            done = False
+
+            def record(self, stream):
+                return None
+
+            def query(self):
+                return self.done
+
+            def synchronize(self):
+                self.done = True
+
+        class Stream:
+            def wait_event(self, event):
+                return None
+
+        def arena(size):
+            result = ExpertDeviceArena.__new__(ExpertDeviceArena)
+            result.capacity_bytes = size
+            result.arena = torch.empty(size, dtype=torch.uint8)
+            result._allocations = {}
+            result._free = [(0, size)] if size else []
+            return result
+
+        staging = queue.Queue()
+        staging.put(StageLease(0))
+        cache = ExpertCache(
+            self.manager, UnifiedResidentWeightBudget(10, 0, 10)
+        )
+        engine = ExpertTransferEngine.__new__(ExpertTransferEngine)
+        engine.cache = cache
+        engine.temporary_cache = ExpertCache(
+            self.manager, UnifiedResidentWeightBudget(10, 0)
+        )
+        engine.residency = self.manager
+        engine.arena = arena(0)
+        engine.temporary_arena = arena(10)
+        engine.runtime = SimpleNamespace(
+            pipeline=SimpleNamespace(staging_queue=staging),
+            source_timeout_seconds=1.0,
+        )
+        engine.plan = SimpleNamespace(weights={}, workspace_bytes=0)
+        engine.store = SimpleNamespace(prepare_unit=lambda unit, slot, reuse_event=None: SimpleNamespace(
+            result=lambda timeout: torch.ones(unit.transfer_bytes, dtype=torch.uint8)
+        ))
+        engine.device = torch.device("cpu")
+        engine.copy_stream = Stream()
+        engine.compute_stream = Stream()
+        engine.workspace = torch.empty(0, dtype=torch.uint8)
+        engine.profile = False
+        engine._tickets = {}
+        engine._closed = False
+        engine._timing_pairs = []
+        engine._compute_timing_pairs = []
+        engine.h2d_bytes = 0
+        engine.h2d_submissions = 0
+        engine.host_stage_wait_ms = 0.0
+        unit = SimpleNamespace(transfer_bytes=10, tensors=())
+        scheduler = ExpertScheduler(engine, lambda key: unit)
+        with patch("torch.cuda.device", side_effect=lambda device: nullcontext()), patch(
+            "torch.cuda.stream", side_effect=lambda stream: nullcontext()
+        ), patch("torch.cuda.Event", side_effect=lambda **kwargs: Event()):
+            schedule = scheduler.build_schedule(0, (0, 1))
+            self.assertEqual(len(schedule.tickets), 1)
+            self.assertTrue(schedule.tickets[0].temporary)
+            result = scheduler.execute(schedule, lambda key, views: key.expert_id)
+        self.assertEqual(result, {self.keys[0]: 0, self.keys[1]: 1})
+        self.assertEqual(cache.used_bytes, 0)
+        self.assertEqual(engine.temporary_cache.used_bytes, 0)
+        self.assertEqual(engine.temporary_arena.used_bytes, 0)
+        self.assertEqual(engine.h2d_submissions, 2)
+
+    def test_cancel_temporary_ticket_restores_residency_and_slot(self):
+        cache = ExpertCache(self.manager, UnifiedResidentWeightBudget(10, 0, 10))
+        temporary_cache = ExpertCache(
+            self.manager, UnifiedResidentWeightBudget(10, 0)
+        )
+        key = self.keys[0]
+        temporary_cache.reserve(key, 10)
+        self.manager.mark_inflight(key)
+        freed = []
+        engine = ExpertTransferEngine.__new__(ExpertTransferEngine)
+        engine.cache = cache
+        engine.temporary_cache = temporary_cache
+        engine.temporary_arena = SimpleNamespace(free=freed.append)
+        ticket = ExpertTransferTicket(
+            key, None, None,
+            SimpleNamespace(synchronize=lambda: None), 0, 0, True,
+        )
+        engine._tickets = {key: ticket}
+        engine.residency = self.manager
+        scheduler = ExpertScheduler(engine, lambda key: None)
+        scheduler.cancel(ExpertExecutionSchedule((), (key,), (ticket,)))
+        self.assertEqual(temporary_cache.used_bytes, 0)
+        self.assertEqual(freed, [key])
+        self.assertEqual(engine._tickets, {})
+        self.assertEqual(
+            self.manager.require(key).state, ExpertResidencyState.CPU_RESIDENT
+        )
+
+    def test_failed_temporary_stage_rolls_back_both_directories(self):
+        key = self.keys[0]
+        cache = ExpertCache(self.manager, UnifiedResidentWeightBudget(10, 0, 10))
+        temporary_cache = ExpertCache(
+            self.manager, UnifiedResidentWeightBudget(10, 0)
+        )
+
+        def arena(size):
+            result = ExpertDeviceArena.__new__(ExpertDeviceArena)
+            result.capacity_bytes = size
+            result._allocations = {}
+            result._free = [(0, size)] if size else []
+            return result
+
+        staging = queue.Queue()
+        staging.put(StageLease(0))
+        engine = ExpertTransferEngine.__new__(ExpertTransferEngine)
+        engine.cache = cache
+        engine.temporary_cache = temporary_cache
+        engine.arena = arena(0)
+        engine.temporary_arena = arena(10)
+        engine.residency = self.manager
+        engine.runtime = SimpleNamespace(
+            pipeline=SimpleNamespace(staging_queue=staging),
+            source_timeout_seconds=1.0,
+        )
+        engine.store = SimpleNamespace(
+            prepare_unit=lambda *args, **kwargs: (_ for _ in ()).throw(OSError("stage failed"))
+        )
+        engine._closed = False
+        engine._tickets = {}
+        with self.assertRaisesRegex(OSError, "stage failed"):
+            engine.submit(key, SimpleNamespace(transfer_bytes=10))
+        self.assertEqual(cache.used_bytes, 0)
+        self.assertEqual(temporary_cache.used_bytes, 0)
+        self.assertEqual(engine.temporary_arena._allocations, {})
+        self.assertEqual(engine.temporary_arena._free, [(0, 10)])
+        self.assertEqual(staging.qsize(), 1)
+        self.assertEqual(
+            self.manager.require(key).state, ExpertResidencyState.CPU_RESIDENT
+        )
 
 
 @dataclass

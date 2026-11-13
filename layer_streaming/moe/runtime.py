@@ -10,7 +10,7 @@ import torch
 from ..mixed_runtime import _BackendWeightViews
 from ..pipeline import StageLease
 from ..timeline import analyze_copy_compute_timeline
-from .cache import ExpertCache
+from .cache import ExpertCache, UnifiedResidentWeightBudget
 from .residency import ExpertKey, ExpertResidencyState
 
 
@@ -114,6 +114,7 @@ class ExpertTransferTicket:
     ready_event: object
     staging_slot_index: int
     submitted_ns: int
+    temporary: bool = False
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,15 @@ class ExpertTransferEngine:
         self.arena = arena or ExpertDeviceArena(cache.capacity_bytes, self.device)
         if self.arena.capacity_bytes != cache.capacity_bytes:
             raise ValueError("cache metadata and Expert arena budgets differ")
+        temporary_bytes = int(cache.budget.temporary_slot_bytes)
+        self.temporary_cache = (
+            ExpertCache(self.residency, UnifiedResidentWeightBudget(temporary_bytes, 0))
+            if temporary_bytes else None
+        )
+        self.temporary_arena = (
+            ExpertDeviceArena(temporary_bytes, self.device)
+            if temporary_bytes else None
+        )
         self.workspace = torch.empty(
             self.plan.workspace_bytes, dtype=torch.uint8, device=self.device
         )
@@ -159,12 +169,16 @@ class ExpertTransferEngine:
             self.compute_stream.wait_event(self._epoch)
 
     def _remove_for_space(self, key, nbytes):
-        victims = self.cache.plan_reservation(key, nbytes)
-        if not self.arena.can_allocate_after(victims, nbytes):
+        return self._reserve_in(self.cache, self.arena, key, nbytes)
+
+    @staticmethod
+    def _reserve_in(cache, arena, key, nbytes):
+        victims = cache.plan_reservation(key, nbytes)
+        if not arena.can_allocate_after(victims, nbytes):
             raise MemoryError("Expert cache arena is fragmented or exhausted")
-        entry = self.cache.reserve(key, nbytes)
+        entry = cache.reserve(key, nbytes)
         for victim in victims:
-            self.arena.free(victim)
+            arena.free(victim)
         return entry
 
     def submit(self, key, unit):
@@ -176,22 +190,33 @@ class ExpertTransferEngine:
         existing = self.cache.lookup(key, count=False)
         if existing is not None:
             return None
-        cache_entries = dict(self.cache.entries)
-        cache_used = self.cache.used_bytes
-        cache_clock = self.cache.clock
-        cache_evictions = self.cache.evictions
-        arena_allocations = dict(self.arena._allocations)
-        arena_free = list(self.arena._free)
+        target_cache, target_arena, temporary = self.cache, self.arena, False
+        try:
+            victims = target_cache.plan_reservation(key, unit.transfer_bytes)
+            if not target_arena.can_allocate_after(victims, unit.transfer_bytes):
+                raise MemoryError("Expert cache arena is fragmented or exhausted")
+        except MemoryError:
+            if self.temporary_cache is None:
+                raise
+            target_cache, target_arena, temporary = (
+                self.temporary_cache, self.temporary_arena, True
+            )
+        cache_entries = dict(target_cache.entries)
+        cache_used = target_cache.used_bytes
+        cache_clock = target_cache.clock
+        cache_evictions = target_cache.evictions
+        arena_allocations = dict(target_arena._allocations)
+        arena_free = list(target_arena._free)
         residency_records = {
             victim: copy(self.residency.require(victim))
             for victim in cache_entries
         }
-        entry = self._remove_for_space(key, unit.transfer_bytes)
+        entry = self._reserve_in(target_cache, target_arena, key, unit.transfer_bytes)
         allocated = False
         inflight = False
         stage_lease = None
         try:
-            self.arena.allocate(key, unit.transfer_bytes)
+            target_arena.allocate(key, unit.transfer_bytes)
             allocated = True
             self.residency.mark_inflight(key)
             inflight = True
@@ -211,7 +236,7 @@ class ExpertTransferEngine:
                 torch.cuda.Event(enable_timing=True),
                 torch.cuda.Event(enable_timing=True),
             ) if self.profile else None
-            destination = self.arena.bytes_view(key)
+            destination = target_arena.bytes_view(key)
             with torch.cuda.device(self.device), torch.cuda.stream(self.copy_stream):
                 if timing is not None:
                     timing[0].record(self.copy_stream)
@@ -229,7 +254,7 @@ class ExpertTransferEngine:
             stage_lease = None
             self.residency.attach_inflight(key, destination, ready)
             ticket = ExpertTransferTicket(
-                key, unit, entry, ready, stage_slot, time.monotonic_ns()
+                key, unit, entry, ready, stage_slot, time.monotonic_ns(), temporary
             )
             self._tickets[key] = ticket
             if timing is not None:
@@ -243,37 +268,40 @@ class ExpertTransferEngine:
             if inflight:
                 self.residency.rollback_inflight(key)
             if allocated:
-                self.arena.free(key)
-            if key in self.cache.entries:
-                self.cache.rollback_reservation(key)
-            self.cache.entries = cache_entries
-            self.cache.used_bytes = cache_used
-            self.cache.clock = cache_clock
-            self.cache.evictions = cache_evictions
-            self.arena._allocations = arena_allocations
-            self.arena._free = arena_free
+                target_arena.free(key)
+            if key in target_cache.entries:
+                target_cache.rollback_reservation(key)
+            target_cache.entries = cache_entries
+            target_cache.used_bytes = cache_used
+            target_cache.clock = cache_clock
+            target_cache.evictions = cache_evictions
+            target_arena._allocations = arena_allocations
+            target_arena._free = arena_free
             self.residency._records.update(residency_records)
             raise
 
     def activate(self, ticket):
         """Insert a stream dependency; never globally synchronize CUDA."""
+        target_cache = self.temporary_cache if ticket.temporary else self.cache
+        target_arena = self.temporary_arena if ticket.temporary else self.arena
         record = self.residency.require(ticket.key)
         if record.state == ExpertResidencyState.H2D_INFLIGHT:
             self.compute_stream.wait_event(ticket.ready_event)
             self.residency.mark_ready(
                 ticket.key,
-                location=self.arena.bytes_view(ticket.key),
+                location=target_arena.bytes_view(ticket.key),
                 ready_event=ticket.ready_event,
             )
-            self.cache.mark_ready(
+            target_cache.mark_ready(
                 ticket.key,
-                location=self.arena.bytes_view(ticket.key),
+                location=target_arena.bytes_view(ticket.key),
                 ready_event=ticket.ready_event,
             )
         self._tickets.pop(ticket.key, None)
-        return self.weight_views(ticket.key, ticket.unit)
+        return self.weight_views(ticket.key, ticket.unit, temporary=ticket.temporary)
 
-    def weight_views(self, key, unit):
+    def weight_views(self, key, unit, temporary=False):
+        arena = self.temporary_arena if temporary else self.arena
         backend_names = {
             tensor.weight_name: tensor.backend
             for tensor in unit.tensors
@@ -281,14 +309,17 @@ class ExpertTransferEngine:
         }
         return _BackendWeightViews(
             self.plan,
-            self.arena.raw_views(key, unit, self.plan),
+            arena.raw_views(key, unit, self.plan),
             self.workspace,
             backend_names,
         )
 
     def evict(self, key):
-        entry = self.cache.remove(key)
-        self.arena.free(entry.key)
+        temporary = self.temporary_cache is not None and self.temporary_cache.contains(key)
+        cache = self.temporary_cache if temporary else self.cache
+        arena = self.temporary_arena if temporary else self.arena
+        entry = cache.remove(key)
+        arena.free(entry.key)
         return entry
 
     def profile_stats(self, finalize=False):
@@ -330,6 +361,9 @@ class ExpertTransferEngine:
             "host_stage_wait_ms": self.host_stage_wait_ms,
             "inflight": len(self._tickets),
             "arena_used_bytes": self.arena.used_bytes,
+            "temporary_arena_used_bytes": (
+                self.temporary_arena.used_bytes if self.temporary_arena is not None else 0
+            ),
             **timeline,
         }
 
@@ -342,6 +376,8 @@ class ExpertTransferEngine:
             raise RuntimeError("cannot close with acquired or pinned Experts")
         self.workspace = None
         self.arena.close()
+        if self.temporary_arena is not None:
+            self.temporary_arena.close()
         self._closed = True
 
 
@@ -375,7 +411,14 @@ class ExpertScheduler:
                 except MemoryError:
                     # Earlier tickets and pinned hits must compute before this
                     # cache slot can be reused. Keep the miss in FIFO order.
-                    if unit.transfer_bytes > self.cache.capacity_bytes:
+                    temporary_cache = getattr(
+                        self.transfer_engine, "temporary_cache", None
+                    )
+                    available_slot = max(
+                        self.cache.capacity_bytes,
+                        temporary_cache.capacity_bytes if temporary_cache else 0,
+                    )
+                    if unit.transfer_bytes > available_slot:
                         raise
                     break
         except BaseException:
@@ -414,8 +457,11 @@ class ExpertScheduler:
                 continue
             ticket.ready_event.synchronize()
             engine.residency.rollback_inflight(ticket.key)
-            engine.cache.rollback_reservation(ticket.key)
-            engine.arena.free(ticket.key)
+            temporary = getattr(ticket, "temporary", False)
+            cache = engine.temporary_cache if temporary else engine.cache
+            arena = engine.temporary_arena if temporary else engine.arena
+            cache.rollback_reservation(ticket.key)
+            arena.free(ticket.key)
             engine._tickets.pop(ticket.key, None)
 
     def _wait_for_reusable_slot(self):
@@ -454,7 +500,11 @@ class ExpertScheduler:
                 ticket = self.transfer_engine.submit(key, self.unit_lookup(key))
                 tickets.append(ticket)
             views = self.transfer_engine.activate(ticket)
-            self.cache.acquire(ticket.key)
+            target_cache = (
+                self.transfer_engine.temporary_cache
+                if getattr(ticket, "temporary", False) else self.cache
+            )
+            target_cache.acquire(ticket.key)
             try:
                 with torch.cuda.stream(self.transfer_engine.compute_stream):
                     timing = self._timing_pair()
@@ -469,7 +519,10 @@ class ExpertScheduler:
             finally:
                 event = torch.cuda.Event(enable_timing=False)
                 event.record(self.transfer_engine.compute_stream)
-                self.cache.release(ticket.key, event=event)
+                target_cache.release(ticket.key, event=event)
+                if getattr(ticket, "temporary", False):
+                    event.synchronize()
+                    self.transfer_engine.evict(ticket.key)
         return results
 
     def _timing_pair(self):
