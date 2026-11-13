@@ -56,6 +56,14 @@ def _normalize_backend_aliases(argv):
 def _ensure_option(argv, option, value):
     if option in argv or any(item.startswith(option + "=") for item in argv):
         return list(argv)
+    config_path = _option_value(argv, "--config")
+    if option == "--output" and config_path is not None:
+        try:
+            configured = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            configured = None
+        if isinstance(configured, dict) and configured.get("output") is not None:
+            return list(argv)
     return list(argv) + [option, str(value)]
 
 

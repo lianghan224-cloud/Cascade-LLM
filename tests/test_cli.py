@@ -98,6 +98,18 @@ class CascadeCliTest(unittest.TestCase):
         self.assertIn("fused_w8a16", calls[0][1])
         self.assertIn(str(Path(directory) / "run_report.json"), calls[0][1])
 
+    def test_config_output_is_not_overridden_by_cli_default(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.json"
+            config.write_text(json.dumps({"output": str(Path(directory) / "chosen.json")}))
+            with mock.patch.object(cli, "discover_plugins", return_value=()), mock.patch.object(
+                cli, "run_tool", side_effect=lambda name, args: calls.append((name, args)) or 0
+            ):
+                self.assertEqual(cli.main(["run", "--config", str(config)]), 0)
+        self.assertEqual(calls[0][0], "run_llama31.py")
+        self.assertNotIn("--output", calls[0][1])
+
     def test_validate_runs_prefill_and_decode_compatibility_first(self):
         calls = []
 
