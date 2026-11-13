@@ -601,8 +601,14 @@ class ChatSession:
         path = Path(path)
         with path.open("r", encoding="utf-8") as source:
             payload = json.load(source)
+        if not isinstance(payload, dict):
+            raise ValueError("session must be a JSON object")
         if payload.get("schema_version") != self.SESSION_SCHEMA:
             raise ValueError("unsupported session schema")
+        saved_model = payload.get("model")
+        current_model = getattr(self.config, "_name_or_path", None)
+        if saved_model and current_model and saved_model != current_model:
+            raise ValueError("session model does not match checkpoint")
         messages = payload.get("messages")
         if not isinstance(messages, list):
             raise ValueError("session messages must be a list")
@@ -615,6 +621,8 @@ class ChatSession:
                 raise ValueError("session contains an invalid message")
 
         settings = payload.get("settings") or {}
+        if not isinstance(settings, dict):
+            raise ValueError("session settings must be an object")
         loaded_sampling = SamplingConfig(
             **{
                 key: settings.get(key, value)
@@ -633,21 +641,26 @@ class ChatSession:
                     self.executor.kv_cache.max_length
                 )
             )
-        self.system_prompt = payload.get("system_prompt") or ""
-        self.messages = [dict(item) for item in messages]
-        self.sampling = loaded_sampling
-        self.max_context_tokens = max_context
-        self.seed = int(settings.get("seed", self.seed))
-        self.generator.manual_seed(self.seed)
+        system_prompt = payload.get("system_prompt") or ""
+        if not isinstance(system_prompt, str):
+            raise ValueError("saved system_prompt must be a string")
+        seed = int(settings.get("seed", self.seed))
+        torch.Generator().manual_seed(seed)
         loaded_stops = settings.get("stop_strings", [])
         if (
             not isinstance(loaded_stops, list)
             or not all(isinstance(item, str) for item in loaded_stops)
         ):
             raise ValueError("saved stop_strings must be a list of strings")
-        self.stop_strings = list(dict.fromkeys(loaded_stops))
-        self.executor.top_k = self.sampling.top_k
         self.executor.kv_cache.clear()
+        self.system_prompt = system_prompt
+        self.messages = [dict(item) for item in messages]
+        self.sampling = loaded_sampling
+        self.max_context_tokens = max_context
+        self.seed = seed
+        self.generator.manual_seed(seed)
+        self.stop_strings = list(dict.fromkeys(loaded_stops))
+        self.executor.top_k = loaded_sampling.top_k
         self.last_stats = None
         self.last_report = None
         self.session_path = path
