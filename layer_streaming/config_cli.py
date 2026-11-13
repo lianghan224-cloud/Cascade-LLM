@@ -1,0 +1,67 @@
+"""JSON configuration precedence for maintained command-line tools."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+
+def parse_with_config(parser, argv=None):
+    """Parse defaults, a JSON config, then explicit CLI options in that order."""
+    parser.add_argument("--config", type=Path, help="JSON file of CLI option names")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    locator = argparse.ArgumentParser(add_help=False)
+    locator.add_argument("--config", type=Path)
+    config_path = locator.parse_known_args(argv)[0].config
+    if config_path is None:
+        return parser.parse_args(argv)
+    try:
+        values = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        parser.error("cannot read --config {}: {}".format(config_path, error))
+    if not isinstance(values, dict):
+        parser.error("--config must contain a JSON object")
+    actions = {action.dest: action for action in parser._actions}
+    options = {
+        option: action
+        for action in parser._actions
+        for option in action.option_strings
+    }
+    explicit = {
+        options[token.split("=", 1)[0]].dest
+        for token in argv
+        if token.split("=", 1)[0] in options
+    }
+    configured = []
+    for name, value in values.items():
+        action = actions.get(name)
+        if action is None or not any(opt.startswith("--") for opt in action.option_strings):
+            parser.error("unknown --config option {!r}".format(name))
+        if name in {"config", "help"}:
+            parser.error("--config cannot set {!r}".format(name))
+        if name in explicit or value is None:
+            continue
+        option = next(opt for opt in action.option_strings if opt.startswith("--"))
+        if action.nargs == 0:
+            if not isinstance(value, bool):
+                parser.error("--config option {!r} must be boolean".format(name))
+            if value == action.const:
+                configured.append(option)
+        elif isinstance(action, argparse._AppendAction):
+            if not isinstance(value, list):
+                parser.error("--config option {!r} must be a list".format(name))
+            for item in value:
+                configured.extend((option, str(item)))
+        elif isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            configured.extend((option, str(value)))
+        else:
+            parser.error("--config option {!r} must be a scalar".format(name))
+    for group in parser._mutually_exclusive_groups:
+        if any(action.dest in explicit for action in group._group_actions):
+            for action in group._group_actions:
+                if action.dest not in explicit:
+                    option = next((opt for opt in action.option_strings if opt.startswith("--")), None)
+                    if option in configured:
+                        index = configured.index(option)
+                        del configured[index : index + (1 if action.nargs == 0 else 2)]
+    return parser.parse_args(configured + argv)

@@ -23,6 +23,7 @@ from layer_streaming import (  # noqa: E402
     build_static_transformer_placement,
 )
 from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
+from layer_streaming.config_cli import parse_with_config  # noqa: E402
 from compare_reference import (  # noqa: E402
     compare,
     parse_byte_size,
@@ -101,7 +102,7 @@ def parse_args():
             "Use this only after verifying that the CUDA pinned allocator works."
         ),
     )
-    return parser.parse_args()
+    return parse_with_config(parser)
 
 
 def tokenizer_report(tokenizer, geometry):
