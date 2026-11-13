@@ -193,6 +193,7 @@ def parse_args():
         default="auto",
     )
     parser.add_argument("--slots", type=int, choices=(1, 2, 3, 4), default=2)
+    parser.add_argument("--vocab-chunk-mib", type=float)
     parser.add_argument(
         "--prefetch-depth", type=int, choices=tuple(range(0, 9))
     )
@@ -422,6 +423,8 @@ def main():
     args = parse_args()
     if args.max_new_tokens <= 0:
         raise SystemExit("--max-new-tokens must be positive")
+    if args.vocab_chunk_mib is not None and args.vocab_chunk_mib <= 0:
+        raise SystemExit("--vocab-chunk-mib must be positive")
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable")
     if args.provider == "cutlass":
@@ -498,6 +501,9 @@ def main():
         embedding_dtype=args.embedding_dtype,
         lm_head_dtype=args.lm_head_dtype,
         norm_dtype=args.norm_dtype,
+        vocab_chunk_bytes=(
+            None if args.vocab_chunk_mib is None else int(args.vocab_chunk_mib * 1024 ** 2)
+        ),
         linear_backend=plan_backend,
     )
     effective_policy = effective_policy_report(policy, args._option_sources)

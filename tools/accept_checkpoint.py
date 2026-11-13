@@ -19,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from layer_streaming import (  # noqa: E402
     ExecutionPolicy,
     MemoryPlanner,
+    WeightFormat,
     adapter_for_config,
     build_static_transformer_placement,
 )
@@ -86,8 +87,19 @@ def parse_args():
     parser.add_argument(
         "--vocab-mode",
         choices=("resident", "streamed"),
-        default="streamed",
+        help="Deprecated shorthand for both vocabulary placements",
     )
+    parser.add_argument("--embedding-mode", choices=("auto", "resident", "streamed"), default="auto")
+    parser.add_argument("--lm-head-mode", choices=("auto", "resident", "streamed"), default="auto")
+    parser.add_argument("--prefetch-depth", type=int, choices=tuple(range(0, 9)))
+    parser.add_argument("--weight-format", choices=("auto",) + tuple(item.value for item in WeightFormat), default="auto")
+    parser.add_argument("--quant-granularity", choices=("auto", "per_channel", "per_group"), default="auto")
+    parser.add_argument("--group-size", type=int, choices=(32, 64, 128))
+    parser.add_argument("--scale-dtype", choices=("auto", "bf16", "fp16"), default="auto")
+    parser.add_argument("--embedding-dtype", choices=("auto", "bf16", "fp16"), default="auto")
+    parser.add_argument("--lm-head-dtype", choices=("auto", "bf16", "fp16"), default="auto")
+    parser.add_argument("--norm-dtype", choices=("auto", "bf16", "fp16"), default="auto")
+    parser.add_argument("--vocab-chunk-mib", type=float)
     parser.add_argument("--slots", type=int, default=2)
     parser.add_argument("--atol", type=float, default=5e-2)
     parser.add_argument("--rtol", type=float, default=5e-2)
@@ -179,13 +191,27 @@ def main():
     adapter = adapter_for_config(config)
     geometry = adapter.build_geometry(config)
     inferred = ExecutionPolicy.from_config(config)
+    if args.vocab_chunk_mib is not None and args.vocab_chunk_mib <= 0:
+        raise SystemExit("--vocab-chunk-mib must be positive")
     policy = resolve_execution_policy(
         config,
         granularity=args.granularity,
         weight_store=args.weight_store,
         vocab_mode=args.vocab_mode,
+        embedding_mode=args.embedding_mode,
+        lm_head_mode=args.lm_head_mode,
         slots=args.slots,
-        prefetch_depth=args.slots,
+        prefetch_depth=args.prefetch_depth,
+        weight_format=args.weight_format,
+        quant_granularity=args.quant_granularity,
+        group_size=args.group_size,
+        scale_dtype=args.scale_dtype,
+        embedding_dtype=args.embedding_dtype,
+        lm_head_dtype=args.lm_head_dtype,
+        norm_dtype=args.norm_dtype,
+        vocab_chunk_bytes=(
+            None if args.vocab_chunk_mib is None else int(args.vocab_chunk_mib * 1024 ** 2)
+        ),
         linear_backend=(
             None if args.backend == "checkpoint" else args.backend
         ),
@@ -268,13 +294,22 @@ def main():
         )
         compare_args = Namespace(
             checkpoint=args.checkpoint,
-            weight_format="auto",
+            weight_format=args.weight_format,
+            quant_granularity=args.quant_granularity,
+            group_size=args.group_size,
+            scale_dtype=args.scale_dtype,
+            embedding_dtype=args.embedding_dtype,
+            lm_head_dtype=args.lm_head_dtype,
+            norm_dtype=args.norm_dtype,
             backend=args.backend,
             granularity=args.granularity,
             weight_store=args.weight_store,
-            embedding_mode=args.vocab_mode,
-            lm_head_mode=args.vocab_mode,
+            embedding_mode=policy.embedding_mode.value,
+            lm_head_mode=policy.lm_head_mode.value,
             slots=args.slots,
+            prefetch_depth=policy.prefetch_depth,
+            vocab_chunk_bytes=policy.vocab_chunk_bytes,
+            gpu_resident_weight_budget=args.gpu_resident_weight_budget,
             block_size=16,
             top_k=args.top_k,
             profile=True,
@@ -312,7 +347,7 @@ def main():
         "metadata_only": args.metadata_only,
         "effective_policy": effective_policy_report(policy, args._option_sources),
         "geometry": geometry.as_dict(),
-        "weight_format": inferred.weight_format.value,
+        "weight_format": policy.weight_format.value,
         "backend_requested": args.backend,
         "planned_backends": sorted(
             {

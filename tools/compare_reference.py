@@ -27,13 +27,13 @@ from layer_streaming import (  # noqa: E402
     MixedResidentDeviceArena,
     MixedVocabStreamingRuntime,
     MultiDtypeWeightStore,
-    PlacementMode,
     WeightFormat,
     adapter_for_config,
     backend_for_weight,
     build_backend_phase_plan,
     build_static_transformer_placement,
 )
+from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
 
 
 def parse_ids(value):
@@ -300,18 +300,22 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
                 args.weight_format, inferred.weight_format.value
             )
         )
-    policy = ExecutionPolicy(
+    policy = resolve_execution_policy(
+        config,
         granularity=args.granularity,
-        weight_format=inferred.weight_format,
-        cpu_weight_mode=args.weight_store,
-        embedding_mode=PlacementMode(args.embedding_mode),
-        lm_head_mode=PlacementMode(args.lm_head_mode),
-        slot_count=args.slots,
-        prefetch_depth=args.slots,
-        embedding_dtype=inferred.embedding_dtype,
-        lm_head_dtype=inferred.lm_head_dtype,
-        norm_dtype=inferred.norm_dtype,
-        quantization=inferred.quantization,
+        weight_store=args.weight_store,
+        embedding_mode=args.embedding_mode,
+        lm_head_mode=args.lm_head_mode,
+        slots=args.slots,
+        prefetch_depth=getattr(args, "prefetch_depth", None),
+        weight_format=args.weight_format,
+        quant_granularity=getattr(args, "quant_granularity", "auto"),
+        group_size=getattr(args, "group_size", None),
+        scale_dtype=getattr(args, "scale_dtype", "auto"),
+        embedding_dtype=getattr(args, "embedding_dtype", "auto"),
+        lm_head_dtype=getattr(args, "lm_head_dtype", "auto"),
+        norm_dtype=getattr(args, "norm_dtype", "auto"),
+        vocab_chunk_bytes=getattr(args, "vocab_chunk_bytes", None),
         linear_backend=(
             None if args.backend == "checkpoint" else args.backend
         ),
@@ -386,6 +390,7 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
                 resident,
                 device,
                 slot_count=args.slots,
+                prefetch_depth=policy.prefetch_depth,
                 profile=args.profile,
             )
         )

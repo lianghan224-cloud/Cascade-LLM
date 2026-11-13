@@ -2,6 +2,10 @@
 
 import unittest
 import json
+from pathlib import Path
+import sys
+import tempfile
+from unittest import mock
 
 from layer_streaming import ExecutionPolicy, LlamaModelAdapter, WeightFormat
 from layer_streaming.policy_resolution import (
@@ -9,6 +13,12 @@ from layer_streaming.policy_resolution import (
     resolve_execution_policy,
 )
 from test_plan import tiny_config
+from tools import run_llama31
+
+TOOLS_PATH = str(Path(__file__).resolve().parents[1] / "tools")
+sys.path.insert(0, TOOLS_PATH)
+from tools import accept_checkpoint
+sys.path.remove(TOOLS_PATH)
 
 
 class PolicyResolutionTest(unittest.TestCase):
@@ -70,6 +80,37 @@ class PolicyResolutionTest(unittest.TestCase):
         self.assertEqual(report["values"]["prefetch_depth"], 0)
         self.assertEqual(report["option_sources"]["prefetch_depth"], "cli")
         json.dumps(report)
+
+    def test_validate_and_run_config_make_same_effective_plan(self):
+        config = tiny_config()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "options.json"
+            path.write_text(json.dumps({
+                "checkpoint": "/not-loaded",
+                "granularity": "matrix_group",
+                "weight_store": "pinned_staging",
+                "slots": 2,
+                "prefetch_depth": 0,
+                "embedding_mode": "resident",
+                "lm_head_mode": "streamed",
+                "vocab_chunk_mib": 1,
+            }))
+            with mock.patch("sys.argv", ["run", "--config", str(path)]):
+                run_args = run_llama31.parse_args()
+            with mock.patch("sys.argv", [
+                "validate", "--config", str(path), "--output", str(path.parent / "result.json")
+            ]):
+                validate_args = accept_checkpoint.parse_args()
+        def resolved(args):
+            return resolve_execution_policy(
+                config, granularity=args.granularity, weight_store=args.weight_store,
+                slots=args.slots, prefetch_depth=args.prefetch_depth,
+                vocab_mode=args.vocab_mode, embedding_mode=args.embedding_mode,
+                lm_head_mode=args.lm_head_mode,
+                vocab_chunk_bytes=int(args.vocab_chunk_mib * 1024 ** 2),
+            )
+        self.assertEqual(resolved(run_args), resolved(validate_args))
+        self.assertEqual(resolved(run_args).prefetch_depth, 0)
 
 
 if __name__ == "__main__":
