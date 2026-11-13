@@ -44,6 +44,7 @@ def _repeat_kv(hidden_states, groups):
 class DecodeState:
     hidden_states: torch.Tensor
     position_ids: torch.Tensor
+    output_positions: torch.Tensor | None = None
     layer_values: dict = field(default_factory=dict)
     logits: object = None
     topk_values: object = None
@@ -198,7 +199,7 @@ class Llama31DecodeExecutor:
         if self.trace_callback is not None:
             self.trace_callback(stage, layer_index, tensor)
 
-    def begin(self, input_ids, position_ids=None):
+    def begin(self, input_ids, position_ids=None, output_positions=None):
         if input_ids.ndim != 2 or input_ids.shape[0] < 1:
             raise ValueError(
                 "runtime expects a non-empty [batch, sequence] tensor"
@@ -229,6 +230,24 @@ class Llama31DecodeExecutor:
                 "position_ids must have shape [1, sequence] or "
                 "[batch, sequence]"
             )
+        if output_positions is not None:
+            if self.return_full_logits or batch != 1:
+                raise ValueError(
+                    "selected output positions require packed batch and top-k output"
+                )
+            output_positions = torch.as_tensor(
+                output_positions, dtype=torch.long, device="cpu"
+            )
+            if (
+                output_positions.ndim != 1
+                or output_positions.numel() == 0
+                or bool((output_positions < 0).any())
+                or bool((output_positions >= sequence).any())
+            ):
+                raise ValueError(
+                    "selected output positions must index packed tokens"
+                )
+            output_positions = output_positions.to(input_ids.device)
         if (
             self.vocab_runtime is None
             or not self.vocab_runtime.vocab.stream_embedding
@@ -243,6 +262,7 @@ class Llama31DecodeExecutor:
         return DecodeState(
             hidden_states=hidden,
             position_ids=position_ids,
+            output_positions=output_positions,
         )
 
     def _matrix_key(self, layer_index, operation):
@@ -465,17 +485,19 @@ class Llama31DecodeExecutor:
             self.config.rms_norm_eps,
         )
         self._trace("final_norm", None, normalized)
+        selected = state.output_positions is not None
+        lm_head_input = (
+            normalized.index_select(1, state.output_positions)
+            if selected
+            else normalized if self.return_full_logits
+            else normalized[:, -1:, :]
+        )
         self._profile_stage("start", "lm_head", None)
         try:
             if (
                 self.vocab_runtime is None
                 or not self.vocab_runtime.vocab.stream_lm_head
             ):
-                lm_head_input = (
-                    normalized
-                    if self.return_full_logits
-                    else normalized[:, -1:, :]
-                )
                 if lm_head_input.is_cuda:
                     state.logits = deterministic_lm_head(
                         lm_head_input,
@@ -487,22 +509,21 @@ class Llama31DecodeExecutor:
                         self.resident["lm_head.weight"],
                     ).float()
                 state.topk_values, state.topk_indices = deterministic_topk(
-                    state.logits[:, -1:, :],
+                    state.logits if selected else state.logits[:, -1:, :],
                     min(self.top_k, self.config.vocab_size),
                 )
             else:
-                lm_head_input = (
-                    normalized
-                    if self.return_full_logits
-                    else normalized[:, -1:, :]
-                )
                 result = self.vocab_runtime.lm_head_topk(
                     lm_head_input,
                     top_k=self.top_k,
                     return_full_logits=self.return_full_logits,
                 )
-                state.topk_values = result["values"][:, -1:, :]
-                state.topk_indices = result["indices"][:, -1:, :]
+                state.topk_values = (
+                    result["values"] if selected else result["values"][:, -1:, :]
+                )
+                state.topk_indices = (
+                    result["indices"] if selected else result["indices"][:, -1:, :]
+                )
                 state.logits = result["logits"]
         finally:
             self._profile_stage("end", "lm_head", None)
