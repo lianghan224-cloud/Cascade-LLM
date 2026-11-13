@@ -15,6 +15,12 @@ legacy cache exists only under `layer_streaming.experimental`; it is not a
 public runtime API. The repository license, third-party provenance, and public
 release policy remain maintainer decisions in the [release checklist](OPEN_SOURCE_READINESS.md).
 
+`cascade run`, `validate`, `chat`, and `benchmark` accept `--config` with a JSON
+object of CLI destination names, for example `{"weight_store":"pinned_staging",
+"slots":2,"prefetch_depth":0}`. Explicit CLI values override the file; missing
+values keep each command's legacy default. `chat` retains its INT8 runtime's
+positive prefetch-depth limit. `--host-store` aliases `--weight-store`.
+
 ## Start here
 
 - [Architecture](ARCHITECTURE.md) describes runtime ownership and execution

@@ -81,6 +81,20 @@ class ConfigCLITest(unittest.TestCase):
         ]):
             self.assertEqual(benchmark.parse_args().weight_store, "full_pinned")
 
+    def test_budget_and_unconnected_option_reject_before_checkpoint_loading(self):
+        with mock.patch("sys.argv", [
+            "run", "--checkpoint", "/not-loaded",
+            "--gpu-resident-weight-budget", "-1MiB",
+        ]), self.assertRaises(SystemExit):
+            run_llama31.parse_args()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps({"matrix_tile_rows": 64}))
+            with mock.patch("sys.argv", [
+                "run", "--checkpoint", "/not-loaded", "--config", str(path)
+            ]), self.assertRaises(SystemExit):
+                run_llama31.parse_args()
+
 
 if __name__ == "__main__":
     unittest.main()
