@@ -273,6 +273,12 @@ def main():
     comparison = None
     ok = validation.ok and tokenizer_status["ok"] and preflight.ok
     if not args.metadata_only and ok:
+        if config.model_type != "llama":
+            raise SystemExit(
+                "reference comparison for {} requires a supported HF model path".format(
+                    config.model_type
+                )
+            )
         if not torch.cuda.is_available():
             raise SystemExit("CUDA is required unless --metadata-only is set")
         device = torch.device(args.device)

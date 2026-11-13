@@ -17,7 +17,9 @@ from layer_streaming import (
 )
 from layer_streaming.llama31 import Llama31DecodeExecutor
 from layer_streaming.llama31 import MATRIX_ORDER
-from layer_streaming.model_config import load_local_model_config
+from layer_streaming.model_config import (
+    load_local_model_config, require_dense_executor,
+)
 
 
 def tiny_config(**changes):
@@ -34,6 +36,13 @@ def tiny_config(**changes):
 
 
 class Qwen3AdapterTest(unittest.TestCase):
+    def test_dense_entry_rejects_moe_metadata_before_execution(self):
+        for model_type in ("llama", "qwen3"):
+            require_dense_executor(SimpleNamespace(model_type=model_type))
+        for model_type in ("olmoe", "mixtral", "qwen3_moe"):
+            with self.assertRaisesRegex(ValueError, "Dense executor"):
+                require_dense_executor(SimpleNamespace(model_type=model_type))
+
     def test_local_config_loader_keeps_qwen3_head_dim_and_llama_path(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"

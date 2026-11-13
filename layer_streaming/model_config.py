@@ -19,3 +19,13 @@ def load_local_model_config(checkpoint):
     values.setdefault("head_dim", values["hidden_size"] // values["num_attention_heads"])
     values["_name_or_path"] = str(checkpoint)
     return SimpleNamespace(**values)
+
+
+def require_dense_executor(config):
+    model_type = getattr(config, "model_type", None)
+    if model_type not in {"llama", "qwen3"}:
+        raise ValueError(
+            "run/benchmark Dense executor does not support model_type {!r}".format(
+                model_type
+            )
+        )

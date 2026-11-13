@@ -46,7 +46,9 @@ from layer_streaming.policy_resolution import (  # noqa: E402
     resolve_execution_policy,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
-from layer_streaming.model_config import load_local_model_config  # noqa: E402
+from layer_streaming.model_config import (  # noqa: E402
+    load_local_model_config, require_dense_executor,
+)
 
 
 BACKEND_CHOICES = (
@@ -448,6 +450,10 @@ def main():
         load_cutlass_w8a16_provider(args.provider_library)
 
     config = load_local_model_config(args.checkpoint)
+    try:
+        require_dense_executor(config)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     tokenizer = AutoTokenizer.from_pretrained(
         args.checkpoint,
         local_files_only=True,

@@ -44,7 +44,9 @@ from layer_streaming import (  # noqa: E402
     metric_variability,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
-from layer_streaming.model_config import load_local_model_config  # noqa: E402
+from layer_streaming.model_config import (  # noqa: E402
+    load_local_model_config, require_dense_executor,
+)
 from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
     resolve_execution_policy,
@@ -748,6 +750,10 @@ def main():
     started = time.time()
     for checkpoint in args.checkpoint:
         config = load_local_model_config(checkpoint)
+        try:
+            require_dense_executor(config)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
         if args.prefill_tokens + args.decode_tokens > config.max_position_embeddings:
             raise SystemExit(
                 "{} benchmark length exceeds model max_position_embeddings".format(
