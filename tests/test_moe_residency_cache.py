@@ -459,6 +459,69 @@ class ExpertCacheTest(unittest.TestCase):
             self.manager.require(key).state, ExpertResidencyState.CPU_RESIDENT
         )
 
+    def test_hit_is_computed_before_temporary_miss_without_eviction(self):
+        cache = self._cache(1)
+        self._load(cache, self.keys[0])
+        temporary_cache = ExpertCache(
+            self.manager, UnifiedResidentWeightBudget(10, 0)
+        )
+
+        class Event:
+            done = False
+
+            def record(self, stream):
+                return None
+
+            def query(self):
+                return self.done
+
+            def synchronize(self):
+                self.done = True
+
+        class Engine:
+            profile = False
+            compute_stream = object()
+            _compute_timing_pairs = []
+
+            def __init__(self):
+                self.cache = cache
+                self.temporary_cache = temporary_cache
+                self._tickets = {}
+                self.temporary_arena = SimpleNamespace(free=lambda key: None)
+                self.residency = cache.residency
+
+            def submit(self, key, unit):
+                temporary_cache.reserve(key, unit.transfer_bytes)
+                cache.residency.mark_inflight(key)
+                ticket = ExpertTransferTicket(key, unit, None, Event(), 0, 0, True)
+                self._tickets[key] = ticket
+                return ticket
+
+            def activate(self, ticket):
+                cache.residency.mark_ready(ticket.key, location="scratch")
+                temporary_cache.mark_ready(ticket.key, location="scratch")
+                self._tickets.pop(ticket.key)
+                return "scratch"
+
+            def weight_views(self, key, unit):
+                return "cache"
+
+            def evict(self, key):
+                return temporary_cache.remove(key)
+
+        scheduler = ExpertScheduler(
+            Engine(), lambda key: SimpleNamespace(transfer_bytes=10)
+        )
+        schedule = scheduler.build_schedule(0, (0, 1))
+        order = []
+        with patch("torch.cuda.stream", side_effect=lambda stream: nullcontext()), patch(
+            "torch.cuda.Event", side_effect=lambda **kwargs: Event()
+        ):
+            scheduler.execute(schedule, lambda key, views: order.append((key, views)))
+        self.assertEqual(order, [(self.keys[0], "cache"), (self.keys[1], "scratch")])
+        self.assertTrue(cache.contains(self.keys[0]))
+        self.assertEqual(temporary_cache.used_bytes, 0)
+
 
 @dataclass
 class _Estimate:
