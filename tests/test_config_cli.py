@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from layer_streaming.config_cli import parse_with_config
-from tools import benchmark, chat_llama31_70b_int8
+from tools import benchmark, chat_llama31_70b_int8, run_llama31
 
 
 class ConfigCLITest(unittest.TestCase):
@@ -67,6 +67,19 @@ class ConfigCLITest(unittest.TestCase):
                 args = benchmark.parse_args()
             self.assertEqual(args.checkpoint, [Path("/models/tiny")])
             self.assertEqual(args.prefetch_depth, 1)
+
+    def test_old_and_new_host_store_names_share_destination(self):
+        with mock.patch("sys.argv", [
+            "run", "--checkpoint", "/not-loaded", "--host-store", "pinned_staging"
+        ]):
+            args = run_llama31.parse_args()
+        self.assertEqual(args.weight_store, "pinned_staging")
+        self.assertEqual(args._option_sources["weight_store"], "cli")
+        with mock.patch("sys.argv", [
+            "benchmark", "--checkpoint", "/not-loaded", "--output", "/tmp/out.json",
+            "--host-store", "full_pinned",
+        ]):
+            self.assertEqual(benchmark.parse_args().weight_store, "full_pinned")
 
 
 if __name__ == "__main__":

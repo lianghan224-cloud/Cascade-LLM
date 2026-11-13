@@ -80,7 +80,7 @@ def parse_args():
         default="matrix_group",
     )
     parser.add_argument(
-        "--weight-store",
+        "--weight-store", "--host-store",
         choices=("full_pinned", "pinned_staging"),
         default="pinned_staging",
     )

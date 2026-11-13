@@ -164,7 +164,7 @@ def parse_args():
         "--scale-dtype", choices=("auto", "bf16", "fp16"), default="auto"
     )
     parser.add_argument(
-        "--weight-store",
+        "--weight-store", "--host-store",
         choices=("full_pinned", "pinned_staging"),
         default="full_pinned",
     )

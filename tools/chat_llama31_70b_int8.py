@@ -73,7 +73,7 @@ def parse_args():
     )
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument(
-        "--weight-store",
+        "--weight-store", "--host-store",
         choices=("full_pinned", "pinned_staging"),
         default="full_pinned",
     )

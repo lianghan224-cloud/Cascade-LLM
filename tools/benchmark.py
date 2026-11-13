@@ -126,6 +126,7 @@ def parse_args():
     )
     parser.add_argument("--provider-library")
     parser.add_argument("--slots", type=int, default=2)
+    parser.add_argument("--weight-store", "--host-store", choices=("full_pinned", "pinned_staging"))
     parser.add_argument("--prefetch-depth", type=int, default=2)
     parser.add_argument("--prefill-tokens", type=int, default=8)
     parser.add_argument("--decode-tokens", type=int, default=16)
@@ -729,6 +730,8 @@ def main():
 
         load_cutlass_w8a16_provider(args.provider_library)
     granularities, stores, vocab_modes = preset_axes(args.preset)
+    if args.weight_store is not None:
+        stores = (args.weight_store,)
     results = []
     synthetic_only = True
     started = time.time()
