@@ -11,16 +11,17 @@ from .residency import ExpertKey, ExpertResidencyManager
 class UnifiedResidentWeightBudget:
     total_bytes: int
     fixed_resident_bytes: int
+    temporary_slot_bytes: int = 0
 
     def __post_init__(self):
-        if int(self.total_bytes) < 0 or int(self.fixed_resident_bytes) < 0:
+        if min(int(self.total_bytes), int(self.fixed_resident_bytes), int(self.temporary_slot_bytes)) < 0:
             raise ValueError("resident weight budget fields must be nonnegative")
-        if self.fixed_resident_bytes > self.total_bytes:
-            raise ValueError("fixed resident weights exceed the unified budget")
+        if self.fixed_resident_bytes + self.temporary_slot_bytes > self.total_bytes:
+            raise ValueError("fixed resident weights and temporary slots exceed the unified budget")
 
     @property
     def expert_capacity_bytes(self):
-        return int(self.total_bytes) - int(self.fixed_resident_bytes)
+        return int(self.total_bytes) - int(self.fixed_resident_bytes) - int(self.temporary_slot_bytes)
 
 
 @dataclass

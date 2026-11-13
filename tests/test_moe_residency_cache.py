@@ -329,6 +329,20 @@ class _DensePlanner:
 
 
 class MoEMemoryPlannerTest(unittest.TestCase):
+    def test_zero_cache_keeps_one_temporary_slot_in_separate_budget(self):
+        result = MoEMemoryPlanner(
+            _DensePlanner(), 120, 0, temporary_expert_slot_bytes=20
+        ).estimate()
+        self.assertEqual(result.expert_cache_bytes, 0)
+        self.assertEqual(result.temporary_expert_slot_bytes, 20)
+        self.assertEqual(result.estimated_gpu_peak_bytes, 1020)
+        self.assertEqual(result.gpu_weight_budget_bytes, 200)
+        self.assertEqual(
+            UnifiedResidentWeightBudget(120, 100, 20).expert_capacity_bytes, 0
+        )
+        with self.assertRaisesRegex(ValueError, "temporary slots exceed"):
+            UnifiedResidentWeightBudget(119, 100, 20)
+
     def test_cache_is_added_to_existing_peak_and_weight_budget(self):
         result = MoEMemoryPlanner(_DensePlanner(), 300, 150, 20).estimate()
         self.assertEqual(result.estimated_gpu_peak_bytes, 1170)
