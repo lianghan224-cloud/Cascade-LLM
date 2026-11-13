@@ -160,6 +160,31 @@ class OlmoeModelAdapter(ModelAdapter):
             expert_weight_layout="gate_up_down",
         )
 
+    def _attention_shapes(self, geometry):
+        return (
+            ("q_proj", "attention_q", (geometry.hidden_size, geometry.hidden_size)),
+            ("k_proj", "attention_k", (geometry.kv_width, geometry.hidden_size)),
+            ("v_proj", "attention_v", (geometry.kv_width, geometry.hidden_size)),
+            ("o_proj", "attention_o", (geometry.hidden_size, geometry.hidden_size)),
+        )
+
+    def _norm_specs(self, prefix, geometry):
+        return (
+            ("{}.self_attn.q_norm.weight".format(prefix), (geometry.hidden_size,)),
+            ("{}.self_attn.k_norm.weight".format(prefix), (geometry.kv_width,)),
+            ("{}.input_layernorm.weight".format(prefix), (geometry.hidden_size,)),
+            ("{}.post_attention_layernorm.weight".format(prefix), (geometry.hidden_size,)),
+        )
+
+    def _router_name(self, prefix):
+        return "{}.mlp.gate.weight".format(prefix)
+
+    def _expert_prefix(self, prefix, expert):
+        return "{}.mlp.experts.{}".format(prefix, expert)
+
+    def _expert_projections(self):
+        return ("gate_proj", "up_proj", "down_proj")
+
     def _specs_and_objects(self, config, policy):
         geometry = self.build_geometry(config)
         moe = self.build_moe_config(config, policy)
@@ -205,24 +230,14 @@ class OlmoeModelAdapter(ModelAdapter):
 
         for layer in range(geometry.num_hidden_layers):
             prefix = "model.layers.{}".format(layer)
-            attention = (
-                ("q_proj", "attention_q", (geometry.hidden_size, geometry.hidden_size)),
-                ("k_proj", "attention_k", (geometry.kv_width, geometry.hidden_size)),
-                ("v_proj", "attention_v", (geometry.kv_width, geometry.hidden_size)),
-                ("o_proj", "attention_o", (geometry.hidden_size, geometry.hidden_size)),
-            )
+            attention = self._attention_shapes(geometry)
             for operation, role, shape in attention:
                 name = "{}.self_attn.{}.weight".format(prefix, operation)
                 names = _append_linear_specs(specs, name, shape, role, policy)
                 objects.append(
                     (WeightObjectKey(layer, WeightObjectKind.DENSE, name), names)
                 )
-            norm_specs = (
-                ("{}.self_attn.q_norm.weight".format(prefix), (geometry.hidden_size,)),
-                ("{}.self_attn.k_norm.weight".format(prefix), (geometry.kv_width,)),
-                ("{}.input_layernorm.weight".format(prefix), (geometry.hidden_size,)),
-                ("{}.post_attention_layernorm.weight".format(prefix), (geometry.hidden_size,)),
-            )
+            norm_specs = self._norm_specs(prefix, geometry)
             for name, shape in norm_specs:
                 specs.append(
                     WeightSpec.dense(
@@ -232,7 +247,7 @@ class OlmoeModelAdapter(ModelAdapter):
                 objects.append(
                     (WeightObjectKey(layer, WeightObjectKind.DENSE, name), (name,))
                 )
-            router_name = "{}.mlp.gate.weight".format(prefix)
+            router_name = self._router_name(prefix)
             router_names = _append_linear_specs(
                 specs,
                 router_name,
@@ -244,12 +259,12 @@ class OlmoeModelAdapter(ModelAdapter):
                 (WeightObjectKey(layer, WeightObjectKind.ROUTER, router_name), router_names)
             )
             for expert in range(moe.num_experts):
-                expert_prefix = "{}.mlp.experts.{}".format(prefix, expert)
+                expert_prefix = self._expert_prefix(prefix, expert)
                 names = []
                 names.extend(
                     _append_linear_specs(
                         specs,
-                        expert_prefix + ".gate_proj.weight",
+                        expert_prefix + ".{}.weight".format(self._expert_projections()[0]),
                         (moe.expert_intermediate_size, geometry.hidden_size),
                         "mlp_gate",
                         policy,
@@ -258,7 +273,7 @@ class OlmoeModelAdapter(ModelAdapter):
                 names.extend(
                     _append_linear_specs(
                         specs,
-                        expert_prefix + ".up_proj.weight",
+                        expert_prefix + ".{}.weight".format(self._expert_projections()[1]),
                         (moe.expert_intermediate_size, geometry.hidden_size),
                         "mlp_up",
                         policy,
@@ -267,7 +282,7 @@ class OlmoeModelAdapter(ModelAdapter):
                 names.extend(
                     _append_linear_specs(
                         specs,
-                        expert_prefix + ".down_proj.weight",
+                        expert_prefix + ".{}.weight".format(self._expert_projections()[2]),
                         (geometry.hidden_size, moe.expert_intermediate_size),
                         "mlp_down",
                         policy,
@@ -390,15 +405,17 @@ class OlmoeModelAdapter(ModelAdapter):
                 units.extend((qkv_unit, o_unit))
                 layer_attention.extend((qkv_unit.unit_id, o_unit.unit_id))
             attention_ids[layer] = tuple(layer_attention)
-            router_names[layer] = "{}.mlp.gate.weight".format(prefix)
-            q_norm_names[layer] = "{}.self_attn.q_norm.weight".format(prefix)
-            k_norm_names[layer] = "{}.self_attn.k_norm.weight".format(prefix)
+            router_names[layer] = self._router_name(prefix)
+            if "{}.self_attn.q_norm.weight".format(prefix) in by_name:
+                q_norm_names[layer] = "{}.self_attn.q_norm.weight".format(prefix)
+            if "{}.self_attn.k_norm.weight".format(prefix) in by_name:
+                k_norm_names[layer] = "{}.self_attn.k_norm.weight".format(prefix)
             expert_ids[layer] = {}
             for expert in range(moe.num_experts):
-                expert_prefix = "{}.mlp.experts.{}".format(prefix, expert)
+                expert_prefix = self._expert_prefix(prefix, expert)
                 primary = tuple(
                     expert_prefix + ".{}.weight".format(item)
-                    for item in ("gate_proj", "up_proj", "down_proj")
+                    for item in self._expert_projections()
                 )
                 unit = make_unit(
                     "layer_{:04d}.expert_{:04d}".format(layer, expert),
