@@ -31,6 +31,8 @@ class FakeExecutor:
 
 
 class SpyRuntime:
+    device = torch.device("cpu")
+
     def __init__(self):
         self.calls = 0
 

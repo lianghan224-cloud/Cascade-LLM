@@ -17,8 +17,14 @@ def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
         raise ValueError("work item request IDs do not match the KV batch")
     if len(token_ids) != len(request_ids) or len(positions) != len(request_ids):
         raise ValueError("work item needs tokens and positions for each request")
-    tokens = tuple(torch.as_tensor(item, dtype=torch.long) for item in token_ids)
-    position_tensors = tuple(torch.as_tensor(item, dtype=torch.long) for item in positions)
+    tokens = tuple(
+        torch.as_tensor(item, dtype=torch.long, device=runtime.device)
+        for item in token_ids
+    )
+    position_tensors = tuple(
+        torch.as_tensor(item, dtype=torch.long, device=runtime.device)
+        for item in positions
+    )
     lengths = tuple(int(item.numel()) for item in tokens)
     if any(length < 1 for length in lengths) or any(
         item.ndim != 1 or position.ndim != 1 or item.shape != position.shape
