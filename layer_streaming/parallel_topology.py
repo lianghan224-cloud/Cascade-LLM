@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 import re
+from threading import Condition
+from time import monotonic
 
 from safetensors import safe_open
 
@@ -96,3 +98,56 @@ def load_rank_weight_tensors(checkpoint, plan, rank):
             for name in file_names:
                 tensors[name] = source.get_tensor(name)
     return tensors
+
+
+class PipelineStepCoordinator:
+    """Validate ordered rank handoff without assuming a device transport."""
+
+    def __init__(self, rank_count, microbatch_count):
+        if rank_count < 1 or microbatch_count < 1:
+            raise ValueError("rank and microbatch counts must be positive")
+        self.rank_count = int(rank_count)
+        self.microbatch_count = int(microbatch_count)
+        self.condition = Condition()
+        self.expected = (0, 0, 0)
+        self.shape = None
+        self.failure = None
+
+    def submit(self, *, rank, step, microbatch, shape, timeout_seconds=1.0):
+        key = (int(step), int(microbatch), int(rank))
+        shape = tuple(int(value) for value in shape)
+        if not 0 <= rank < self.rank_count:
+            raise ValueError("rank is outside pipeline")
+        if not 0 <= microbatch < self.microbatch_count:
+            raise ValueError("microbatch is outside step")
+        if len(shape) != 3 or shape[0] < 0 or any(value <= 0 for value in shape[1:]):
+            raise ValueError("pipeline activation shape must be [batch, tokens, hidden]")
+        deadline = monotonic() + float(timeout_seconds)
+        with self.condition:
+            while key > self.expected and self.failure is None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("pipeline handoff timed out waiting for {}".format(self.expected))
+                self.condition.wait(remaining)
+            if self.failure is not None:
+                raise RuntimeError("pipeline step aborted") from self.failure
+            if key < self.expected:
+                raise ValueError("duplicate or out-of-order pipeline submission {}".format(key))
+            if rank == 0:
+                self.shape = shape
+            elif shape != self.shape:
+                raise ValueError("pipeline activation shape changed across ranks")
+            if rank + 1 < self.rank_count:
+                self.expected = (step, microbatch, rank + 1)
+            elif microbatch + 1 < self.microbatch_count:
+                self.expected = (step, microbatch + 1, 0)
+                self.shape = None
+            else:
+                self.expected = (step + 1, 0, 0)
+                self.shape = None
+            self.condition.notify_all()
+
+    def abort(self, error):
+        with self.condition:
+            self.failure = error
+            self.condition.notify_all()

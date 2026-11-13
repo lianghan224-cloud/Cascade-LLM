@@ -2,13 +2,14 @@ import unittest
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest.mock import patch
+from threading import Thread
 
 import torch
 from safetensors.torch import save_file
 
 from layer_streaming import ExecutionPolicy, LlamaModelAdapter
 from layer_streaming.parallel_topology import (
-    load_rank_weight_tensors, plan_pipeline_ranks,
+    PipelineStepCoordinator, load_rank_weight_tensors, plan_pipeline_ranks,
 )
 from test_checkpoint_manifest import expected_tensors
 from test_plan import tiny_config
@@ -67,6 +68,46 @@ class PipelineTopologyTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "shape conflicts"):
                     load_rank_weight_tensors(directory, plan, ranks[1])
                 opening.assert_not_called()
+
+    def test_ordered_handoff_empty_batch_and_step_reuse(self):
+        for count in (1, 2, 3, 4, 8):
+            with self.subTest(count=count):
+                coordinator = PipelineStepCoordinator(count, 2)
+                for step in range(2):
+                    for microbatch in range(2):
+                        shape = (0 if microbatch else 2, 3, 16)
+                        for rank in range(count):
+                            coordinator.submit(rank=rank, step=step,
+                                               microbatch=microbatch, shape=shape)
+                self.assertEqual(coordinator.expected, (2, 0, 0))
+
+    def test_duplicate_shape_timeout_and_abort(self):
+        coordinator = PipelineStepCoordinator(2, 1)
+        with self.assertRaises(TimeoutError):
+            coordinator.submit(rank=1, step=0, microbatch=0,
+                               shape=(1, 2, 16), timeout_seconds=0.001)
+        coordinator.submit(rank=0, step=0, microbatch=0, shape=(1, 2, 16))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            coordinator.submit(rank=0, step=0, microbatch=0, shape=(1, 2, 16))
+        with self.assertRaisesRegex(ValueError, "shape changed"):
+            coordinator.submit(rank=1, step=0, microbatch=0, shape=(1, 3, 16))
+        coordinator.submit(rank=1, step=0, microbatch=0, shape=(1, 2, 16))
+        with self.assertRaisesRegex(ValueError, "activation shape"):
+            coordinator.submit(rank=0, step=1, microbatch=0, shape=(-1, 2, 16))
+        result = []
+        waiting = Thread(target=lambda: result.append(self._wait_for_abort(coordinator)))
+        waiting.start()
+        coordinator.abort(ValueError("rank failure"))
+        waiting.join(timeout=1)
+        self.assertEqual(result, ["rank failure"])
+
+    @staticmethod
+    def _wait_for_abort(coordinator):
+        try:
+            coordinator.submit(rank=1, step=1, microbatch=0,
+                               shape=(1, 2, 16), timeout_seconds=1)
+        except RuntimeError as error:
+            return str(error.__cause__)
 
 
 if __name__ == "__main__":
