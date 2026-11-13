@@ -40,10 +40,10 @@ def classify_paged_workload(request, phase=None):
         if maximum != 1:
             raise ValueError("decode phase requires exactly one query token")
         return PagedWorkload.DECODE
-    if maximum == 1 and normalized is None:
-        return PagedWorkload.DECODE
     if all(query == sequence for query, sequence in zip(query_lengths, sequence_lengths)):
         return PagedWorkload.FULL_PREFILL
+    if maximum == 1 and normalized is None:
+        return PagedWorkload.DECODE
     if maximum <= 4:
         return PagedWorkload.SHORT_SUFFIX
     return PagedWorkload.CHUNKED_PREFILL
