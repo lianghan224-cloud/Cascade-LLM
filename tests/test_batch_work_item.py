@@ -7,6 +7,7 @@ import torch
 
 from layer_streaming import run_batch_work_item
 from layer_streaming.kv import FixedBatchKVCache, RaggedBatchKVCache
+from layer_streaming.mixed_runtime import MixedDtypeRuntime
 
 
 class FakeExecutor:
@@ -85,6 +86,41 @@ class BatchWorkItemTest(unittest.TestCase):
                 ([1], [2]), ([0], [0]),
             )
         self.assertEqual(runtime.calls, 0)
+
+    def test_each_dense_transfer_unit_is_prepared_once_for_batch(self):
+        prepared = []
+
+        class ImmediateEvent:
+            def synchronize(self):
+                return None
+
+        class Store:
+            def prepare_unit(self, unit, slot, reuse_event=None):
+                prepared.append(unit)
+                return SimpleNamespace(result=lambda timeout: object())
+
+        mixed = object.__new__(MixedDtypeRuntime)
+        mixed.streamed_units = tuple(range(4))
+        mixed.slot_count = 1
+        mixed.source_timeout_seconds = 1.0
+        mixed.store = Store()
+        mixed.pipeline = SimpleNamespace(last_stats=None)
+        mixed._submit_copy = lambda prepared, lease: ImmediateEvent()
+        mixed._consume = lambda ready, executor, state: (state, ImmediateEvent())
+
+        class Runtime:
+            device = torch.device("cpu")
+
+            def run(self, executor, state):
+                return MixedDtypeRuntime._run_without_prefetch(mixed, executor, state)[0]
+
+        cache = self.make_cache(FixedBatchKVCache, 4)
+        run_batch_work_item(
+            FakeExecutor(cache), Runtime(),
+            [state.request_id for state in cache.states],
+            ([1], [2], [3], [4]), ([0], [0], [0], [0]),
+        )
+        self.assertEqual(prepared, [0, 1, 2, 3])
 
 
 if __name__ == "__main__":
