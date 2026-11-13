@@ -231,7 +231,10 @@ class ModelGeometry:
         for name in integer_fields:
             if int(getattr(self, name)) <= 0:
                 raise ValueError("{} must be positive".format(name))
-        if self.hidden_size != self.num_attention_heads * self.head_dim:
+        if (
+            self.model_type != "qwen3"
+            and self.hidden_size != self.num_attention_heads * self.head_dim
+        ):
             raise ValueError(
                 "hidden_size must equal num_attention_heads * head_dim"
             )
@@ -489,7 +492,7 @@ class LlamaModelAdapter(ModelAdapter):
                 "self_attn",
                 "q_proj",
                 "attention_q",
-                (geometry.hidden_size, geometry.hidden_size),
+                (geometry.num_attention_heads * geometry.head_dim, geometry.hidden_size),
             ),
             (
                 "self_attn",
@@ -507,7 +510,7 @@ class LlamaModelAdapter(ModelAdapter):
                 "self_attn",
                 "o_proj",
                 "attention_o",
-                (geometry.hidden_size, geometry.hidden_size),
+                (geometry.hidden_size, geometry.num_attention_heads * geometry.head_dim),
             ),
             (
                 "mlp",
@@ -755,4 +758,8 @@ def adapter_for_config(config):
         from .moe.adapters import OlmoeModelAdapter
 
         return OlmoeModelAdapter()
+    if model_type == "qwen3":
+        from .qwen3 import Qwen3ModelAdapter
+
+        return Qwen3ModelAdapter()
     raise ValueError("no ModelAdapter is registered for {!r}".format(model_type))

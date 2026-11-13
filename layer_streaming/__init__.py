@@ -26,6 +26,7 @@ from .capability_state import (
     map_legacy_qualification,
 )
 from .llama31 import Llama31DecodeExecutor
+from .qwen3 import Qwen3ModelAdapter
 from .adapter import (
     CheckpointValidationError,
     ExecutionPolicy,
@@ -349,6 +350,7 @@ __all__ = [
     "default_paged_numerical_contract",
     "LlamaModelAdapter",
     "Llama31DecodeExecutor",
+    "Qwen3ModelAdapter",
     "ModelPlan",
     "ModelAdapter",
     "ModelGeometry",
