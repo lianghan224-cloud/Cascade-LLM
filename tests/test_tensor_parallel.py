@@ -7,8 +7,10 @@ from layer_streaming import (
     ExecutionPolicy, LlamaModelAdapter, QuantizationSpec, WeightFormat,
 )
 from layer_streaming.tensor_parallel import (
-    plan_tensor_parallel_shards, tensor_parallel_linear_cpu,
+    plan_tensor_parallel_shards, shard_canonical_int4_cpu,
+    tensor_parallel_linear_cpu,
 )
+from layer_streaming.backends import backend_for_weight, pack_int4
 from test_plan import tiny_config
 
 
@@ -48,6 +50,48 @@ class TensorParallelTest(unittest.TestCase):
             plan_tensor_parallel_shards(plan, 4)
         with self.assertRaisesRegex(ValueError, "head counts"):
             plan_tensor_parallel_shards(plan, 8)
+
+    def test_canonical_int4_shards_match_full_dequant_linear(self):
+        policy = ExecutionPolicy(
+            weight_format=WeightFormat.INT4_DEQUANT_BF16_FALLBACK,
+            quantization=QuantizationSpec(bits=4, granularity="per_group",
+                                          group_size=32),
+            vocab_chunk_bytes=4096,
+        )
+        plan = LlamaModelAdapter().build_execution_plan(
+            tiny_config(num_hidden_layers=1), policy,
+        )
+        by_rank = plan_tensor_parallel_shards(plan, 2)
+        torch.manual_seed(59)
+        for operation in ("q_proj", "o_proj"):
+            name = f"model.layers.0.self_attn.{operation}.weight"
+            spec = plan.weights[name]
+            values = torch.randint(-8, 8, spec.logical_shape, dtype=torch.int8)
+            packed = pack_int4(values)
+            scale = torch.rand(spec.quantization.scale_shape(spec.logical_shape),
+                               dtype=torch.bfloat16) + 0.1
+            hidden = torch.randn(2, spec.logical_shape[1])
+            backend = backend_for_weight(spec)
+            full = backend.dequantize(spec, packed, {"scale": scale})
+            expected = F.linear(hidden, full.float())
+            parts = []
+            dense_parts = []
+            for rank in range(2):
+                shard = next(item for item in by_rank[rank] if item.weight_name == name)
+                shard_spec, shard_packed, shard_scale = shard_canonical_int4_cpu(
+                    spec, packed, scale, shard,
+                )
+                dense = backend.dequantize(shard_spec, shard_packed,
+                                            {"scale": shard_scale})
+                dense_parts.append(dense)
+                part_input = hidden if shard.axis == 0 else hidden[:, shard.start:shard.stop]
+                parts.append(F.linear(part_input, dense.float()))
+            actual = torch.cat(parts, dim=-1) if operation == "q_proj" else sum(parts)
+            torch.testing.assert_close(
+                torch.cat(dense_parts, dim=0 if operation == "q_proj" else 1), full,
+                atol=0, rtol=0,
+            )
+            torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
 
 
 if __name__ == "__main__":

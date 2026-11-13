@@ -5,6 +5,9 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
+from .backends import pack_int4, unpack_int4
+from .specs import WeightSpec
+
 
 _OUTPUT_SHARDED = {"attention_q", "attention_k", "attention_v", "mlp_gate", "mlp_up"}
 _INPUT_SHARDED = {"attention_o", "mlp_down"}
@@ -70,3 +73,35 @@ def tensor_parallel_linear_cpu(hidden, weight, shards):
     parts = [F.linear(hidden[..., item.start:item.stop],
                       weight[:, item.start:item.stop]) for item in shards]
     return torch.stack(parts).sum(dim=0)
+
+
+def shard_canonical_int4_cpu(spec, packed, scale, shard):
+    """Repack a canonical symmetric INT4 shard and slice its scale groups."""
+    quant = spec.quantization
+    if (quant is None or quant.bits != 4 or quant.scheme != "symmetric"
+            or quant.granularity != "per_group" or quant.axis != 1):
+        raise ValueError("TP INT4 shard requires symmetric axis-1 groups")
+    if packed.dtype != torch.uint8 or tuple(packed.shape) != spec.storage_shape:
+        raise ValueError("TP packed weight shape or dtype mismatch")
+    if tuple(scale.shape) != quant.scale_shape(spec.logical_shape):
+        raise ValueError("TP scale shape mismatch")
+    if shard.weight_name != spec.name or shard.axis not in {0, 1}:
+        raise ValueError("TP shard does not match weight")
+    if (shard.start < 0 or shard.stop > spec.logical_shape[shard.axis]
+            or shard.start >= shard.stop or
+            (shard.axis == 1 and
+             (shard.start % quant.group_size or shard.stop % quant.group_size))):
+        raise ValueError("TP INT4 shard crosses weight or quantization group boundary")
+    index = (slice(shard.start, shard.stop), slice(None)) if shard.axis == 0 else (
+        slice(None), slice(shard.start, shard.stop))
+    logical = unpack_int4(packed, spec.logical_numel).reshape(spec.logical_shape)
+    sliced = logical[index].contiguous()
+    sliced_spec = WeightSpec.quantized(
+        spec.name, sliced.shape, quant, spec.compute_dtype, spec.role,
+    )
+    if shard.axis == 0:
+        sliced_scale = scale[shard.start:shard.stop]
+    else:
+        group = quant.group_size
+        sliced_scale = scale[:, shard.start // group:shard.stop // group]
+    return sliced_spec, pack_int4(sliced), sliced_scale.contiguous()
