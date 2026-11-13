@@ -1,16 +1,19 @@
 import unittest
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import torch
 from safetensors.torch import save_file
 
-from layer_streaming import ExecutionPolicy, LlamaModelAdapter
+from layer_streaming import ExecutionPolicy, LlamaModelAdapter, MultiDtypeWeightStore
 from layer_streaming.packed_quant import (
     decode_packed_int4, packed_int4_layout, validate_packed_int4_checkpoint,
 )
 from test_checkpoint_manifest import expected_tensors
 from test_plan import tiny_config
+from layer_streaming.policy_resolution import resolve_execution_policy
 
 
 def pack_rows(values, order=range(8)):
@@ -55,6 +58,76 @@ class PackedInt4Test(unittest.TestCase):
             packed_int4_layout({"quant_method": "awq", "bits": 4,
                                 "group_size": 32, "zero_point": True,
                                 "version": "gemv"})
+
+    def test_dense_store_loads_awq_and_gptq_source(self):
+        for layout in ("awq_gemm", "gptq"):
+            with self.subTest(layout=layout), TemporaryDirectory() as directory:
+                config = tiny_config(num_hidden_layers=1)
+                config["quantization_config"] = (
+                    {"quant_method": "awq", "bits": 4, "group_size": 32,
+                     "zero_point": True, "version": "gemm"}
+                    if layout == "awq_gemm" else
+                    {"quant_method": "gptq", "bits": 4, "group_size": 32,
+                     "desc_act": False}
+                )
+                policy = ExecutionPolicy.from_config(config, vocab_chunk_bytes=4096)
+                self.assertEqual(policy.weight_format.value, "bf16")
+                plan = LlamaModelAdapter().build_execution_plan(config, policy)
+                tensors = expected_tensors(plan.weights.values())
+                for spec in plan.weights.values():
+                    if spec.role not in {
+                        "attention_q", "attention_k", "attention_v", "attention_o",
+                        "mlp_gate", "mlp_up", "mlp_down",
+                    }:
+                        continue
+                    tensors.pop(spec.name)
+                    out_features, in_features = spec.logical_shape
+                    prefix = spec.name.removesuffix(".weight")
+                    shape = ((in_features, out_features // 8) if layout == "awq_gemm"
+                             else (in_features // 8, out_features))
+                    tensors[prefix + ".qweight"] = torch.full(
+                        shape, 0 if layout == "awq_gemm" else 0x11111111,
+                        dtype=torch.int32,
+                    )
+                    tensors[prefix + ".qzeros"] = torch.zeros(
+                        in_features // 32, out_features // 8, dtype=torch.int32)
+                    tensors[prefix + ".scales"] = torch.ones(
+                        in_features // 32, out_features, dtype=torch.float16)
+                    if layout == "gptq":
+                        tensors[prefix + ".g_idx"] = (
+                            torch.arange(in_features, dtype=torch.int32) // 32
+                        )
+                save_file(tensors, str(Path(directory) / "model.safetensors"))
+                (Path(directory) / "config.json").write_text(
+                    json.dumps(config), encoding="utf-8",
+                )
+                validate_packed_int4_checkpoint(directory, plan, layout, 32)
+                self.assertTrue(LlamaModelAdapter().validate_checkpoint(
+                    directory, config, policy,
+                ).ok)
+                with self.assertRaisesRegex(ValueError, "conflicts with checkpoint"):
+                    resolve_execution_policy(
+                        config, weight_format="int4_dequant_bf16_fallback",
+                    )
+                allocate = torch.empty
+
+                def cpu_allocate(*args, **kwargs):
+                    kwargs.pop("pin_memory", None)
+                    return allocate(*args, **kwargs)
+
+                with patch("layer_streaming.multi_dtype_store.torch.empty",
+                           side_effect=cpu_allocate):
+                    with MultiDtypeWeightStore(plan) as store:
+                        store.load_checkpoint(directory)
+                        weight = store.view("model.layers.0.self_attn.q_proj.weight")
+                        self.assertEqual(weight.dtype, torch.bfloat16)
+                        self.assertTrue(torch.equal(weight, torch.zeros_like(weight)))
+                if layout == "gptq":
+                    name = "model.layers.0.self_attn.q_proj.g_idx"
+                    tensors[name][0] = 1
+                    save_file(tensors, str(Path(directory) / "model.safetensors"))
+                    with self.assertRaisesRegex(ValueError, "act-order indices"):
+                        validate_packed_int4_checkpoint(directory, plan, layout, 32)
 
     def test_awq_gemm_and_unpermuted_gptq_match_direct_equations(self):
         torch.manual_seed(13)

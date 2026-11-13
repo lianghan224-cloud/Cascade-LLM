@@ -1,6 +1,7 @@
 """CPU reference decode for narrowly specified AWQ/GPTQ 4-bit layouts."""
 
 import torch
+from safetensors import safe_open
 
 from .checkpoint import CheckpointManifest, ManifestValidation, ManifestMismatch
 from .specs import normalize_dtype
@@ -36,6 +37,8 @@ def validate_packed_int4_checkpoint(checkpoint, dense_plan, layout, group_size):
     """Inspect safetensors headers before any tensor allocation or decode."""
     if layout not in {"awq_gemm", "gptq"}:
         raise ValueError("unsupported packed INT4 layout {!r}".format(layout))
+    if any(spec.quantization is not None for spec in dense_plan.weights.values()):
+        raise ValueError("packed INT4 source requires a dense fallback execution plan")
     manifest = CheckpointManifest.from_path(checkpoint, aliases=dense_plan.aliases)
     expected = {}
     for spec in dense_plan.weights.values():
@@ -85,6 +88,16 @@ def validate_packed_int4_checkpoint(checkpoint, dense_plan, layout, group_size):
         errors=manifest.errors,
     )
     result.raise_for_error()
+    if layout == "gptq":
+        for name in expected:
+            if not name.endswith(".g_idx"):
+                continue
+            item = manifest.tensors[name]
+            with safe_open(item.file, framework="pt", device="cpu") as source:
+                indices = source.get_tensor(name)
+            canonical = torch.arange(indices.numel(), dtype=indices.dtype) // group_size
+            if not torch.equal(indices, canonical):
+                raise ValueError("{} uses unsupported GPTQ act-order indices".format(name))
     return manifest
 
 

@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from enum import Enum
 from concurrent.futures import Future, ThreadPoolExecutor
+import json
+from pathlib import Path
 import threading
 import time
 from typing import Dict
@@ -158,6 +160,19 @@ class MultiDtypeWeightStore:
         return region.base_tensor[start:end].view(spec.storage_shape)
 
     def load_checkpoint(self, checkpoint):
+        config_path = Path(checkpoint) / "config.json"
+        if config_path.is_file():
+            with config_path.open(encoding="utf-8") as source:
+                quant_config = json.load(source).get("quantization_config") or {}
+            if not isinstance(quant_config, dict):
+                raise ValueError("quantization_config must be a mapping")
+            if quant_config.get("quant_method") in {"awq", "gptq"}:
+                from .packed_quant import packed_int4_layout
+
+                layout, group_size = packed_int4_layout(quant_config)
+                return self.load_packed_int4_checkpoint(
+                    checkpoint, layout=layout, group_size=group_size,
+                )
         aliases = dict(self.plan.aliases)
         manifest = CheckpointManifest.from_path(checkpoint, aliases=aliases)
         manifest.validate(tuple(self.plan.weights.values())).raise_for_error()
@@ -178,6 +193,45 @@ class MultiDtypeWeightStore:
                         destination.copy_(value)
         except BaseException:
             # Loaded bytes are not externally visible as a valid store.
+            self.close()
+            raise
+        return manifest
+
+    def load_packed_int4_checkpoint(self, checkpoint, *, layout, group_size,
+                                    manifest=None):
+        """Decode a preflighted AWQ/GPTQ checkpoint into the dense CPU arena."""
+        from .packed_quant import decode_packed_int4, validate_packed_int4_checkpoint
+
+        manifest = manifest or validate_packed_int4_checkpoint(
+            checkpoint, self.plan, layout, group_size,
+        )
+
+        def read(name):
+            item = manifest.tensors[name]
+            with safe_open(item.file, framework="pt", device="cpu") as source:
+                return source.get_tensor(name)
+
+        try:
+            for spec in self.plan.weights.values():
+                if spec.alias_of is not None:
+                    continue
+                if spec.role in {
+                    "attention_q", "attention_k", "attention_v", "attention_o",
+                    "mlp_gate", "mlp_up", "mlp_down",
+                }:
+                    prefix = spec.name.removesuffix(".weight")
+                    g_idx_name = prefix + ".g_idx"
+                    value = decode_packed_int4(
+                        read(prefix + ".qweight"),
+                        read(prefix + ".qzeros"),
+                        read(prefix + ".scales"),
+                        layout=layout, group_size=group_size,
+                        g_idx=read(g_idx_name) if g_idx_name in manifest.tensors else None,
+                    )
+                    self.view(spec.name).copy_(value.to(self.view(spec.name).dtype))
+                else:
+                    self.view(spec.name).copy_(read(spec.name))
+        except BaseException:
             self.close()
             raise
         return manifest

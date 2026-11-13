@@ -29,12 +29,17 @@ def resolve_execution_policy(
 ):
     """Resolve the common policy while preserving entry-point defaults."""
     inferred = ExecutionPolicy.from_config(config)
+    quant_config = (
+        config.get("quantization_config") if isinstance(config, dict)
+        else getattr(config, "quantization_config", None)
+    ) or {}
     selected_format = (
         inferred.weight_format if weight_format == "auto" else WeightFormat(weight_format)
     )
     if (
         weight_format != "auto"
-        and inferred.quantization is not None
+        and (inferred.quantization is not None or
+             quant_config.get("quant_method") in {"awq", "gptq"})
         and selected_format != inferred.weight_format
     ):
         raise ValueError(

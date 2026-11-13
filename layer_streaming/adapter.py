@@ -77,6 +77,16 @@ class ExecutionPolicy:
                     quant_config = quant_config.to_dict()
                 else:
                     raise ValueError("quantization_config must be a mapping")
+            if quant_config.get("quant_method") in {"awq", "gptq"}:
+                from .packed_quant import packed_int4_layout
+
+                packed_int4_layout(quant_config)
+                values["weight_format"] = (
+                    WeightFormat.BF16 if checkpoint_dtype == "bfloat16"
+                    else WeightFormat.FP16
+                )
+                values.update(overrides)
+                return cls(**values)
             if quant_config.get("quant_method") == "compressed-tensors":
                 groups = quant_config.get("config_groups")
                 if not isinstance(groups, Mapping) or len(groups) != 1:
@@ -686,6 +696,19 @@ class LlamaModelAdapter(ModelAdapter):
         ).units
 
     def validate_checkpoint(self, index, config, policy=None):
+        quant_config = _config_value(config, "quantization_config") or {}
+        if isinstance(quant_config, Mapping) and quant_config.get("quant_method") in {"awq", "gptq"}:
+            from .checkpoint import ManifestValidation
+            from .packed_quant import packed_int4_layout, validate_packed_int4_checkpoint
+
+            layout, group_size = packed_int4_layout(quant_config)
+            try:
+                validate_packed_int4_checkpoint(
+                    index, self.build_execution_plan(config, policy), layout, group_size,
+                )
+            except ValueError as error:
+                return ManifestValidation(checkpoint=str(index), errors=(str(error),))
+            return ManifestValidation(checkpoint=str(index))
         specs = self.enumerate_weights(config, index=index, policy=policy)
         return validate_safetensors_checkpoint(index, specs)
 
