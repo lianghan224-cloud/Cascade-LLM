@@ -2,8 +2,90 @@
 
 import torch
 
+from .checkpoint import CheckpointManifest, ManifestValidation, ManifestMismatch
+from .specs import normalize_dtype
+
 
 _AWQ_ORDER = (0, 2, 4, 6, 1, 3, 5, 7)
+
+
+def packed_int4_layout(quant_config):
+    """Accept only AWQ GEMM and contiguous GPTQ four-bit group layouts."""
+    method = quant_config.get("quant_method")
+    if method == "awq":
+        bits = quant_config.get("bits", quant_config.get("w_bit"))
+        group_size = quant_config.get("group_size", quant_config.get("q_group_size"))
+        if (bits != 4 or quant_config.get("zero_point") is not True
+                or str(quant_config.get("version", "gemm")).lower() != "gemm"):
+            raise ValueError("unsupported AWQ layout: require 4-bit GEMM with zero_point")
+        layout = "awq_gemm"
+    elif method == "gptq":
+        bits = quant_config.get("bits")
+        group_size = quant_config.get("group_size")
+        if bits != 4 or quant_config.get("desc_act", False):
+            raise ValueError("unsupported GPTQ layout: require 4-bit without desc_act")
+        layout = "gptq"
+    else:
+        raise ValueError("unsupported packed INT4 quant_method {!r}".format(method))
+    if group_size not in {32, 64, 128}:
+        raise ValueError("unsupported packed INT4 group_size {!r}".format(group_size))
+    return layout, group_size
+
+
+def validate_packed_int4_checkpoint(checkpoint, dense_plan, layout, group_size):
+    """Inspect safetensors headers before any tensor allocation or decode."""
+    if layout not in {"awq_gemm", "gptq"}:
+        raise ValueError("unsupported packed INT4 layout {!r}".format(layout))
+    manifest = CheckpointManifest.from_path(checkpoint, aliases=dense_plan.aliases)
+    expected = {}
+    for spec in dense_plan.weights.values():
+        if spec.alias_of is not None:
+            continue
+        if spec.role in {
+            "attention_q", "attention_k", "attention_v", "attention_o",
+            "mlp_gate", "mlp_up", "mlp_down",
+        }:
+            out_features, in_features = spec.logical_shape
+            if in_features % group_size or out_features % 8:
+                raise ValueError("{} is not aligned to packed INT4 group".format(spec.name))
+            prefix = spec.name.removesuffix(".weight")
+            expected[prefix + ".qweight"] = (
+                (in_features, out_features // 8) if layout == "awq_gemm"
+                else (in_features // 8, out_features), "int32",
+            )
+            expected[prefix + ".qzeros"] = (
+                (in_features // group_size, out_features // 8), "int32",
+            )
+            expected[prefix + ".scales"] = (
+                (in_features // group_size, out_features), None,
+            )
+            if layout == "gptq":
+                name = prefix + ".g_idx"
+                if name in manifest.tensors:
+                    expected[name] = ((in_features,), "int32")
+        else:
+            expected[spec.name] = (spec.storage_shape, spec.storage_dtype)
+    missing = tuple(sorted(set(expected) - set(manifest.tensors)))
+    unexpected = tuple(sorted(set(manifest.tensors) - set(expected)))
+    shapes = []
+    dtypes = []
+    for name in set(expected) & set(manifest.tensors):
+        shape, dtype = expected[name]
+        actual = manifest.tensors[name]
+        if tuple(actual.shape) != tuple(shape):
+            shapes.append(ManifestMismatch(name, actual.shape, shape))
+        if dtype is None:
+            if normalize_dtype(actual.dtype) not in {"float16", "bfloat16", "float32"}:
+                dtypes.append(ManifestMismatch(name, actual.dtype, "FP16/BF16/FP32"))
+        elif actual.dtype != dtype:
+            dtypes.append(ManifestMismatch(name, actual.dtype, dtype))
+    result = ManifestValidation(
+        checkpoint=str(checkpoint), missing=missing, unexpected=unexpected,
+        shape_mismatches=tuple(shapes), dtype_mismatches=tuple(dtypes),
+        errors=manifest.errors,
+    )
+    result.raise_for_error()
+    return manifest
 
 
 def decode_packed_int4(qweight, qzeros, scales, *, layout, group_size,

@@ -1,8 +1,16 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import torch
+from safetensors.torch import save_file
 
-from layer_streaming.packed_quant import decode_packed_int4
+from layer_streaming import ExecutionPolicy, LlamaModelAdapter
+from layer_streaming.packed_quant import (
+    decode_packed_int4, packed_int4_layout, validate_packed_int4_checkpoint,
+)
+from test_checkpoint_manifest import expected_tensors
+from test_plan import tiny_config
 
 
 def pack_rows(values, order=range(8)):
@@ -13,6 +21,41 @@ def pack_rows(values, order=range(8)):
 
 
 class PackedInt4Test(unittest.TestCase):
+    def test_metadata_preflight_rejects_bad_scale_and_layout(self):
+        plan = LlamaModelAdapter().build_execution_plan(
+            tiny_config(num_hidden_layers=1), ExecutionPolicy(vocab_chunk_bytes=4096)
+        )
+        tensors = expected_tensors(plan.weights.values())
+        projections = [spec for spec in plan.weights.values()
+                       if spec.role.startswith("attention_") or spec.role.startswith("mlp_")]
+        for spec in projections:
+            tensors.pop(spec.name)
+            out_features, in_features = spec.logical_shape
+            prefix = spec.name.removesuffix(".weight")
+            tensors[prefix + ".qweight"] = torch.zeros(in_features, out_features // 8,
+                                                        dtype=torch.int32)
+            tensors[prefix + ".qzeros"] = torch.zeros(in_features // 32,
+                                                       out_features // 8, dtype=torch.int32)
+            tensors[prefix + ".scales"] = torch.ones(in_features // 32,
+                                                      out_features, dtype=torch.float16)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "model.safetensors"
+            save_file(tensors, str(path))
+            layout, group = packed_int4_layout({
+                "quant_method": "awq", "bits": 4, "group_size": 32,
+                "zero_point": True, "version": "gemm",
+            })
+            validate_packed_int4_checkpoint(directory, plan, layout, group)
+            name = projections[0].name.removesuffix(".weight") + ".scales"
+            tensors[name] = tensors[name][:-1]
+            save_file(tensors, str(path))
+            with self.assertRaisesRegex(ValueError, "shape conflicts"):
+                validate_packed_int4_checkpoint(directory, plan, layout, group)
+        with self.assertRaisesRegex(ValueError, "unsupported AWQ layout"):
+            packed_int4_layout({"quant_method": "awq", "bits": 4,
+                                "group_size": 32, "zero_point": True,
+                                "version": "gemv"})
+
     def test_awq_gemm_and_unpermuted_gptq_match_direct_equations(self):
         torch.manual_seed(13)
         codes = torch.randint(0, 16, (32, 16), dtype=torch.int32)
