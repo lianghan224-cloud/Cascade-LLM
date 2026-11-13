@@ -68,6 +68,10 @@ class ConfigCLITest(unittest.TestCase):
             self.assertEqual(args.checkpoint, [Path("/models/tiny")])
             self.assertEqual(args.prefetch_depth, 1)
 
+    def test_chat_zero_prefetch_uses_common_runtime_sync_mode(self):
+        with mock.patch("sys.argv", ["chat", "--prefetch-depth", "0"]):
+            self.assertEqual(chat_llama31_70b_int8.parse_args().prefetch_depth, 0)
+
     def test_old_and_new_host_store_names_share_destination(self):
         with mock.patch("sys.argv", [
             "run", "--checkpoint", "/not-loaded", "--host-store", "pinned_staging"

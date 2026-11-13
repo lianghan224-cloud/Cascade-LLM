@@ -19,17 +19,17 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from layer_streaming import (  # noqa: E402
     GenerationSession,
-    Int8DoubleBufferRuntime,
-    Int8ResidentDeviceArena,
     Llama31DecodeExecutor,
     MemoryPlanner,
+    MixedDtypeRuntime,
+    MixedResidentDeviceArena,
+    MixedVocabStreamingRuntime,
+    MultiDtypeWeightStore,
     SamplingConfig,
-    VocabStreamingRuntime,
     WeightFormat,
     adapter_for_config,
     build_inference_report,
     collect_stop_token_ids,
-    create_int8_weight_store,
     first_stop_string,
     render_chat_prompt,
 )
@@ -84,7 +84,7 @@ def parse_args():
     )
     parser.add_argument("--slots", type=int, choices=(1, 2, 3, 4), default=2)
     parser.add_argument(
-        "--prefetch-depth", type=int, choices=tuple(range(1, 9))
+        "--prefetch-depth", type=int, choices=tuple(range(9))
     )
     parser.add_argument(
         "--embedding-mode",
@@ -710,13 +710,11 @@ def _allocate_runtime(
             flush=True,
         )
         allocation_started = time.perf_counter()
-        store = resources.enter_context(create_int8_weight_store(
+        store = resources.enter_context(MultiDtypeWeightStore(
             plan,
             args.weight_store,
-            slot_count=args.slots,
-            allocate=False,
+            staging_slot_count=args.slots,
         ))
-        store.allocate()
         allocation_seconds = time.perf_counter() - allocation_started
 
         print(
@@ -733,20 +731,20 @@ def _allocate_runtime(
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
         resident = resources.enter_context(
-            Int8ResidentDeviceArena(plan, store, device)
+            MixedResidentDeviceArena(plan, store, device)
         )
-        runtime = resources.enter_context(Int8DoubleBufferRuntime(
+        runtime = resources.enter_context(MixedDtypeRuntime(
             plan,
             store,
             resident,
-            device=device,
+            device,
             slot_count=args.slots,
             profile=profile_enabled,
             prefetch_depth=prefetch_depth,
         ))
         vocab_runtime = None
-        if plan.vocab is not None:
-            vocab_runtime = resources.enter_context(VocabStreamingRuntime(
+        if plan.vocab.stream_embedding or plan.vocab.stream_lm_head:
+            vocab_runtime = resources.enter_context(MixedVocabStreamingRuntime(
                 plan,
                 store,
                 runtime,
@@ -807,7 +805,7 @@ def initialize(args):
     )
     adapter = adapter_for_config(config)
     geometry = adapter.build_geometry(config)
-    plan = adapter.build_plan(config, policy)
+    plan = adapter.build_execution_plan(config, policy)
     validation = adapter.validate_checkpoint(
         args.checkpoint, config, policy
     ).raise_for_error()
@@ -863,7 +861,7 @@ def initialize(args):
         "preflight": preflight,
         "checkpoint_load_seconds": load_seconds,
         "cpu_resident_bytes": plan.host_arena_bytes,
-        "pinned_bytes": store.pinned_cpu_bytes + vocab_pinned_bytes,
+        "pinned_bytes": store.pinned_bytes + vocab_pinned_bytes,
     }
     session = ChatSession(
         tokenizer=tokenizer,
@@ -895,7 +893,7 @@ def initialize(args):
         "allocation_seconds": allocation_seconds,
         "load_seconds": load_seconds,
         "pinned_cpu_gib": (
-            store.pinned_cpu_bytes + vocab_pinned_bytes
+            store.pinned_bytes + vocab_pinned_bytes
         ) / 1024**3,
         "planned_gpu_weight_gib": runtime.stats["weight_gpu_bytes"]
         / 1024**3,
