@@ -1,8 +1,16 @@
 """Qwen3 Dense metadata stays separate from quantization and Llama geometry."""
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from layer_streaming import ExecutionPolicy, Qwen3ModelAdapter, adapter_for_config
+import torch
+
+from layer_streaming import (
+    ExecutionPolicy, Qwen3DecodeExecutor, Qwen3ModelAdapter,
+    adapter_for_config,
+)
+from layer_streaming.llama31 import Llama31DecodeExecutor
 
 
 def tiny_config(**changes):
@@ -19,6 +27,42 @@ def tiny_config(**changes):
 
 
 class Qwen3AdapterTest(unittest.TestCase):
+    def test_qk_norm_is_per_head_before_rotary(self):
+        class Resident(dict):
+            device = torch.device("cpu")
+
+        config = SimpleNamespace(
+            **tiny_config(), rope_scaling=None, hidden_act="silu"
+        )
+        resident = Resident({
+            "model.layers.0.self_attn.q_norm.weight": torch.arange(1, 7).float(),
+            "model.layers.0.self_attn.k_norm.weight": torch.arange(1, 7).float(),
+        })
+        executor = Qwen3DecodeExecutor(
+            config, resident, max_cache_length=16, allow_kv_reference=True
+        )
+        try:
+            self.assertEqual(executor.head_dim, 6)
+            self.assertEqual(executor.kv_cache.runtime.head_dim, 6)
+            query = torch.arange(1, 49).float().reshape(1, 2, 24)
+            key = torch.arange(1, 25).float().reshape(1, 2, 12)
+            state = SimpleNamespace(layer_values={"q": query, "k": key})
+            captured = {}
+
+            def capture(parent, layer, state):
+                captured.update(state.layer_values)
+                return None
+
+            with patch.object(Llama31DecodeExecutor, "_attention_output", capture):
+                executor._attention_output(0, state)
+            for name, source, count in (("q", query, 4), ("k", key, 2)):
+                heads = source.reshape(1, 2, count, 6)
+                expected = heads * torch.rsqrt(heads.square().mean(-1, keepdim=True) + 1e-6)
+                expected *= resident[f"model.layers.0.self_attn.{name}_norm.weight"]
+                torch.testing.assert_close(captured[name], expected.reshape(source.shape))
+        finally:
+            executor.close()
+
     def test_independent_head_dim_and_qk_norm_shapes(self):
         config = tiny_config()
         adapter = adapter_for_config(config)

@@ -88,7 +88,10 @@ class Llama31DecodeExecutor:
                 "transformers is required for the Llama executor"
             ) from error
 
-        if config.hidden_size % config.num_attention_heads:
+        if (
+            getattr(config, "model_type", "llama") != "qwen3"
+            and config.hidden_size % config.num_attention_heads
+        ):
             raise ValueError("hidden size is not divisible by attention heads")
         if config.num_attention_heads % config.num_key_value_heads:
             raise ValueError("attention heads are not divisible by KV heads")
@@ -128,7 +131,9 @@ class Llama31DecodeExecutor:
                 layer_count=config.num_hidden_layers,
                 num_query_heads=config.num_attention_heads,
                 num_kv_heads=config.num_key_value_heads,
-                head_dim=config.hidden_size // config.num_attention_heads,
+                head_dim=getattr(
+                    config, "head_dim", config.hidden_size // config.num_attention_heads
+                ),
                 page_count=block_count,
                 page_size=kv_block_size,
                 dtype=cache_dtype,
@@ -154,7 +159,9 @@ class Llama31DecodeExecutor:
         self.linear_trace_callback = linear_trace_callback
         self.linear_profile_callback = None
         self.stage_profile_callback = None
-        self.head_dim = config.hidden_size // config.num_attention_heads
+        self.head_dim = getattr(
+            config, "head_dim", config.hidden_size // config.num_attention_heads
+        )
         self.kv_groups = (
             config.num_attention_heads // config.num_key_value_heads
         )
@@ -361,7 +368,7 @@ class Llama31DecodeExecutor:
         return attention.transpose(1, 2).contiguous().view(
             batch,
             query_length,
-            self.config.hidden_size,
+            self.config.num_attention_heads * self.head_dim,
         )
 
     def _execute_matrix(self, layer_index, operation, weight, state):

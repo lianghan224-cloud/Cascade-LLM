@@ -5,6 +5,7 @@ from .adapter import (
     _required_int,
 )
 from .specs import WeightSpec
+from .llama31 import Llama31DecodeExecutor, _rms_norm
 
 
 class Qwen3ModelAdapter(LlamaModelAdapter):
@@ -59,3 +60,29 @@ class Qwen3ModelAdapter(LlamaModelAdapter):
 
     def build_transfer_units(self, geometry, policy):
         return self.build_execution_plan(geometry.as_dict(), policy).units
+
+
+class Qwen3DecodeExecutor(Llama31DecodeExecutor):
+    """Apply per-head Q/K RMSNorm before the shared paged attention path."""
+
+    def __init__(self, config, resident, **kwargs):
+        if getattr(config, "model_type", None) != "qwen3":
+            raise ValueError("Qwen3 executor requires qwen3 config")
+        Qwen3ModelAdapter().build_geometry(config)
+        super().__init__(config, resident, **kwargs)
+
+    def _attention_output(self, layer_index, state):
+        values = state.layer_values
+        prefix = f"model.layers.{layer_index}.self_attn"
+        for name, count in (
+            ("q", self.config.num_attention_heads),
+            ("k", self.config.num_key_value_heads),
+        ):
+            tensor = values[name]
+            shape = tensor.shape
+            values[name] = _rms_norm(
+                tensor.reshape(shape[0], shape[1], count, self.head_dim),
+                self.resident[f"{prefix}.{name}_norm.weight"],
+                self.config.rms_norm_eps,
+            ).reshape(shape)
+        return super()._attention_output(layer_index, state)
