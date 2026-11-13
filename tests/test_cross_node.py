@@ -1,7 +1,13 @@
 import unittest
+from threading import Thread
+
+import torch
 
 from layer_streaming import ExecutionPolicy, LlamaModelAdapter
-from layer_streaming.cross_node import plan_cross_node_edges
+from layer_streaming.cross_node import (
+    ActivationMessage, CrossNodeEdge, MockCrossNodeTransport,
+    plan_cross_node_edges,
+)
 from layer_streaming.parallel_grid import plan_parallel_grid
 from test_plan import tiny_config
 
@@ -40,6 +46,46 @@ class CrossNodeTest(unittest.TestCase):
     def test_bad_node_assignment_rejected(self):
         with self.assertRaisesRegex(ValueError, "node ID"):
             plan_cross_node_edges(self.grid, ("node-a",))
+
+    def test_mock_transport_order_shape_timeout_and_cleanup(self):
+        edge = CrossNodeEdge("pp", 0, 1, "a", "b")
+        transport = MockCrossNodeTransport((edge,))
+        payload = torch.ones(1, 2, 4)
+        with self.assertRaisesRegex(ValueError, "shape or request IDs"):
+            transport.send(edge, 0, ActivationMessage(0, 0, 0, (), payload))
+        with self.assertRaisesRegex(ValueError, "sender"):
+            transport.send(edge, 1, ActivationMessage(0, 0, 0, (7,), payload))
+        transport.send(edge, 0, ActivationMessage(0, 0, 0, (7,), payload))
+        payload.zero_()
+        with self.assertRaisesRegex(ValueError, "unexpected step"):
+            transport.receive(edge, 1, 0, step=1)
+        with self.assertRaisesRegex(TimeoutError, "send timed out"):
+            transport.send(edge, 0, ActivationMessage(
+                0, 1, 1, (7,), torch.ones(1, 2, 4),
+            ), timeout_seconds=0.001)
+        received = transport.receive(edge, 1, 0, step=0, microbatch=0)
+        torch.testing.assert_close(received.payload, torch.ones(1, 2, 4))
+        transport.send(edge, 0, ActivationMessage(
+            0, 1, 1, (), torch.empty(0, 4),
+        ))
+        self.assertEqual(transport.receive(edge, 1, 1).payload.shape, (0, 4))
+        with self.assertRaisesRegex(ValueError, "out-of-order"):
+            transport.send(edge, 0, ActivationMessage(0, 2, 1, (), torch.empty(0, 4)))
+        with self.assertRaisesRegex(ValueError, "regressed"):
+            transport.send(edge, 0, ActivationMessage(0, 0, 2, (), torch.empty(0, 4)))
+        errors = []
+
+        def wait():
+            try:
+                transport.receive(edge, 1, 2, timeout_seconds=1)
+            except RuntimeError as error:
+                errors.append(str(error))
+
+        worker = Thread(target=wait)
+        worker.start()
+        transport.close()
+        worker.join(timeout=1)
+        self.assertEqual(errors, ["transport is closed"])
 
 
 if __name__ == "__main__":
