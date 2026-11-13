@@ -8,7 +8,10 @@ from safetensors.torch import save_file
 
 from layer_streaming import ExecutionPolicy, adapter_for_config
 from layer_streaming.model_config import load_local_model_config
-from layer_streaming.moe import Router
+from layer_streaming.moe import (
+    ExpertDispatcher, ExpertWeights, MoEFFN, NaiveExpertBackend, Router,
+)
+import torch.nn.functional as F
 from layer_streaming.moe.adapters import Qwen3MoeModelAdapter
 
 
@@ -70,6 +73,34 @@ class Qwen3MoeAdapterTest(unittest.TestCase):
         torch.testing.assert_close(routed.expert_weights,
                                    expected.values / expected.values.sum(-1, keepdim=True))
         self.assertTrue(torch.equal(routed.expert_ids, expected.indices))
+
+    def test_top8_bucketed_expert_output_matches_direct_cpu(self):
+        config = tiny_qwen3_moe()
+        moe = Qwen3MoeModelAdapter().build_moe_config(config)
+        torch.manual_seed(43)
+        hidden = torch.randn(3, 32)
+        gate = torch.randn(16, 32) / 8
+        weights = {
+            expert: ExpertWeights(
+                torch.randn(16, 32) / 8,
+                torch.randn(16, 32) / 8,
+                torch.randn(32, 16) / 8,
+            )
+            for expert in range(16)
+        }
+        runtime = MoEFFN(
+            Router(moe, gate), ExpertDispatcher(16), NaiveExpertBackend(), weights,
+        )
+        actual, routed, _ = runtime(hidden)
+        expected = torch.zeros_like(hidden)
+        for token in range(hidden.shape[0]):
+            for slot in range(8):
+                expert = weights[int(routed.expert_ids[token, slot])]
+                value = F.silu(F.linear(hidden[token], expert.gate))
+                value *= F.linear(hidden[token], expert.up)
+                value = F.linear(value, expert.down)
+                expected[token] += value * routed.expert_weights[token, slot]
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
 
     def test_unsupported_sparse_mix_is_rejected(self):
         adapter = Qwen3MoeModelAdapter()
