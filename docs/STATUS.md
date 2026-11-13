@@ -20,6 +20,9 @@ not production qualified and is not yet a general-purpose serving system.
 ## Not qualified or incomplete
 
 - Real 70B W8A16/W4A16 correctness and end-to-end performance qualification.
+  The pinned RedHatAI 70B W8A8 compressed-tensors metadata is accepted as
+  INT8 per-channel weights with an explicit W8A16 dequantization fallback;
+  activation INT8 execution and real-checkpoint numerics are unverified.
 - Long-running, exclusive-GPU dense qualification at long context lengths.
 - Continuous batching, request admission, cancellation lifecycle, and a
   long-lived multi-request serving daemon.

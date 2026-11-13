@@ -77,6 +77,45 @@ class ExecutionPolicy:
                     quant_config = quant_config.to_dict()
                 else:
                     raise ValueError("quantization_config must be a mapping")
+            if quant_config.get("quant_method") == "compressed-tensors":
+                groups = quant_config.get("config_groups")
+                if not isinstance(groups, Mapping) or len(groups) != 1:
+                    raise ValueError(
+                        "compressed-tensors config_groups must contain one group"
+                    )
+                group = next(iter(groups.values()))
+                weights = group.get("weights") if isinstance(group, Mapping) else None
+                if not isinstance(weights, Mapping):
+                    raise ValueError(
+                        "compressed-tensors config_groups weights is required"
+                    )
+                if quant_config.get("format") != "int-quantized":
+                    raise ValueError("unsupported compressed-tensors format")
+                if (group.get("targets") != ["Linear"] or
+                        set(quant_config.get("ignore", ())) - {"lm_head"}):
+                    raise ValueError(
+                        "unsupported compressed-tensors targets or ignore"
+                    )
+                if (
+                    weights.get("num_bits") != 8
+                    or weights.get("type") != "int"
+                    or weights.get("strategy") != "channel"
+                    or weights.get("symmetric") is not True
+                    or weights.get("dynamic") is not False
+                    or weights.get("group_size") is not None
+                    or weights.get("block_structure") is not None
+                ):
+                    raise ValueError(
+                        "unsupported compressed-tensors config_groups weights layout"
+                    )
+                if quant_config.get("kv_cache_scheme") is not None:
+                    raise ValueError("unsupported compressed-tensors kv_cache_scheme")
+                quant_config = {
+                    "bits": 8,
+                    "scheme": "symmetric",
+                    "granularity": "per_channel",
+                    "scale_dtype": checkpoint_dtype,
+                }
             bits = int(quant_config["bits"])
             compute_tag = (
                 "bf16" if checkpoint_dtype == "bfloat16" else "fp16"
