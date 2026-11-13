@@ -764,6 +764,15 @@ def unregister_model_adapter(model_type):
 
 def adapter_for_config(config):
     model_type = str(_config_value(config, "model_type", ""))
+    from .advanced_preflight import advanced_model_requirements
+
+    requirements = advanced_model_requirements(config)
+    if requirements is not None:
+        raise ValueError(
+            "{} runtime is not supported; requires {}".format(
+                model_type, ", ".join(requirements)
+            )
+        )
     architectures = _config_value(config, "architectures", ()) or ()
     factory = _MODEL_ADAPTER_FACTORIES.get(model_type.lower())
     if factory is not None:
