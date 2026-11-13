@@ -781,6 +781,10 @@ def adapter_for_config(config):
         from .moe.adapters import OlmoeModelAdapter
 
         return OlmoeModelAdapter()
+    if model_type == "mixtral" or any("Mixtral" in item for item in architectures):
+        from .moe.adapters import MixtralModelAdapter
+
+        return MixtralModelAdapter()
     if model_type == "qwen3":
         from .qwen3 import Qwen3ModelAdapter
 

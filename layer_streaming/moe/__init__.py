@@ -12,7 +12,7 @@ from .objects import (
     WeightObjectSource,
 )
 from .config import MoEConfig
-from .adapters import MoEExecutionSidecar, OlmoeModelAdapter
+from .adapters import MixtralModelAdapter, MoEExecutionSidecar, OlmoeModelAdapter
 from .dispatch import ExpertBucket, ExpertDispatcher, ExpertExecutionPlan
 from .routing import Router, RoutingResult
 from .backends import (
@@ -60,6 +60,7 @@ __all__ = [
     "MoEConfig",
     "MoEExecutionSidecar",
     "OlmoeModelAdapter",
+    "MixtralModelAdapter",
     "ExpertBucket",
     "ExpertDispatcher",
     "ExpertExecutionPlan",

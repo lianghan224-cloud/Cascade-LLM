@@ -539,8 +539,66 @@ class OlmoeModelAdapter(ModelAdapter):
         )
 
 
+class MixtralModelAdapter(OlmoeModelAdapter):
+    """Mixtral Top-2 layout using the shared MoE plan and weight catalog."""
+
+    def build_geometry(self, config):
+        if _config_value(config, "model_type") != "mixtral":
+            raise ValueError("expected a Mixtral config")
+        if _config_value(config, "attention_bias", False):
+            raise ValueError("Mixtral attention bias is not supported")
+        if _config_value(config, "sliding_window") is not None:
+            raise ValueError("Mixtral sliding_window is not supported")
+        hidden = _required_int(config, "hidden_size")
+        heads = _required_int(config, "num_attention_heads")
+        return ModelGeometry(
+            model_id=str(_config_value(config, "_name_or_path") or "local-mixtral"),
+            model_type="mixtral",
+            hidden_size=hidden,
+            intermediate_size=_required_int(config, "intermediate_size"),
+            num_hidden_layers=_required_int(config, "num_hidden_layers"),
+            num_attention_heads=heads,
+            num_key_value_heads=int(_config_value(config, "num_key_value_heads") or heads),
+            head_dim=int(_config_value(config, "head_dim") or hidden // heads),
+            vocab_size=_required_int(config, "vocab_size"),
+            max_position_embeddings=_required_int(config, "max_position_embeddings"),
+            rms_norm_eps=float(_config_value(config, "rms_norm_eps", 1e-5)),
+            rope_theta=float(_config_value(config, "rope_theta", 1000000.0)),
+            rope_scaling=_config_value(config, "rope_scaling"),
+            tie_word_embeddings=bool(_config_value(config, "tie_word_embeddings", False)),
+            hidden_act=str(_config_value(config, "hidden_act", "silu")),
+        )
+
+    def build_moe_config(self, config, policy=None):
+        policy = policy or ExecutionPolicy.from_config(config)
+        return MoEConfig(
+            num_experts=_required_int(config, "num_local_experts"),
+            experts_per_token=_required_int(config, "num_experts_per_tok"),
+            expert_intermediate_size=_required_int(config, "intermediate_size"),
+            router_dtype=_compute_dtype(policy), normalize_topk=True,
+            expert_weight_layout="w1_w3_w2",
+        )
+
+    def _norm_specs(self, prefix, geometry):
+        return (
+            ("{}.input_layernorm.weight".format(prefix), (geometry.hidden_size,)),
+            ("{}.post_attention_layernorm.weight".format(prefix), (geometry.hidden_size,)),
+        )
+
+    def _router_name(self, prefix):
+        return "{}.block_sparse_moe.gate.weight".format(prefix)
+
+    def _expert_prefix(self, prefix, expert):
+        return "{}.block_sparse_moe.experts.{}".format(prefix, expert)
+
+    def _expert_projections(self):
+        return ("w1", "w3", "w2")
+
+
 def moe_adapter_for_config(config):
     model_type = str(_config_value(config, "model_type", "")).lower()
     if model_type == "olmoe":
         return OlmoeModelAdapter()
+    if model_type == "mixtral":
+        return MixtralModelAdapter()
     raise ValueError("no MoE adapter is registered for {!r}".format(model_type))
