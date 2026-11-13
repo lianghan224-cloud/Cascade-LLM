@@ -32,6 +32,7 @@ class ExpertResidencyRecord:
     use_count: int = 0
     pin_count: int = 0
     ready_event: object = None
+    last_use_event: object = None
     location: object = None
     rollback_state: Optional[ExpertResidencyState] = None
 
@@ -44,6 +45,7 @@ class ExpertResidencyRecord:
             }
             and self.use_count == 0
             and self.pin_count == 0
+            and (self.last_use_event is None or self.last_use_event.query())
         )
 
 
@@ -160,11 +162,13 @@ class ExpertResidencyManager:
         record.state = ExpertResidencyState.IN_USE
         return record
 
-    def release(self, key):
+    def release(self, key, event=None):
         record = self.require(key)
         if record.use_count < 1:
             raise RuntimeError("unbalanced Expert release")
         record.use_count -= 1
+        if event is not None:
+            record.last_use_event = event
         if record.use_count == 0:
             record.state = (
                 ExpertResidencyState.GPU_RESIDENT
@@ -210,6 +214,7 @@ class ExpertResidencyManager:
         record.state = ExpertResidencyState.CPU_RESIDENT
         record.location = None
         record.ready_event = None
+        record.last_use_event = None
         return record
 
     def quiescent(self):

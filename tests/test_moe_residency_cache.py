@@ -11,6 +11,9 @@ from layer_streaming.moe import (
     MoEMemoryPlanner,
     UnifiedResidentWeightBudget,
 )
+from layer_streaming.moe.runtime import (
+    ExpertDeviceArena, ExpertScheduler, ExpertTransferEngine,
+)
 
 
 class ResidencyTest(unittest.TestCase):
@@ -153,6 +156,102 @@ class ExpertCacheTest(unittest.TestCase):
         empty = self._cache(1)
         with self.assertRaisesRegex(MemoryError, "one Expert"):
             empty.reserve(self.keys[0], 11)
+
+    def test_failed_reservation_does_not_partially_evict(self):
+        cache = self._cache(3)
+        for key in self.keys[:3]:
+            self._load(cache, key)
+        self.manager.pin(self.keys[1])
+        self.manager.pin(self.keys[2])
+        before = (dict(cache.entries), cache.stats().copy(), self.manager.stats())
+        with self.assertRaisesRegex(MemoryError, "no evictable"):
+            cache.reserve(self.keys[3], 20)
+        self.assertEqual(dict(cache.entries), before[0])
+        self.assertEqual(cache.stats(), before[1])
+        self.assertEqual(self.manager.stats(), before[2])
+        with self.assertRaisesRegex(ValueError, "already cached"):
+            cache.reserve(self.keys[0], 10)
+
+    def test_unfinished_use_event_prevents_slot_reuse(self):
+        class Event:
+            done = False
+
+            def query(self):
+                return self.done
+
+        cache = self._cache(1)
+        self._load(cache, self.keys[0])
+        event = Event()
+        cache.acquire(self.keys[0])
+        cache.release(self.keys[0], event=event)
+        with self.assertRaisesRegex(MemoryError, "no evictable"):
+            cache.reserve(self.keys[1], 10)
+        event.done = True
+        cache.reserve(self.keys[1], 10)
+
+    def test_fragmented_arena_preflight_keeps_directory_unchanged(self):
+        cache = ExpertCache(self.manager, UnifiedResidentWeightBudget(40, 0))
+        for key in self.keys[:3]:
+            self._load(cache, key)
+        arena = ExpertDeviceArena.__new__(ExpertDeviceArena)
+        arena._allocations = {
+            self.keys[0]: (0, 10), self.keys[1]: (10, 10),
+            self.keys[2]: (20, 10),
+        }
+        arena._free = [(30, 10)]
+        engine = ExpertTransferEngine.__new__(ExpertTransferEngine)
+        engine.cache = cache
+        engine.arena = arena
+        before = (dict(cache.entries), cache.stats().copy(),
+                  dict(arena._allocations), list(arena._free), self.manager.stats())
+        with self.assertRaisesRegex(MemoryError, "fragmented"):
+            engine._remove_for_space(self.keys[3], 15)
+        self.assertEqual(dict(cache.entries), before[0])
+        self.assertEqual(cache.stats(), before[1])
+        self.assertEqual(arena._allocations, before[2])
+        self.assertEqual(arena._free, before[3])
+        self.assertEqual(self.manager.stats(), before[4])
+
+    def test_schedule_pins_hits_before_submitting_misses(self):
+        cache = self._cache(2)
+        self._load(cache, self.keys[0])
+        self._load(cache, self.keys[1])
+
+        class Engine:
+            def __init__(self, cache):
+                self.cache = cache
+                self._tickets = {}
+
+            def submit(self, key, unit):
+                self.cache.reserve(key, unit)
+                return key
+
+        scheduler = ExpertScheduler(Engine(cache), lambda _key: 10)
+        schedule = scheduler.build_schedule(0, (0, 2))
+        self.assertTrue(cache.contains(self.keys[0]))
+        self.assertFalse(cache.contains(self.keys[1]))
+        self.assertEqual(self.manager.require(self.keys[0]).pin_count, 1)
+        self.manager.unpin(self.keys[0])
+        self.manager.mark_inflight(self.keys[2])
+        self.manager.rollback_inflight(self.keys[2])
+        cache.rollback_reservation(self.keys[2])
+        self.assertEqual(schedule.resident_keys, (self.keys[0],))
+
+    def test_repeated_inflight_miss_reuses_ticket(self):
+        cache = self._cache(1)
+        cache.reserve(self.keys[0], 10)
+        self.manager.mark_inflight(self.keys[0])
+        ticket = object()
+        engine = ExpertTransferEngine.__new__(ExpertTransferEngine)
+        engine._closed = False
+        engine._tickets = {self.keys[0]: ticket}
+        engine.cache = cache
+        self.assertIs(engine.submit(self.keys[0], None), ticket)
+        scheduler = ExpertScheduler(engine, lambda _key: None)
+        schedule = scheduler.build_schedule(0, (0, 0))
+        self.assertEqual(schedule.tickets, (ticket,))
+        self.manager.rollback_inflight(self.keys[0])
+        cache.rollback_reservation(self.keys[0])
 
 
 @dataclass

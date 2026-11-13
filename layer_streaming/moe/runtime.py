@@ -1,6 +1,7 @@
 """Exact Expert streaming through the existing WeightStore staging path."""
 
 from dataclasses import dataclass
+from copy import copy
 import time
 from typing import Dict, Tuple
 
@@ -42,6 +43,21 @@ class ExpertDeviceArena:
             self._free[index : index + 1] = replacement
             return offset
         raise MemoryError("Expert cache arena is fragmented or exhausted")
+
+    def can_allocate_after(self, victims, nbytes):
+        """Check contiguous space after planned frees, without touching the arena."""
+        free = list(self._free)
+        for key in victims:
+            free.append(self._allocations[key])
+        free.sort()
+        merged = []
+        for offset, size in free:
+            if merged and merged[-1][0] + merged[-1][1] == offset:
+                prior, length = merged[-1]
+                merged[-1] = (prior, length + size)
+            else:
+                merged.append((offset, size))
+        return any(size >= nbytes for _offset, size in merged)
 
     def free(self, key):
         key = key if isinstance(key, ExpertKey) else ExpertKey(*key)
@@ -143,10 +159,11 @@ class ExpertTransferEngine:
             self.compute_stream.wait_event(self._epoch)
 
     def _remove_for_space(self, key, nbytes):
-        before = set(self.cache.entries)
+        victims = self.cache.plan_reservation(key, nbytes)
+        if not self.arena.can_allocate_after(victims, nbytes):
+            raise MemoryError("Expert cache arena is fragmented or exhausted")
         entry = self.cache.reserve(key, nbytes)
-        removed = before.difference(self.cache.entries)
-        for victim in removed:
+        for victim in victims:
             self.arena.free(victim)
         return entry
 
@@ -154,9 +171,21 @@ class ExpertTransferEngine:
         if self._closed:
             raise RuntimeError("ExpertTransferEngine is closed")
         key = key if isinstance(key, ExpertKey) else ExpertKey(*key)
+        if key in self._tickets:
+            return self._tickets[key]
         existing = self.cache.lookup(key, count=False)
         if existing is not None:
             return None
+        cache_entries = dict(self.cache.entries)
+        cache_used = self.cache.used_bytes
+        cache_clock = self.cache.clock
+        cache_evictions = self.cache.evictions
+        arena_allocations = dict(self.arena._allocations)
+        arena_free = list(self.arena._free)
+        residency_records = {
+            victim: copy(self.residency.require(victim))
+            for victim in cache_entries
+        }
         entry = self._remove_for_space(key, unit.transfer_bytes)
         allocated = False
         inflight = False
@@ -217,6 +246,13 @@ class ExpertTransferEngine:
                 self.arena.free(key)
             if key in self.cache.entries:
                 self.cache.rollback_reservation(key)
+            self.cache.entries = cache_entries
+            self.cache.used_bytes = cache_used
+            self.cache.clock = cache_clock
+            self.cache.evictions = cache_evictions
+            self.arena._allocations = arena_allocations
+            self.arena._free = arena_free
+            self.residency._records.update(residency_records)
             raise
 
     def activate(self, ticket):
@@ -322,16 +358,25 @@ class ExpertScheduler:
         resident = []
         missing = []
         tickets = []
-        for expert_id in ids:
-            key = ExpertKey(int(layer_id), expert_id)
-            entry = self.cache.lookup(key)
-            if entry is not None:
-                resident.append(key)
-                continue
-            missing.append(key)
-            tickets.append(
-                self.transfer_engine.submit(key, self.unit_lookup(key))
-            )
+        try:
+            # Protect all hits before any miss is allowed to evict entries.
+            for expert_id in ids:
+                key = ExpertKey(int(layer_id), expert_id)
+                entry = self.cache.lookup(key)
+                if entry is not None and key not in self.transfer_engine._tickets:
+                    self.cache.residency.pin(key)
+                    resident.append(key)
+                else:
+                    missing.append(key)
+            for key in missing:
+                tickets.append(
+                    self.transfer_engine.submit(key, self.unit_lookup(key))
+                )
+        except BaseException:
+            self._cancel_tickets(tickets)
+            for key in resident:
+                self.cache.residency.unpin(key)
+            raise
         return ExpertExecutionSchedule(
             tuple(resident), tuple(missing), tuple(tickets)
         )
@@ -339,6 +384,33 @@ class ExpertScheduler:
     def execute(self, schedule, compute_expert):
         """Compute hits first, then each miss as its own event becomes ready."""
         results = {}
+        try:
+            return self._execute_pinned(schedule, compute_expert, results)
+        except BaseException:
+            self._cancel_tickets(schedule.tickets)
+            raise
+        finally:
+            for key in schedule.resident_keys:
+                self.cache.residency.unpin(key)
+
+    def cancel(self, schedule):
+        """Release a prepared schedule after pending copies have completed."""
+        self._cancel_tickets(schedule.tickets)
+        for key in schedule.resident_keys:
+            self.cache.residency.unpin(key)
+
+    def _cancel_tickets(self, tickets):
+        for ticket in tickets:
+            engine = self.transfer_engine
+            if ticket.key not in engine._tickets:
+                continue
+            ticket.ready_event.synchronize()
+            engine.residency.rollback_inflight(ticket.key)
+            engine.cache.rollback_reservation(ticket.key)
+            engine.arena.free(ticket.key)
+            engine._tickets.pop(ticket.key, None)
+
+    def _execute_pinned(self, schedule, compute_expert, results):
         for key in schedule.resident_keys:
             unit = self.unit_lookup(key)
             self.cache.acquire(key)
@@ -354,7 +426,9 @@ class ExpertScheduler:
                         timing[1].record(self.transfer_engine.compute_stream)
                         self.transfer_engine._compute_timing_pairs.append((key, timing))
             finally:
-                self.cache.release(key)
+                event = torch.cuda.Event(enable_timing=False)
+                event.record(self.transfer_engine.compute_stream)
+                self.cache.release(key, event=event)
         for ticket in schedule.tickets:
             views = self.transfer_engine.activate(ticket)
             self.cache.acquire(ticket.key)
@@ -370,7 +444,9 @@ class ExpertScheduler:
                             (ticket.key, timing)
                         )
             finally:
-                self.cache.release(ticket.key)
+                event = torch.cuda.Event(enable_timing=False)
+                event.record(self.transfer_engine.compute_stream)
+                self.cache.release(ticket.key, event=event)
         return results
 
     def _timing_pair(self):

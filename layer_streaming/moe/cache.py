@@ -92,7 +92,7 @@ class ExpertCache:
     def lookup(self, key, count=True):
         key = self._key(key)
         entry = self.entries.get(key)
-        now = self._tick()
+        now = self._tick() if count else self.clock
         if entry is None:
             if count:
                 self.misses += 1
@@ -100,8 +100,9 @@ class ExpertCache:
         if count:
             self.hits += 1
             entry.access_count += 1
-        entry.last_used = now
-        entry.residency_ticks = now - entry.admitted_at
+        if count:
+            entry.last_used = now
+            entry.residency_ticks = now - entry.admitted_at
         return entry
 
     def _victims(self, exclude=frozenset()):
@@ -123,13 +124,16 @@ class ExpertCache:
         if nbytes > self.capacity_bytes:
             raise MemoryError("one Expert exceeds the unified cache capacity")
         required = self.used_bytes + nbytes - self.capacity_bytes
+        victims = []
         for victim in self._victims(exclude={key}):
             if required <= 0:
                 break
-            self.remove(victim.key)
-            required = self.used_bytes + nbytes - self.capacity_bytes
+            victims.append(victim)
+            required -= victim.bytes
         if required > 0:
             raise MemoryError("no evictable Expert can satisfy the cache budget")
+        for victim in victims:
+            self.remove(victim.key)
         now = self._tick()
         entry = ExpertCacheEntry(
             key=key,
@@ -141,6 +145,27 @@ class ExpertCache:
         self.entries[key] = entry
         self.used_bytes += nbytes
         return entry
+
+    def plan_reservation(self, key, nbytes):
+        """Return the eviction set without changing cache or residency state."""
+        key = self._key(key)
+        nbytes = int(nbytes)
+        if nbytes <= 0:
+            raise ValueError("Expert cache entry bytes must be positive")
+        if key in self.entries:
+            raise ValueError("Expert is already cached")
+        if nbytes > self.capacity_bytes:
+            raise MemoryError("one Expert exceeds the unified cache capacity")
+        required = self.used_bytes + nbytes - self.capacity_bytes
+        victims = []
+        for entry in self._victims(exclude={key}):
+            if required <= 0:
+                break
+            victims.append(entry.key)
+            required -= entry.bytes
+        if required > 0:
+            raise MemoryError("no evictable Expert can satisfy the cache budget")
+        return tuple(victims)
 
     def mark_ready(self, key, location=None, ready_event=None):
         entry = self.entries[self._key(key)]
@@ -160,8 +185,8 @@ class ExpertCache:
         self.residency.acquire(entry.key)
         return entry
 
-    def release(self, key):
-        self.residency.release(self._key(key))
+    def release(self, key, event=None):
+        self.residency.release(self._key(key), event=event)
 
     def remove(self, key):
         key = self._key(key)
