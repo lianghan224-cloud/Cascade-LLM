@@ -111,6 +111,54 @@ class BatchSchedulerTest(unittest.TestCase):
         self.assertEqual(scheduler.requests[1].status, "cancelled")
         self.assertEqual(kv.released, [1])
 
+    def test_partial_cancel_keeps_other_request_running(self):
+        scheduler, kv = self.scheduler()
+        config = SamplingConfig(top_k=1, max_new_tokens=2)
+        scheduler.submit(1, [1], config)
+        scheduler.submit(2, [2], config)
+        self.assertEqual(scheduler.admit(), [1, 2])
+        scheduler.cancel(1)
+        with patch.object(batch_scheduler, "run_batch_work_item", side_effect=self.fake_work):
+            self.assertEqual(scheduler.step(), {2: 5})
+            self.assertEqual(scheduler.step(), {2: 5})
+        self.assertEqual(scheduler.requests[1].status, "cancelled")
+        self.assertEqual(scheduler.requests[2].status, "finished")
+        self.assertEqual(kv.released, [1, 2])
+
+    def test_sampling_failure_cancels_selected_request(self):
+        scheduler, kv = self.scheduler()
+        scheduler.submit(1, [1], SamplingConfig(top_k=1, max_new_tokens=2))
+        with patch.object(
+            batch_scheduler, "run_batch_work_item", side_effect=self.fake_work
+        ), patch.object(
+            batch_scheduler, "select_next_token", side_effect=RuntimeError("sample failed")
+        ), self.assertRaisesRegex(RuntimeError, "sample failed"):
+            scheduler.step()
+        self.assertEqual(scheduler.requests[1].status, "cancelled")
+        self.assertEqual(kv.released, [1])
+
+    def test_eos_and_seed_are_per_request(self):
+        scheduler, kv = self.scheduler()
+        config = SamplingConfig(top_k=2, max_new_tokens=3)
+        scheduler.submit(1, [1], config, eos_token_ids=(5,), seed=7)
+        scheduler.submit(2, [2], config, eos_token_ids=(), seed=7)
+        with patch.object(batch_scheduler, "run_batch_work_item", side_effect=self.fake_work):
+            first = scheduler.step()
+        self.assertEqual(first[1], first[2])
+        self.assertEqual(first[1], 5)
+        self.assertEqual(scheduler.requests[1].status, "finished")
+        self.assertEqual(scheduler.requests[2].status, "active")
+        self.assertEqual(scheduler.requests[1].generator.initial_seed(), 7)
+        self.assertEqual(scheduler.requests[2].generator.initial_seed(), 7)
+
+        random_scheduler, _ = self.scheduler()
+        random_config = SamplingConfig(top_k=2, max_new_tokens=2, temperature=1.0)
+        random_scheduler.submit(3, [3], random_config, seed=11)
+        random_scheduler.submit(4, [4], random_config, seed=11)
+        with patch.object(batch_scheduler, "run_batch_work_item", side_effect=self.fake_work):
+            sampled = random_scheduler.step()
+        self.assertEqual(sampled[3], sampled[4])
+
 
 if __name__ == "__main__":
     unittest.main()
