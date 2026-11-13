@@ -20,6 +20,10 @@ from layer_streaming.parallel_topology import (
 from layer_streaming.tensor_parallel import (
     TensorParallelShard, tensor_parallel_linear_gloo,
 )
+from layer_streaming.expert_parallel import (
+    dispatch_expert_parallel, execute_expert_parallel_gloo,
+)
+from layer_streaming.moe import RoutingResult
 
 
 def _rank_worker(rank, init_file, result_queue):
@@ -59,6 +63,34 @@ def _rank_worker(rank, init_file, result_queue):
             local_weight = weight[start:stop] if axis == 0 else weight[:, start:stop]
             actual = tensor_parallel_linear_gloo(hidden, local_weight, shard)
             torch.testing.assert_close(actual, torch.nn.functional.linear(hidden, weight))
+        work = None
+        if rank == 0:
+            routing = RoutingResult(
+                torch.tensor([[0, 1], [0, 0], [0, 0]], dtype=torch.long),
+                torch.tensor([[0.5, 0.5], [0.25, 0.75], [0.4, 0.6]]),
+            )
+            work = dispatch_expert_parallel(
+                routing, torch.tensor([[1., 2.], [3., 4.], [5., 6.]]), (0, 1),
+            )
+        combined = execute_expert_parallel_gloo(
+            work, lambda local_rank, values, experts: values * (experts[:, None] + 1),
+        )
+        if rank == 0:
+            torch.testing.assert_close(
+                combined, torch.tensor([[1.5, 3.], [3., 4.], [5., 6.]]),
+            )
+        empty_remote = None
+        if rank == 0:
+            empty_remote = dispatch_expert_parallel(
+                RoutingResult(torch.zeros(1, 1, dtype=torch.long), torch.ones(1, 1)),
+                torch.tensor([[2., 3.]]), (0, 1),
+            )
+        result = execute_expert_parallel_gloo(
+            empty_remote,
+            lambda local_rank, values, experts: values * (experts[:, None] + 1),
+        )
+        if rank == 0:
+            torch.testing.assert_close(result, torch.tensor([[2., 3.]]))
         result_queue.put((rank, local_result))
     except Exception as error:
         result_queue.put((rank, repr(error)))

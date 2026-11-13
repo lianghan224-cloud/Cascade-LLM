@@ -94,3 +94,68 @@ def execute_expert_parallel(work, run_rank, cleanup_rank=None):
             if failures:
                 error.ep_cleanup_errors = tuple(failures)
         raise
+
+
+def execute_expert_parallel_gloo(work, run_local, *, coordinator=0):
+    """CPU Gloo reference for variable-size expert dispatch and combine.
+
+    Every rank calls this function. Only the coordinator supplies ``work``;
+    failure recovery remains the caller's process-group responsibility.
+    """
+    import torch.distributed as dist
+
+    if not dist.is_initialized() or dist.get_backend() != "gloo":
+        raise RuntimeError("EP reference requires an initialized Gloo group")
+    rank = dist.get_rank()
+    size = dist.get_world_size()
+    dtypes = (torch.float32, torch.float16, torch.bfloat16)
+    if coordinator not in range(size):
+        raise ValueError("EP coordinator is not a process-group rank")
+    if rank == coordinator:
+        if work is None or len(work.split_sizes) != size:
+            raise ValueError("EP work must cover every Gloo rank")
+        if any(hidden.dtype not in dtypes or hidden.ndim != 2
+               or hidden.numel() > 1_000_000
+               for hidden in work.hidden_by_rank):
+            raise ValueError("EP Gloo input dtype or size is unsupported")
+        outputs = [None] * size
+        for peer in range(size):
+            if peer == coordinator:
+                continue
+            hidden = work.hidden_by_rank[peer].contiguous()
+            experts = work.experts_by_rank[peer].contiguous()
+            count, width = hidden.shape
+            header = torch.tensor((count, width, dtypes.index(hidden.dtype)),
+                                  dtype=torch.int64)
+            dist.send(header, dst=peer)
+            if count:
+                dist.send(hidden, dst=peer)
+                dist.send(experts, dst=peer)
+        outputs[rank] = run_local(rank, work.hidden_by_rank[rank],
+                                  work.experts_by_rank[rank])
+        for peer in range(size):
+            if peer == coordinator:
+                continue
+            output = torch.empty_like(work.hidden_by_rank[peer])
+            if output.numel():
+                dist.recv(output, src=peer)
+            outputs[peer] = output
+        return work.combine(outputs)
+    if work is not None:
+        raise ValueError("only the EP coordinator may hold dispatch work")
+    header = torch.empty(3, dtype=torch.int64)
+    dist.recv(header, src=coordinator)
+    count, width, dtype_code = (int(item) for item in header)
+    if count < 0 or width < 1 or count * width > 1_000_000 or dtype_code not in range(len(dtypes)):
+        raise ValueError("invalid EP dispatch header")
+    hidden = torch.empty((count, width), dtype=dtypes[dtype_code])
+    experts = torch.empty(count, dtype=torch.int64)
+    if count:
+        dist.recv(hidden, src=coordinator)
+        dist.recv(experts, src=coordinator)
+    output = run_local(rank, hidden, experts)
+    if output.shape != hidden.shape or output.dtype != hidden.dtype:
+        raise ValueError("EP local output shape or dtype mismatch")
+    if output.numel():
+        dist.send(output.contiguous(), dst=coordinator)
+    return None
