@@ -105,6 +105,15 @@ def resolve_gpu_hot_budget_bytes(args, geometry, kv_dtype_name):
     return int(args.kv_gpu_hot_budget)
 
 
+def kv_tensor_dtype(policy):
+    """Use the resolved KV policy for the allocated cache tensor dtype."""
+
+    return {
+        "bf16": torch.bfloat16,
+        "fp16": torch.float16,
+    }[policy.dtype.value]
+
+
 def build_active_tier_cli_config(args, gpu_hot_budget_bytes):
     """Return the stable, JSON-safe Active Tier command configuration."""
 
@@ -754,9 +763,6 @@ def main():
                 embedding_staging_rows=max(1, int(encoded.input_ids.numel())),
                 profile=args.profile,
             ))
-        kv_dtype = (
-            torch.bfloat16 if compute_dtype == "bfloat16" else torch.float16
-        )
         executor = resources.enter_context(Llama31DecodeExecutor(
             config,
             resident,
@@ -765,7 +771,7 @@ def main():
             return_full_logits=args.return_full_logits,
             max_cache_length=cache_length,
             kv_block_size=args.kv_block_size,
-            kv_dtype=kv_dtype,
+            kv_dtype=kv_tensor_dtype(kv_policy),
             kv_policy=kv_policy,
             allow_kv_reference=args.allow_kv_reference,
             kv_prefill_backend=args.kv_prefill_backend,

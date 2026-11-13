@@ -4,6 +4,10 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import torch
+
+from layer_streaming.kv_policy import KVPolicy
+
 
 TOOL_PATH = Path(__file__).resolve().parents[1] / "tools" / "run_llama31.py"
 SPEC = importlib.util.spec_from_file_location("run_llama31_cli", TOOL_PATH)
@@ -12,6 +16,14 @@ SPEC.loader.exec_module(TOOL)
 
 
 class ActiveTierCLITest(unittest.TestCase):
+    def test_explicit_kv_dtype_controls_allocated_tensor_dtype(self):
+        self.assertEqual(
+            TOOL.kv_tensor_dtype(KVPolicy(dtype="fp16")), torch.float16
+        )
+        self.assertEqual(
+            TOOL.kv_tensor_dtype(KVPolicy(dtype="bf16")), torch.bfloat16
+        )
+
     def parse(self, *arguments):
         argv = ["run_llama31.py", "--checkpoint", "/not-loaded"]
         with mock.patch("sys.argv", argv + list(arguments)):
