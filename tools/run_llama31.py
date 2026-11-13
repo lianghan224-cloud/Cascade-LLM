@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import torch
-from transformers import AutoConfig, AutoTokenizer
+from transformers import AutoTokenizer
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -25,6 +25,7 @@ from layer_streaming import (  # noqa: E402
     HardwareDetector,
     KVPolicy,
     Llama31DecodeExecutor,
+    Qwen3DecodeExecutor,
     MemoryPlanner,
     MixedDtypeRuntime,
     MixedResidentDeviceArena,
@@ -45,6 +46,7 @@ from layer_streaming.policy_resolution import (  # noqa: E402
     resolve_execution_policy,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.model_config import load_local_model_config  # noqa: E402
 
 
 BACKEND_CHOICES = (
@@ -445,10 +447,7 @@ def main():
 
         load_cutlass_w8a16_provider(args.provider_library)
 
-    config = AutoConfig.from_pretrained(
-        args.checkpoint,
-        local_files_only=True,
-    )
+    config = load_local_model_config(args.checkpoint)
     tokenizer = AutoTokenizer.from_pretrained(
         args.checkpoint,
         local_files_only=True,
@@ -765,7 +764,11 @@ def main():
                 embedding_staging_rows=max(1, int(encoded.input_ids.numel())),
                 profile=args.profile,
             ))
-        executor = resources.enter_context(Llama31DecodeExecutor(
+        executor_type = (
+            Qwen3DecodeExecutor if getattr(config, "model_type", None) == "qwen3"
+            else Llama31DecodeExecutor
+        )
+        executor = resources.enter_context(executor_type(
             config,
             resident,
             vocab_runtime=vocab_runtime,

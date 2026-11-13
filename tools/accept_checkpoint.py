@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 import torch
-from transformers import AutoConfig, AutoTokenizer
+from transformers import AutoTokenizer
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +28,7 @@ from layer_streaming.policy_resolution import (  # noqa: E402
     resolve_execution_policy,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.model_config import load_local_model_config  # noqa: E402
 from compare_reference import (  # noqa: E402
     compare,
     parse_byte_size,
@@ -182,9 +183,7 @@ def main():
         )
 
         load_cutlass_w8a16_provider(args.provider_library)
-    config = AutoConfig.from_pretrained(
-        args.checkpoint, local_files_only=True
-    )
+    config = load_local_model_config(args.checkpoint)
     tokenizer = AutoTokenizer.from_pretrained(
         args.checkpoint, local_files_only=True
     )

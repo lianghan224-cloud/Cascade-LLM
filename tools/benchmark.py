@@ -13,7 +13,6 @@ import sys
 import time
 
 import torch
-from transformers import AutoConfig
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +30,7 @@ from layer_streaming import (  # noqa: E402
     GenerationSession,
     PagedKVRuntime,
     Llama31DecodeExecutor,
+    Qwen3DecodeExecutor,
     MemoryPlanner,
     MixedDtypeRuntime,
     MixedResidentDeviceArena,
@@ -44,6 +44,7 @@ from layer_streaming import (  # noqa: E402
     metric_variability,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.model_config import load_local_model_config  # noqa: E402
 from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
     resolve_execution_policy,
@@ -250,7 +251,11 @@ def execute_request(
     vocab_profiles = []
     decode_latencies = []
     try:
-        executor = Llama31DecodeExecutor(
+        executor_type = (
+            Qwen3DecodeExecutor if getattr(config, "model_type", None) == "qwen3"
+            else Llama31DecodeExecutor
+        )
+        executor = executor_type(
             config, resident, vocab_runtime=vocab, kv_cache=cache,
             top_k=min(10, config.vocab_size), return_full_logits=False,
             kv_dtype=compute_dtype(runtime.plan),
@@ -579,9 +584,7 @@ def benchmark_case(case, config, adapter, args):
                     layer_count=config.num_hidden_layers,
                     num_query_heads=config.num_attention_heads,
                     num_kv_heads=config.num_key_value_heads,
-                    head_dim=(
-                        config.hidden_size // config.num_attention_heads
-                    ),
+                    head_dim=adapter.build_geometry(config).head_dim,
                     page_count=blocks,
                     page_size=args.kv_block_size,
                     dtype=compute_dtype(plan),
@@ -744,9 +747,7 @@ def main():
     synthetic_only = True
     started = time.time()
     for checkpoint in args.checkpoint:
-        config = AutoConfig.from_pretrained(
-            checkpoint, local_files_only=True
-        )
+        config = load_local_model_config(checkpoint)
         if args.prefill_tokens + args.decode_tokens > config.max_position_embeddings:
             raise SystemExit(
                 "{} benchmark length exceeds model max_position_embeddings".format(

@@ -1,6 +1,9 @@
 """Qwen3 Dense metadata stays separate from quantization and Llama geometry."""
 
 import unittest
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,6 +17,7 @@ from layer_streaming import (
 )
 from layer_streaming.llama31 import Llama31DecodeExecutor
 from layer_streaming.llama31 import MATRIX_ORDER
+from layer_streaming.model_config import load_local_model_config
 
 
 def tiny_config(**changes):
@@ -30,6 +34,18 @@ def tiny_config(**changes):
 
 
 class Qwen3AdapterTest(unittest.TestCase):
+    def test_local_config_loader_keeps_qwen3_head_dim_and_llama_path(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(tiny_config()), encoding="utf-8")
+            config = load_local_model_config(directory)
+            self.assertEqual(config.model_type, "qwen3")
+            self.assertEqual(config.head_dim, 6)
+            self.assertIsNone(config.rope_scaling)
+            self.assertEqual(Qwen3ModelAdapter().build_geometry(config).head_dim, 6)
+            path.write_text(json.dumps({"model_type": "llama"}), encoding="utf-8")
+            self.assertEqual(load_local_model_config(directory).model_type, "llama")
+
     def test_tiny_qwen3_layer_matches_direct_cpu_equations(self):
         class Resident(dict):
             device = torch.device("cpu")
