@@ -2,6 +2,7 @@
 
 from .block_table import LogicalBlockTable
 from .api import FixedBatchKVCache, RequestKVCacheV1
+from .ragged_api import RaggedBatchKVCache
 from .batch_state import (
     PAGED_BATCH_ABI_VERSION,
     PAGED_BATCH_V2_ABI_VERSION,
@@ -109,6 +110,7 @@ __all__ = [
     "KVQualificationReport",
     "RequestKVCacheV1",
     "FixedBatchKVCache",
+    "RaggedBatchKVCache",
     "RequestKVState",
     "RequestLifecycleState",
     "ResourceDrift",

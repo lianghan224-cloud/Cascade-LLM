@@ -1,0 +1,74 @@
+"""Packed ragged request adapter for the existing Llama executor."""
+
+
+class RaggedBatchKVCache:
+    """Map one packed [1, head, total_token, dim] work item to KV requests."""
+
+    def __init__(self, runtime, states):
+        self.runtime = runtime
+        self.states = tuple(states)
+        if not self.states or len({state.request_id for state in self.states}) != len(self.states):
+            raise ValueError("ragged batch requires distinct requests")
+        self.query_lengths = None
+        self._phase = None
+
+    def set_work_item(self, query_lengths):
+        lengths = tuple(int(item) for item in query_lengths)
+        if len(lengths) != len(self.states) or any(length <= 0 for length in lengths):
+            raise ValueError("ragged query lengths must be positive per request")
+        self.query_lengths = lengths
+        return self
+
+    def sequence_length(self):
+        # The executor receives explicit packed positions for every work item.
+        return max(state.sequence_length for state in self.states)
+
+    def _flatten(self, tensor, heads):
+        total = sum(self.query_lengths)
+        if tuple(tensor.shape) != (1, heads, total, self.runtime.head_dim):
+            raise ValueError("packed tensor shape does not match ragged lengths")
+        return tensor.squeeze(0).transpose(0, 1).contiguous()
+
+    def append_only(self, layer_index, key, value):
+        if self.query_lengths is None:
+            raise RuntimeError("set_work_item is required before ragged append")
+        starts = tuple(
+            state.pending_append.start
+            if state.pending_append is not None else state.sequence_length
+            for state in self.states
+        )
+        self._phase = (
+            "prefill"
+            if any(start == 0 or length > 1 for start, length in zip(starts, self.query_lengths))
+            else "decode"
+        )
+        return self.runtime.append(
+            self.states, layer_index,
+            self._flatten(key, self.runtime.num_kv_heads),
+            self._flatten(value, self.runtime.num_kv_heads),
+            self.query_lengths,
+        )
+
+    def attend(self, layer_index, query, kv_groups=1, position_ids=None):
+        if self.query_lengths is None:
+            raise RuntimeError("set_work_item is required before ragged attention")
+        if int(kv_groups) != self.runtime.num_query_heads // self.runtime.num_kv_heads:
+            raise ValueError("executor KV group count does not match runtime")
+        if position_ids is None or tuple(position_ids.shape) != (1, sum(self.query_lengths)):
+            raise ValueError("ragged attention requires explicit packed positions")
+        positions = position_ids.reshape(-1).split(self.query_lengths)
+        result = self.runtime.attend(
+            self.states, layer_index,
+            self._flatten(query, self.runtime.num_query_heads),
+            self.query_lengths,
+            query_positions=positions, causal=True, phase=self._phase,
+        )
+        return result.output.transpose(0, 1).unsqueeze(0)
+
+    def clear(self):
+        for state in self.states:
+            self.runtime.reset(state)
+
+    def close(self):
+        for state in self.states:
+            self.runtime.release(state)
