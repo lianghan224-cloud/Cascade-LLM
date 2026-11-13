@@ -9,7 +9,8 @@ from safetensors.torch import save_file
 
 from layer_streaming import ExecutionPolicy, LlamaModelAdapter
 from layer_streaming.parallel_topology import (
-    PipelineStepCoordinator, load_rank_weight_tensors, plan_pipeline_ranks,
+    LocalLayerKVCache, PipelineStepCoordinator, load_rank_weight_tensors,
+    plan_pipeline_ranks,
 )
 from test_checkpoint_manifest import expected_tensors
 from test_plan import tiny_config
@@ -100,6 +101,36 @@ class PipelineTopologyTest(unittest.TestCase):
         coordinator.abort(ValueError("rank failure"))
         waiting.join(timeout=1)
         self.assertEqual(result, ["rank failure"])
+
+    def test_rank_local_kv_remaps_global_layer_ids(self):
+        class Cache:
+            calls = []
+
+            def sequence_length(self):
+                return 4
+
+            def append_only(self, layer, key, value):
+                self.calls.append(("append", layer))
+
+            def attend(self, layer, query, **kwargs):
+                self.calls.append(("attend", layer))
+
+            def close(self):
+                self.calls.append(("close",))
+
+        plan = LlamaModelAdapter().build_execution_plan(
+            tiny_config(num_hidden_layers=3), ExecutionPolicy(vocab_chunk_bytes=4096)
+        )
+        rank = plan_pipeline_ranks(plan, ("cpu:0", "cpu:1"))[1]
+        cache = Cache()
+        view = LocalLayerKVCache(cache, rank)
+        self.assertEqual(view.sequence_length(), 4)
+        view.append_only(2, None, None)
+        view.attend(2, None)
+        with self.assertRaisesRegex(ValueError, "not owned"):
+            view.append_only(1, None, None)
+        view.close()
+        self.assertEqual(cache.calls, [("append", 0), ("attend", 0), ("close",)])
 
     @staticmethod
     def _wait_for_abort(coordinator):

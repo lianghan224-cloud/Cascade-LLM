@@ -151,3 +151,29 @@ class PipelineStepCoordinator:
         with self.condition:
             self.failure = error
             self.condition.notify_all()
+
+
+class LocalLayerKVCache:
+    """Translate global layer IDs to a rank-local RequestKVCacheV1."""
+
+    def __init__(self, cache, rank):
+        self.cache = cache
+        self.start = rank.layer_start
+        self.stop = rank.layer_stop
+
+    def _local(self, layer_index):
+        if not self.start <= layer_index < self.stop:
+            raise ValueError("layer is not owned by this pipeline rank")
+        return layer_index - self.start
+
+    def sequence_length(self):
+        return self.cache.sequence_length()
+
+    def append_only(self, layer_index, key, value):
+        return self.cache.append_only(self._local(layer_index), key, value)
+
+    def attend(self, layer_index, query, **kwargs):
+        return self.cache.attend(self._local(layer_index), query, **kwargs)
+
+    def close(self):
+        self.cache.close()
