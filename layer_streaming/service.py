@@ -1,8 +1,11 @@
 """Minimal SSE gateway over the existing batch scheduler contract."""
 
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Empty, Queue
 from threading import RLock
+
+from .chat import SamplingConfig
 
 
 def sse_event(event, value):
@@ -86,3 +89,55 @@ class StreamingBatchService:
             with self.lock:
                 self.streams.pop(request_id, None)
                 self.completed.discard(request_id)
+
+
+def make_http_server(service, host="127.0.0.1", port=0):
+    """Create a local token-ID SSE endpoint; caller owns server lifetime."""
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            if self.path != "/v1/generate":
+                self.send_error(404)
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    raise ValueError("request body size must be 1..65536 bytes")
+                body = json.loads(self.rfile.read(size))
+                request_id = int(body["request_id"])
+                prompt = body["prompt_tokens"]
+                if not isinstance(prompt, list):
+                    raise ValueError("prompt_tokens must be a list")
+                sampling = SamplingConfig(**body.get("sampling", {})).validate()
+                service.submit(
+                    request_id, prompt, sampling=sampling,
+                    eos_token_ids=body.get("eos_token_ids", ()),
+                    seed=int(body.get("seed", 0)),
+                )
+            except (KeyError, TypeError, ValueError, RuntimeError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            stream = service.stream(request_id)
+            try:
+                for event in stream:
+                    self.wfile.write(event)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                stream.close()
+                self.close_connection = True
+
+    return ThreadingHTTPServer((host, port), Handler)

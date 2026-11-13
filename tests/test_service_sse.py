@@ -1,4 +1,7 @@
 import unittest
+import json
+from http.client import HTTPConnection
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -6,7 +9,7 @@ import torch
 
 from layer_streaming import ContinuousBatchScheduler, SamplingConfig
 from layer_streaming import batch_scheduler
-from layer_streaming.service import StreamingBatchService
+from layer_streaming.service import StreamingBatchService, make_http_server
 from test_batch_scheduler import FakeKVRuntime
 
 
@@ -56,6 +59,41 @@ class SSEServiceTest(unittest.TestCase):
         self.assertIn(b"event: error", events[0])
         self.assertIn(b"model failed", events[0])
         self.assertEqual(kv.released, [3])
+
+    def test_local_http_sse_endpoint(self):
+        service, kv = self.service()
+        server = make_http_server(service)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+
+        def work(executor, runtime, request_ids, tokens, positions):
+            for state, submitted in zip(executor.kv_cache.states, tokens):
+                state.sequence_length += len(submitted)
+            return {request_id: (torch.tensor([2.0, 1.0]), torch.tensor([5, 2]))
+                    for request_id in request_ids}
+
+        try:
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+                connection.request(
+                    "POST", "/v1/generate",
+                    body=json.dumps({
+                        "request_id": 7, "prompt_tokens": [1, 2],
+                        "sampling": {"top_k": 1, "max_new_tokens": 1},
+                    }), headers={"Content-Type": "application/json"},
+                )
+                response = connection.getresponse()
+                body = response.read()
+            self.assertEqual(response.status, 200)
+            self.assertIn("text/event-stream", response.getheader("Content-Type"))
+            self.assertIn(b"event: token", body)
+            self.assertIn(b"event: done", body)
+            self.assertEqual(kv.released, [7])
+            connection.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=2)
 
 
 if __name__ == "__main__":
