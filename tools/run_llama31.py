@@ -29,8 +29,6 @@ from layer_streaming import (  # noqa: E402
     MixedResidentDeviceArena,
     MixedVocabStreamingRuntime,
     MultiDtypeWeightStore,
-    PlacementMode,
-    QuantizationSpec,
     WeightFormat,
     adapter_for_config,
     build_backend_phase_plan,
@@ -40,6 +38,7 @@ from layer_streaming import (  # noqa: E402
     build_static_transformer_placement,
     default_provider_registry,
 )
+from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
 
 
 BACKEND_CHOICES = (
@@ -436,62 +435,12 @@ def main():
         args.checkpoint,
         local_files_only=True,
     )
-    embedding_mode = (
-        "streamed" if args.embedding_mode == "auto" else args.embedding_mode
-    )
-    lm_head_mode = (
-        "streamed" if args.lm_head_mode == "auto" else args.lm_head_mode
-    )
-    if args.vocab_mode is not None:
-        embedding_mode = args.vocab_mode
-        lm_head_mode = args.vocab_mode
-    prefetch_depth = (
-        args.slots if args.prefetch_depth is None else args.prefetch_depth
-    )
     inferred = ExecutionPolicy.from_config(config)
     weight_format = (
         inferred.weight_format
         if args.weight_format == "auto"
         else WeightFormat(args.weight_format)
     )
-    quantization = inferred.quantization
-    if "int8" in weight_format.value or "int4" in weight_format.value:
-        bits = 8 if "int8" in weight_format.value else 4
-        if quantization is None or quantization.bits != bits:
-            quantization = QuantizationSpec(
-                bits=bits,
-                granularity="per_channel" if bits == 8 else "per_group",
-                group_size=None if bits == 8 else (args.group_size or 64),
-            )
-        granularity = (
-            quantization.granularity
-            if args.quant_granularity == "auto"
-            else args.quant_granularity
-        )
-        group_size = (
-            args.group_size
-            if granularity == "per_group"
-            else None
-        )
-        if granularity == "per_group" and group_size is None:
-            group_size = quantization.group_size or 64
-        quantization = QuantizationSpec(
-            bits=bits,
-            scheme=quantization.scheme,
-            granularity=granularity,
-            group_size=group_size,
-            scale_dtype=(
-                quantization.scale_dtype
-                if args.scale_dtype == "auto"
-                else args.scale_dtype
-            ),
-            zero_point=quantization.zero_point,
-            zero_point_dtype=quantization.zero_point_dtype,
-            packing=quantization.packing,
-            axis=quantization.axis,
-        )
-    else:
-        quantization = None
     checkpoint_backend = {
         WeightFormat.BF16: "bf16_linear",
         WeightFormat.FP16: "fp16_linear",
@@ -529,30 +478,22 @@ def main():
                 prefill=plan_backend,
                 decode=plan_backend,
             )
-    policy = ExecutionPolicy(
+    policy = resolve_execution_policy(
+        config,
         granularity=args.granularity,
-        weight_format=weight_format,
-        cpu_weight_mode=args.weight_store,
-        embedding_mode=PlacementMode(embedding_mode),
-        lm_head_mode=PlacementMode(lm_head_mode),
-        slot_count=args.slots,
-        prefetch_depth=prefetch_depth,
-        embedding_dtype=(
-            inferred.embedding_dtype
-            if args.embedding_dtype == "auto"
-            else args.embedding_dtype
-        ),
-        lm_head_dtype=(
-            inferred.lm_head_dtype
-            if args.lm_head_dtype == "auto"
-            else args.lm_head_dtype
-        ),
-        norm_dtype=(
-            inferred.norm_dtype
-            if args.norm_dtype == "auto"
-            else args.norm_dtype
-        ),
-        quantization=quantization,
+        weight_store=args.weight_store,
+        slots=args.slots,
+        prefetch_depth=args.prefetch_depth,
+        vocab_mode=args.vocab_mode,
+        embedding_mode=args.embedding_mode,
+        lm_head_mode=args.lm_head_mode,
+        weight_format=args.weight_format,
+        quant_granularity=args.quant_granularity,
+        group_size=args.group_size,
+        scale_dtype=args.scale_dtype,
+        embedding_dtype=args.embedding_dtype,
+        lm_head_dtype=args.lm_head_dtype,
+        norm_dtype=args.norm_dtype,
         linear_backend=plan_backend,
     )
     adapter = adapter_for_config(config)

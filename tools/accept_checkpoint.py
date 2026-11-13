@@ -19,10 +19,10 @@ if str(PROJECT_ROOT) not in sys.path:
 from layer_streaming import (  # noqa: E402
     ExecutionPolicy,
     MemoryPlanner,
-    PlacementMode,
     adapter_for_config,
     build_static_transformer_placement,
 )
+from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
 from compare_reference import (  # noqa: E402
     compare,
     parse_byte_size,
@@ -175,13 +175,12 @@ def main():
     adapter = adapter_for_config(config)
     geometry = adapter.build_geometry(config)
     inferred = ExecutionPolicy.from_config(config)
-    policy = ExecutionPolicy.from_config(
+    policy = resolve_execution_policy(
         config,
         granularity=args.granularity,
-        cpu_weight_mode=args.weight_store,
-        embedding_mode=PlacementMode(args.vocab_mode),
-        lm_head_mode=PlacementMode(args.vocab_mode),
-        slot_count=args.slots,
+        weight_store=args.weight_store,
+        vocab_mode=args.vocab_mode,
+        slots=args.slots,
         prefetch_depth=args.slots,
         linear_backend=(
             None if args.backend == "checkpoint" else args.backend
