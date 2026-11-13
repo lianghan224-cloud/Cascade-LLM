@@ -21,6 +21,7 @@ from layer_streaming import (  # noqa: E402
     CompatibilityRequest,
     CompatibilityResolver,
     ExecutionPolicy,
+    GenerationSession,
     HardwareDetector,
     KVPolicy,
     Llama31DecodeExecutor,
@@ -29,6 +30,7 @@ from layer_streaming import (  # noqa: E402
     MixedResidentDeviceArena,
     MixedVocabStreamingRuntime,
     MultiDtypeWeightStore,
+    SamplingConfig,
     WeightFormat,
     adapter_for_config,
     build_backend_phase_plan,
@@ -784,6 +786,7 @@ def main():
         vocab_profiles = []
         finish_profiles = []
         pending_finish_profile = None
+        current_phase = "prefill"
 
         def finish_profiled(state, phase):
             nonlocal pending_finish_profile
@@ -826,25 +829,29 @@ def main():
                 pending_finish_profile = None
 
         generation_started = time.perf_counter()
+        session = GenerationSession(
+            executor,
+            runtime,
+            SamplingConfig(top_k=args.top_k, max_new_tokens=args.max_new_tokens),
+            eos_token_ids=(),
+            input_device=device,
+            finish_step=lambda state: finish_profiled(state, current_phase),
+        )
         with torch.inference_mode():
             prefill_started = time.perf_counter()
-            state = executor.begin(input_ids)
-            state = runtime.run(executor, state)
-            state = finish_profiled(state, "prefill")
+            session.prefill(input_ids)
             torch.cuda.synchronize(device)
             time_to_first_token_ms = (
                 time.perf_counter() - prefill_started
             ) * 1000.0
             capture_profiles("prefill")
-            next_token = state.topk_indices[..., 0]
+            next_token = session.decode_one()
             generated.append(next_token)
 
             for _ in range(args.max_new_tokens - 1):
                 started = time.perf_counter()
-                state = executor.begin(next_token)
-                state = runtime.run(executor, state)
-                state = finish_profiled(state, "decode")
-                next_token = state.topk_indices[..., 0]
+                current_phase = "decode"
+                next_token = session.decode_one()
                 torch.cuda.synchronize(device)
                 token_latencies.append(
                     (time.perf_counter() - started) * 1000.0

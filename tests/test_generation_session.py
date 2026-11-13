@@ -107,6 +107,27 @@ class FakeTokenizer:
 
 
 class GenerationSessionTest(unittest.TestCase):
+    def test_custom_finish_step_preserves_single_step_execution(self):
+        executor = FakeExecutor(tokens=(5, 6))
+        runtime = FakeModelRuntime()
+        phases = []
+
+        def finish_step(state):
+            phases.append(runtime.run_calls)
+            return executor.finish(state)
+
+        session = GenerationSession(
+            executor,
+            runtime,
+            SamplingConfig(top_k=2, max_new_tokens=2),
+            eos_token_ids=(),
+            finish_step=finish_step,
+        )
+        session.prefill(torch.tensor([[1, 3]]))
+        self.assertEqual(session.decode_one().item(), 5)
+        self.assertEqual(session.decode_one().item(), 6)
+        self.assertEqual(phases, [1, 2])
+
     def make_session(self, tokens=(5, 6, 7), eos=(6,)):
         executor = FakeExecutor(tokens)
         model_runtime = FakeModelRuntime()

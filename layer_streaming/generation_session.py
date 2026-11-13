@@ -57,6 +57,7 @@ class GenerationSession:
         stop_token_ids=(),
         stop_strings=(),
         input_device=None,
+        finish_step=None,
     ):
         self.executor = executor
         self.model_runtime = model_runtime
@@ -79,6 +80,7 @@ class GenerationSession:
             raise ValueError("stop_strings require a tokenizer")
         self.generator = generator
         self.input_device = self._resolve_input_device(input_device)
+        self._finish_step = finish_step or executor.finish
         self.state = GenerationSessionState.NEW
         self.model_state = None
         self.pending_token = None
@@ -135,7 +137,7 @@ class GenerationSession:
         with torch.inference_mode():
             state = self.executor.begin(input_ids)
             state = self.model_runtime.run(self.executor, state)
-            return self.executor.finish(state)
+            return self._finish_step(state)
 
     @staticmethod
     def _attach_cleanup_error(original_error, cleanup_error):
