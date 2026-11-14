@@ -1,6 +1,9 @@
 import unittest
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from contextlib import redirect_stdout
+from io import StringIO
 
 import torch
 from safetensors.torch import save_file
@@ -9,6 +12,7 @@ from layer_streaming.deepseek_v2_weights import (
     deepseek_v2_lite_layer_weights, deepseek_v2_lite_weight_shapes,
     preflight_deepseek_v2_lite_checkpoint,
 )
+from tools.preflight_deepseek_v2_lite import main as preflight_main
 
 
 def tiny_config():
@@ -75,6 +79,23 @@ class DeepSeekV2WeightsTest(unittest.TestCase):
             deepseek_v2_lite_weight_shapes(dict(tiny_config(), q_lora_rank=2))
         with self.assertRaisesRegex(ValueError, "moe_layer_freq"):
             deepseek_v2_lite_weight_shapes(dict(tiny_config(), moe_layer_freq=0))
+
+    def test_local_metadata_cli(self):
+        config = tiny_config()
+        shapes = deepseek_v2_lite_weight_shapes(config)
+        with TemporaryDirectory() as directory:
+            checkpoint = Path(directory)
+            (checkpoint / "config.json").write_text(json.dumps(config))
+            save_file({name: torch.zeros(shape, dtype=torch.bfloat16)
+                       for name, shape in shapes.items()},
+                      str(checkpoint / "model.safetensors"))
+            output = checkpoint / "preflight.json"
+            with redirect_stdout(StringIO()):
+                result = preflight_main(["--checkpoint", str(checkpoint),
+                                         "--output", str(output)])
+            self.assertEqual(result["tensor_count"], len(shapes))
+            self.assertTrue(result["metadata_only"])
+            self.assertEqual(json.loads(output.read_text()), result)
 
 
 if __name__ == "__main__":
