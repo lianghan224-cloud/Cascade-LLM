@@ -1,4 +1,7 @@
 import unittest
+import json
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -9,6 +12,7 @@ from layer_streaming.deepseek_v3_weights import (
     deepseek_v3_weight_shapes, preflight_deepseek_v3_checkpoint,
 )
 from test_deepseek_v2_weights import tiny_config
+from tools.preflight_deepseek_v3_text import main as preflight_main
 
 
 def v3_config():
@@ -41,6 +45,13 @@ class DeepSeekV3WeightsTest(unittest.TestCase):
             save_file(tensors, str(shard))
             result = preflight_deepseek_v3_checkpoint(directory, config)
             self.assertEqual(result["tensor_count"], len(shapes))
+            (Path(directory) / "config.json").write_text(json.dumps(config))
+            output = Path(directory) / "preflight.json"
+            with redirect_stdout(StringIO()):
+                cli = preflight_main(["--checkpoint", directory,
+                                      "--output", str(output)])
+            self.assertEqual(cli["tensor_count"], len(shapes))
+            self.assertEqual(json.loads(output.read_text()), cli)
             scale = "model.layers.1.mlp.experts.0.gate_proj.weight_scale_inv"
             tensors[scale] = torch.zeros(1, 2, dtype=torch.float32)
             save_file(tensors, str(shard))
