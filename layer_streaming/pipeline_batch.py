@@ -234,7 +234,8 @@ def run_two_rank_gloo_ragged_work_item(
 
 
 def sync_two_rank_gloo_cancellations(transport, forward_edge, return_edge,
-                                     rank, cache, *, step, request_ids=()):
+                                     rank, cache, *, step, request_ids=(),
+                                     release_local=True):
     """Release selected rank-local KV requests after both PP ranks agree."""
     from .cross_node import ActivationMessage
 
@@ -269,10 +270,11 @@ def sync_two_rank_gloo_cancellations(transport, forward_edge, return_edge,
     else:
         raise ValueError("rank does not own PP cancellation")
     if ids:
-        base.runtime.quiesce()
-        for state in base.states:
-            if state.request_id in ids:
-                base.runtime.release(state)
+        if rank.rank == 1 or release_local:
+            base.runtime.quiesce()
+            for state in base.states:
+                if state.request_id in ids:
+                    base.runtime.release(state)
         base.states = tuple(state for state in base.states
                             if state.request_id not in ids)
     if rank.rank == 1:
@@ -284,7 +286,8 @@ def sync_two_rank_gloo_cancellations(transport, forward_edge, return_edge,
 
 
 def sync_two_rank_gloo_admissions(transport, forward_edge, return_edge,
-                                  rank, cache, *, step, admissions=()):
+                                  rank, cache, *, step, admissions=(),
+                                  rollback_local=True):
     """Mirror newly admitted request IDs and KV capacities on the remote rank."""
     from .cross_node import ActivationMessage
 
@@ -306,9 +309,10 @@ def sync_two_rank_gloo_admissions(transport, forward_edge, return_edge,
         if (ack.request_ids != ids or ack.payload.shape != (len(ids), 1)
                 or ack.payload.dtype != torch.long
                 or tuple(ack.payload[:, 0].tolist()) != ids):
-            for state in base.states:
-                if state.request_id in ids:
-                    base.runtime.release(state)
+            if rollback_local:
+                for state in base.states:
+                    if state.request_id in ids:
+                        base.runtime.release(state)
             base.states = tuple(state for state in base.states
                                 if state.request_id not in ids)
             raise ValueError("PP admission acknowledgement disagrees")
