@@ -24,6 +24,7 @@ from layer_streaming.expert_parallel import (
     dispatch_expert_parallel, execute_expert_parallel_gloo,
 )
 from layer_streaming.moe import RoutingResult
+from layer_streaming.pipeline_batch import run_two_rank_gloo_batch
 
 
 def _rank_worker(rank, init_file, result_queue):
@@ -109,6 +110,29 @@ def _rank_worker(rank, init_file, result_queue):
         )
         if rank == 0:
             torch.testing.assert_close(retry, torch.tensor([[1.5, 3.], [3., 4.], [5., 6.]]))
+        return_edge = CrossNodeEdge("pp_result", 1, 0, "node-b", "node-a")
+        batch_transport = GlooActivationTransport((edge, return_edge))
+        activations = torch.arange(24, dtype=torch.float32).reshape(4, 2, 3)
+        output = run_two_rank_gloo_batch(
+            batch_transport, edge, return_edge,
+            (lambda values, **kwargs: values + 1) if rank == 0
+            else (lambda values, **kwargs: values * 2),
+            activations if rank == 0 else None,
+            microbatch_size=2, step=3,
+            request_ids=(10, 11, 12, 13) if rank == 0 else (),
+        )
+        if rank == 0:
+            torch.testing.assert_close(output, (activations + 1) * 2)
+        empty = run_two_rank_gloo_batch(
+            batch_transport, edge, return_edge,
+            lambda values, **kwargs: values,
+            activations[:0] if rank == 0 else None,
+            microbatch_size=2, step=4,
+        )
+        if rank == 0:
+            self_shape = tuple(empty.shape)
+            if self_shape != (0, 2, 3):
+                raise AssertionError(self_shape)
         result_queue.put((rank, local_result))
     except Exception as error:
         result_queue.put((rank, repr(error)))

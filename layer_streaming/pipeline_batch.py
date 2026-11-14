@@ -5,6 +5,7 @@ import math
 import torch
 
 from .parallel_topology import PipelineStepCoordinator
+from .cross_node import ActivationMessage
 
 
 def run_pipeline_microbatches(stages, activations, *, microbatch_size, step=0):
@@ -38,3 +39,63 @@ def run_pipeline_microbatches(stages, activations, *, microbatch_size, step=0):
                 raise
         results.append(current)
     return torch.cat(results, dim=0)
+
+
+def run_two_rank_gloo_batch(transport, forward_edge, return_edge, stage,
+                            activations, *, microbatch_size, step=0,
+                            request_ids=()):
+    """Synchronous two-rank CPU PP reference with ordered microbatch return."""
+    if (forward_edge.source_rank != return_edge.target_rank
+            or forward_edge.target_rank != return_edge.source_rank):
+        raise ValueError("PP return edge must reverse forward edge")
+    rank = transport.dist.get_rank()
+    if rank not in {forward_edge.source_rank, forward_edge.target_rank}:
+        raise ValueError("rank does not own this PP pair")
+    if not isinstance(microbatch_size, int) or microbatch_size < 1:
+        raise ValueError("microbatch_size must be a positive integer")
+    if rank == forward_edge.source_rank:
+        if (activations is None or activations.ndim != 3
+                or any(size < 1 for size in activations.shape[1:])
+                or len(request_ids) != activations.shape[0]):
+            raise ValueError("PP input activation or request IDs are invalid")
+        results = []
+        for index, start in enumerate(range(0, activations.shape[0], microbatch_size)):
+            current = activations[start:start + microbatch_size]
+            ids = tuple(request_ids[start:start + microbatch_size])
+            output = stage(current, step=step, microbatch=index)
+            if output.shape != current.shape or output.dtype != current.dtype:
+                raise ValueError("PP local stage changed activation shape or dtype")
+            transport.send(forward_edge, ActivationMessage(
+                step, index, transport.next_send[forward_edge], ids, output,
+            ))
+            returned = transport.receive(return_edge, step=step, microbatch=index)
+            if (returned.request_ids != ids or returned.payload.shape != output.shape
+                    or returned.payload.dtype != output.dtype):
+                raise ValueError("PP return shape, dtype, or request order changed")
+            results.append(returned.payload)
+        sentinel = len(results)
+        empty = activations[:0]
+        transport.send(forward_edge, ActivationMessage(
+            step, sentinel, transport.next_send[forward_edge], (), empty,
+        ))
+        returned = transport.receive(return_edge, step=step, microbatch=sentinel)
+        if (returned.request_ids or returned.payload.shape != empty.shape
+                or returned.payload.dtype != empty.dtype):
+            raise ValueError("PP end marker changed")
+        return torch.cat(results, dim=0) if results else empty.clone()
+    index = 0
+    while True:
+        incoming = transport.receive(forward_edge, step=step, microbatch=index)
+        if not incoming.request_ids:
+            transport.send(return_edge, ActivationMessage(
+                step, index, transport.next_send[return_edge], (), incoming.payload,
+            ))
+            return None
+        output = stage(incoming.payload, step=step, microbatch=index)
+        if output.shape != incoming.payload.shape or output.dtype != incoming.payload.dtype:
+            raise ValueError("PP remote stage changed activation shape or dtype")
+        transport.send(return_edge, ActivationMessage(
+            step, index, transport.next_send[return_edge], incoming.request_ids,
+            output,
+        ))
+        index += 1
