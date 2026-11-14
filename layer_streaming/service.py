@@ -45,9 +45,12 @@ class StreamingBatchService:
 
     def cancel(self, request_id):
         with self.lock:
-            if request_id in self.streams:
-                self.scheduler.cancel(request_id)
-                self.streams[request_id].put(("done", {"status": "cancelled"}))
+            if request_id in self.streams and request_id not in self.completed:
+                try:
+                    self.scheduler.cancel(request_id)
+                finally:
+                    self.streams[request_id].put(("done", {"status": "cancelled"}))
+                    self.completed.add(request_id)
 
     def pump(self):
         with self.lock:
@@ -55,9 +58,14 @@ class StreamingBatchService:
                 result = self.scheduler.step()
             except Exception as error:
                 for request_id, queue in self.streams.items():
-                    queue.put(("error", {"error": str(error)}))
+                    if request_id in self.completed:
+                        continue
                     self.completed.add(request_id)
-                    self.scheduler.cancel(request_id)
+                    try:
+                        self.scheduler.cancel(request_id)
+                    except Exception:
+                        pass
+                    queue.put(("error", {"error": str(error)}))
                 return
             emitted = getattr(result, "emitted", result)
             failures = getattr(result, "failures", {})

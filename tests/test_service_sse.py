@@ -103,6 +103,21 @@ class SSEServiceTest(unittest.TestCase):
         self.assertEqual(kv.released, [4])
         self.assertEqual(service.streams, {})
 
+    def test_cleanup_failure_keeps_terminal_error_for_every_stream(self):
+        service, _ = self.service()
+        config = SamplingConfig(top_k=1, max_new_tokens=1)
+        service.submit(1, [1], sampling=config)
+        service.submit(2, [2], sampling=config)
+        with (patch.object(service.scheduler, "step", side_effect=RuntimeError("rank failed")),
+              patch.object(service.scheduler, "cancel", side_effect=[
+                  RuntimeError("remote cleanup failed"), None,
+              ]) as cancel):
+            service.pump()
+        self.assertEqual(cancel.call_count, 2)
+        self.assertIn(b"rank failed", b"".join(service.stream(1)))
+        self.assertIn(b"rank failed", b"".join(service.stream(2)))
+        self.assertEqual(service.streams, {})
+
     def test_local_http_sse_endpoint(self):
         service, kv = self.service()
         server = make_http_server(service)
