@@ -54,6 +54,7 @@ class RunReportTest(unittest.TestCase):
                 "ready_queue_capacity": 3,
                 "inference_phase": "prefill",
                 "h2d_bytes": 100,
+                "staging_copy_bytes": 50,
                 "weight_h2d_bytes": 90,
                 "transfer_slot_reuse_counts": [2, 1],
                 "copy_busy_ms": 2.0,
@@ -81,6 +82,7 @@ class RunReportTest(unittest.TestCase):
                 "ready_queue_capacity": 3,
                 "inference_phase": "decode",
                 "h2d_bytes": 100,
+                "staging_copy_bytes": 25,
                 "weight_h2d_bytes": 90,
                 "transfer_slot_reuse_counts": [1, 2],
                 "copy_busy_ms": 4.0,
@@ -115,7 +117,12 @@ class RunReportTest(unittest.TestCase):
             decode_token_latencies_ms=[50.0],
             runtime_profiles=profiles,
             vocab_profiles=[
-                {"wall_ms": 2.0, "embedding_wall_ms": 0.5}
+                {"wall_ms": 2.0, "embedding_wall_ms": 0.5,
+                 "h2d_bytes": 30, "embedding_h2d_bytes": 4,
+                 "embedding_pageable_to_pinned_bytes": 4,
+                 "lm_head_pageable_to_pinned_bytes": 20,
+                 "lm_head_pageable_to_pinned_ms": 0.2,
+                 "lm_head_buffer_wait_ms": 0.1}
             ],
             gpu_peak_memory_bytes=123,
             cpu_resident_bytes=456,
@@ -218,6 +225,9 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual(payload["timings"]["compute_time_ms"], 8.0)
         self.assertEqual(payload["pipeline"]["source_queue_max_depth"], 3)
         self.assertEqual(payload["pipeline"]["h2d_bytes"], 200.0)
+        self.assertEqual(payload["pipeline"]["total_inference_h2d_bytes"], 234.0)
+        self.assertEqual(payload["pipeline"]["pageable_to_pinned_copy_bytes"], 99.0)
+        self.assertEqual(payload["timings"]["lm_head_buffer_wait_time_ms"], 0.1)
         self.assertEqual(
             payload["pipeline"]["transfer_slot_reuse_counts"], [3, 3]
         )

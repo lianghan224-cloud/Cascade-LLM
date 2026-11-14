@@ -98,6 +98,7 @@ class MixedVocabStreamingRuntime:
         self.last_profile = None
         self.last_embedding_wall_ms = 0.0
         self.last_embedding_copy_bytes = 0
+        self.last_embedding_h2d_bytes = 0
         self._closed = False
 
     @property
@@ -124,6 +125,7 @@ class MixedVocabStreamingRuntime:
         staging = self.embedding_staging[: ids.numel()]
         torch.index_select(source, 0, ids, out=staging)
         self.last_embedding_copy_bytes = staging.numel() * staging.element_size()
+        self.last_embedding_h2d_bytes = self.last_embedding_copy_bytes
         output = torch.empty(
             (ids.numel(), self.plan.geometry.hidden_size),
             dtype=staging.dtype,
@@ -245,6 +247,7 @@ class MixedVocabStreamingRuntime:
         result = dict(self.last_profile or {})
         result["embedding_wall_ms"] = self.last_embedding_wall_ms
         result["embedding_pageable_to_pinned_bytes"] = self.last_embedding_copy_bytes
+        result["embedding_h2d_bytes"] = self.last_embedding_h2d_bytes
         return result
 
     def resource_stats(self):

@@ -187,6 +187,18 @@ def build_inference_report(
             runtime_profiles, "transfer_slot_reuse_counts"
         ),
         "h2d_bytes": _sum(runtime_profiles, "h2d_bytes"),
+        "embedding_h2d_bytes": _sum(vocab_profiles, "embedding_h2d_bytes"),
+        "lm_head_h2d_bytes": _sum(vocab_profiles, "h2d_bytes"),
+        "total_inference_h2d_bytes": (
+            (_sum(runtime_profiles, "h2d_bytes") or 0)
+            + (_sum(vocab_profiles, "embedding_h2d_bytes") or 0)
+            + (_sum(vocab_profiles, "h2d_bytes") or 0)
+        ),
+        "pageable_to_pinned_copy_bytes": (
+            (_sum(runtime_profiles, "staging_copy_bytes") or 0)
+            + (_sum(vocab_profiles, "embedding_pageable_to_pinned_bytes") or 0)
+            + (_sum(vocab_profiles, "lm_head_pageable_to_pinned_bytes") or 0)
+        ),
         "weight_h2d_bytes": _sum(runtime_profiles, "weight_h2d_bytes"),
         "copy_compute_timeline": {
             "copy_busy_ms": _sum(runtime_profiles, "copy_busy_ms"),
@@ -499,6 +511,12 @@ def build_inference_report(
         ),
         "staging_buffer_wait_time_ms": _sum(
             runtime_profiles, "staging_buffer_wait_sum_ms"
+        ),
+        "lm_head_pageable_to_pinned_copy_time_ms": _sum(
+            vocab_profiles, "lm_head_pageable_to_pinned_ms"
+        ),
+        "lm_head_buffer_wait_time_ms": _sum(
+            vocab_profiles, "lm_head_buffer_wait_ms"
         ),
         "h2d_time_ms": _sum(runtime_profiles, "h2d_event_sum_ms"),
         "h2d_compute_overlap_ms": _sum(
