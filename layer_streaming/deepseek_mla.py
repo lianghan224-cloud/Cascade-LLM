@@ -1,4 +1,4 @@
-"""Tiny CPU MLA reference with compressed request state for V2-Lite."""
+"""Tiny CPU MLA reference with compressed request state for DeepSeek."""
 
 from dataclasses import dataclass
 import math
@@ -30,13 +30,14 @@ def _rope(value, positions, theta):
     return value * cos + rotated * sin
 
 
-def mla_v2_cpu(hidden, weights, config, state=None):
-    """Return current-token attention output and a new compressed KV state."""
-    if _value(config, "model_type") != "deepseek_v2":
-        raise ValueError("MLA CPU reference supports DeepSeek V2 only")
+def _mla_cpu(hidden, weights, config, state, model_type):
+    if _value(config, "model_type") != model_type:
+        raise ValueError("MLA CPU reference requires {}".format(model_type))
     advanced_model_requirements(config)
-    if _value(config, "q_lora_rank") is not None:
+    if model_type == "deepseek_v2" and _value(config, "q_lora_rank") is not None:
         raise ValueError("MLA CPU reference requires direct Q projection")
+    if model_type == "deepseek_v3" and _value(config, "rope_scaling") is not None:
+        raise ValueError("V3 MLA CPU reference does not support YaRN rope_scaling")
     rank = _value(config, "kv_lora_rank")
     nope = _value(config, "qk_nope_head_dim")
     rope = _value(config, "qk_rope_head_dim")
@@ -47,12 +48,22 @@ def mla_v2_cpu(hidden, weights, config, state=None):
             or rope % 2 or heads < 1):
         raise ValueError("MLA input shape or rotary width is invalid")
     shapes = {
-        "q_proj": (heads * (nope + rope), width),
         "kv_a_proj_with_mqa": (rank + rope, width),
         "kv_a_layernorm": (rank,),
         "kv_b_proj": (heads * (nope + value_width), rank),
         "o_proj": (width, heads * value_width),
     }
+    if model_type == "deepseek_v3":
+        q_rank = _value(config, "q_lora_rank")
+        if not isinstance(q_rank, int) or isinstance(q_rank, bool) or q_rank < 1:
+            raise ValueError("V3 MLA requires positive q_lora_rank")
+        shapes.update({
+            "q_a_proj": (q_rank, width),
+            "q_a_layernorm": (q_rank,),
+            "q_b_proj": (heads * (nope + rope), q_rank),
+        })
+    else:
+        shapes["q_proj"] = (heads * (nope + rope), width)
     if any(name not in weights or tuple(weights[name].shape) != shape
            for name, shape in shapes.items()):
         raise ValueError("MLA weight shape or name mismatch")
@@ -74,7 +85,15 @@ def mla_v2_cpu(hidden, weights, config, state=None):
         batch, total, heads, nope + value_width
     ).transpose(1, 2)
     key_nope, values = kv.split((nope, value_width), dim=-1)
-    query = F.linear(hidden.float(), weights["q_proj"].float()).view(
+    if model_type == "deepseek_v3":
+        q = F.linear(hidden.float(), weights["q_a_proj"].float())
+        q = q * torch.rsqrt(q.square().mean(dim=-1, keepdim=True)
+                            + float(_value(config, "rms_norm_eps", 1e-6)))
+        q = q * weights["q_a_layernorm"].float()
+        query = F.linear(q, weights["q_b_proj"].float())
+    else:
+        query = F.linear(hidden.float(), weights["q_proj"].float())
+    query = query.view(
         batch, tokens, heads, nope + rope
     ).transpose(1, 2)
     query_nope, query_rope = query.split((nope, rope), dim=-1)
@@ -93,3 +112,13 @@ def mla_v2_cpu(hidden, weights, config, state=None):
     attended = attended.transpose(1, 2).reshape(batch, tokens, heads * value_width)
     output = F.linear(attended, weights["o_proj"].float())
     return output, MLAState(compressed.detach().clone(), rope_keys.detach().clone())
+
+
+def mla_v2_cpu(hidden, weights, config, state=None):
+    """Return V2-Lite direct-Q output and a new compressed KV snapshot."""
+    return _mla_cpu(hidden, weights, config, state, "deepseek_v2")
+
+
+def mla_v3_cpu(hidden, weights, config, state=None):
+    """Return V3 q-LoRA output for plain RoPE tiny CPU fixtures."""
+    return _mla_cpu(hidden, weights, config, state, "deepseek_v3")

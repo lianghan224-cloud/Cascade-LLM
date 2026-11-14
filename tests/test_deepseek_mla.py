@@ -3,10 +3,38 @@ import unittest
 
 import torch
 
-from layer_streaming.deepseek_mla import MLAState, mla_v2_cpu
+from layer_streaming.deepseek_mla import MLAState, mla_v2_cpu, mla_v3_cpu
 
 
 class DeepSeekMLATest(unittest.TestCase):
+    def test_v3_q_lora_split_and_yarn_gate(self):
+        torch.manual_seed(101)
+        config = dict(model_type="deepseek_v3", kv_lora_rank=2,
+                      qk_nope_head_dim=2, qk_rope_head_dim=2, v_head_dim=2,
+                      n_routed_experts=4, num_experts_per_tok=2,
+                      num_attention_heads=2, hidden_size=4, q_lora_rank=2,
+                      n_group=2, topk_group=1)
+        shapes = {
+            "q_a_proj": (2, 4), "q_a_layernorm": (2,),
+            "q_b_proj": (8, 2), "kv_a_proj_with_mqa": (4, 4),
+            "kv_a_layernorm": (2,), "kv_b_proj": (8, 2),
+            "o_proj": (4, 4),
+        }
+        weights = {name: torch.randn(shape) / 4 for name, shape in shapes.items()}
+        hidden = torch.randn(1, 3, 4) / 4
+        whole, full_state = mla_v3_cpu(hidden, weights, config)
+        pieces, state = [], None
+        for token in range(3):
+            output, state = mla_v3_cpu(hidden[:, token:token + 1], weights,
+                                       config, state)
+            pieces.append(output)
+        torch.testing.assert_close(whole, torch.cat(pieces, dim=1))
+        torch.testing.assert_close(full_state.compressed, state.compressed)
+        with self.assertRaisesRegex(ValueError, "YaRN"):
+            mla_v3_cpu(hidden, weights, dict(config, rope_scaling={"type": "yarn"}))
+        with self.assertRaisesRegex(ValueError, "weight shape"):
+            mla_v3_cpu(hidden, dict(weights, q_b_proj=torch.ones(3, 2)), config)
+
     def test_compressed_state_and_causal_tiny_equation(self):
         config = dict(model_type="deepseek_v2", kv_lora_rank=2,
                       qk_nope_head_dim=2, qk_rope_head_dim=2, v_head_dim=2,
