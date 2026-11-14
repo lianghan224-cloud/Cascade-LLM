@@ -234,19 +234,23 @@ def send_pipeline_handoff(transport, edge, handoff, *, step, microbatch):
     """Send a standard PP handoff as hidden and position Gloo frames."""
     from .cross_node import ActivationMessage
 
-    if handoff.output_positions is not None:
-        raise ValueError("selected output positions need a separate PP protocol")
+    packed = handoff.output_positions is not None
     sequence = transport.next_send[edge]
-    positions = handoff.position_ids.expand(
-        len(handoff.request_ids), -1
-    ).contiguous()
+    positions = (handoff.position_ids if packed else handoff.position_ids.expand(
+        len(handoff.request_ids), -1,
+    )).contiguous()
     transport.send(edge, ActivationMessage(
         step, microbatch, sequence, handoff.request_ids,
-        handoff.hidden_states,
+        handoff.hidden_states, packed,
     ))
     transport.send(edge, ActivationMessage(
-        step, microbatch, sequence + 1, handoff.request_ids, positions,
+        step, microbatch, sequence + 1, handoff.request_ids, positions, packed,
     ))
+    if packed:
+        transport.send(edge, ActivationMessage(
+            step, microbatch, sequence + 2, handoff.request_ids,
+            handoff.output_positions[:, None],
+        ))
 
 
 def receive_pipeline_handoff(transport, edge, *, step, microbatch):
@@ -254,12 +258,26 @@ def receive_pipeline_handoff(transport, edge, *, step, microbatch):
     hidden = transport.receive(edge, step=step, microbatch=microbatch)
     positions = transport.receive(edge, step=step, microbatch=microbatch)
     if (hidden.request_ids != positions.request_ids
+            or hidden.packed != positions.packed
             or positions.payload.dtype != torch.long
             or positions.payload.shape != hidden.payload.shape[:2]
             or positions.sequence != hidden.sequence + 1):
         raise ValueError("pipeline handoff frames disagree")
+    output_positions = None
+    if hidden.packed:
+        selected = transport.receive(edge, step=step, microbatch=microbatch)
+        if (selected.packed or selected.request_ids != hidden.request_ids
+                or selected.sequence != positions.sequence + 1
+                or selected.payload.dtype != torch.long
+                or selected.payload.shape != (len(hidden.request_ids), 1)):
+            raise ValueError("pipeline output position frame disagrees")
+        output_positions = selected.payload[:, 0]
+        if ((output_positions < 0).any()
+                or (output_positions >= hidden.payload.shape[1]).any()
+                or (output_positions[1:] <= output_positions[:-1]).any()):
+            raise ValueError("pipeline output positions are invalid")
     return PipelineHandoff(
-        hidden.payload, positions.payload, None, hidden.request_ids,
+        hidden.payload, positions.payload, output_positions, hidden.request_ids,
     )
 
 

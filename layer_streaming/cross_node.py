@@ -60,6 +60,7 @@ class ActivationMessage:
     sequence: int
     request_ids: tuple
     payload: torch.Tensor
+    packed: bool = False
 
 
 class MockCrossNodeTransport:
@@ -85,7 +86,8 @@ class MockCrossNodeTransport:
         if (not isinstance(message.payload, torch.Tensor)
                 or message.payload.device.type != "cpu"
                 or message.payload.ndim not in {2, 3}
-                or message.payload.shape[0] != len(message.request_ids)
+                or (message.payload.shape[0] != (1 if message.packed else len(message.request_ids)))
+                or (message.packed and (edge.kind != "pp" or not message.request_ids))
                 or any(size <= 0 for size in message.payload.shape[1:])):
             raise ValueError("message payload shape or request IDs are invalid")
         if min(message.step, message.microbatch, message.sequence) < 0:
@@ -107,7 +109,7 @@ class MockCrossNodeTransport:
                     raise RuntimeError("transport is closed")
             self.pending[edge].append(ActivationMessage(
                 message.step, message.microbatch, message.sequence,
-                tuple(message.request_ids), message.payload.clone(),
+                tuple(message.request_ids), message.payload.clone(), message.packed,
             ))
             self.next_send[edge] += 1
             self.last_send[edge] = (message.step, message.microbatch)
@@ -179,7 +181,8 @@ class GlooActivationTransport:
         payload = message.payload
         if (not isinstance(payload, torch.Tensor) or payload.device.type != "cpu"
                 or payload.ndim not in {2, 3} or payload.dtype not in self._DTYPES
-                or payload.shape[0] != len(message.request_ids)
+                or payload.shape[0] != (1 if message.packed else len(message.request_ids))
+                or (message.packed and (edge.kind != "pp" or not message.request_ids))
                 or payload.numel() > self.max_payload_elements
                 or any(size < 1 for size in payload.shape[1:])
                 or min(message.step, message.microbatch, message.sequence) < 0
@@ -188,8 +191,9 @@ class GlooActivationTransport:
         shape = tuple(payload.shape)
         header = torch.tensor((
             message.step, message.microbatch, message.sequence,
-            shape[0], len(shape), shape[1], shape[2] if len(shape) == 3 else 1,
-            self._DTYPES.index(payload.dtype),
+            shape[0], len(message.request_ids), len(shape), shape[1],
+            shape[2] if len(shape) == 3 else 1,
+            self._DTYPES.index(payload.dtype), int(message.packed),
         ), dtype=torch.int64)
         ids = torch.tensor(message.request_ids, dtype=torch.int64)
         self.dist.send(header, dst=edge.target_rank)
@@ -201,19 +205,22 @@ class GlooActivationTransport:
 
     def receive(self, edge, *, step, microbatch):
         self._check(edge, edge.target_rank)
-        header = torch.empty(8, dtype=torch.int64)
+        header = torch.empty(10, dtype=torch.int64)
         self.dist.recv(header, src=edge.source_rank)
-        got_step, got_microbatch, sequence, count, ndim, d1, d2, dtype_code = (
+        got_step, got_microbatch, sequence, count, id_count, ndim, d1, d2, dtype_code, packed = (
             int(item) for item in header
         )
         if (got_step != step or got_microbatch != microbatch
                 or sequence != self.next_receive[edge]
-                or count < 0 or ndim not in {2, 3} or d1 < 1 or d2 < 1
+                or count < 0 or id_count < 0 or ndim not in {2, 3} or d1 < 1 or d2 < 1
+                or packed not in {0, 1}
+                or count != (1 if packed else id_count)
+                or (packed and (edge.kind != "pp" or id_count == 0))
                 or dtype_code not in range(len(self._DTYPES))
                 or count * d1 * d2 > self.max_payload_elements):
             raise ValueError("invalid or out-of-order activation header")
-        ids = torch.empty(count, dtype=torch.int64)
-        if count:
+        ids = torch.empty(id_count, dtype=torch.int64)
+        if id_count:
             self.dist.recv(ids, src=edge.source_rank)
         shape = (count, d1) if ndim == 2 else (count, d1, d2)
         payload = torch.empty(shape, dtype=self._DTYPES[dtype_code])
@@ -222,5 +229,5 @@ class GlooActivationTransport:
         self.next_receive[edge] += 1
         return ActivationMessage(
             got_step, got_microbatch, sequence,
-            tuple(int(item) for item in ids), payload,
+            tuple(int(item) for item in ids), payload, bool(packed),
         )
