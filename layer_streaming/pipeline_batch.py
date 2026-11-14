@@ -199,8 +199,12 @@ def run_two_rank_gloo_ragged_work_item(
         raise ValueError("remote PP rank requires packed output positions")
     endpoints = tuple(int(item) for item in handoff.output_positions)
     lengths = tuple(end - start for start, end in zip((-1,) + endpoints[:-1], endpoints))
-    if tuple(state.request_id for state in executor.kv_cache.states) != handoff.request_ids:
-        raise ValueError("remote PP KV request order changed")
+    base = executor.kv_cache.cache
+    all_states = base.states
+    by_id = {state.request_id: state for state in all_states}
+    if not set(handoff.request_ids) <= set(by_id):
+        raise ValueError("remote PP KV request is missing")
+    base.states = tuple(by_id[item] for item in handoff.request_ids)
     try:
         executor.kv_cache.set_work_item(lengths)
         state = run_rank_cpu_stage(
@@ -217,6 +221,8 @@ def run_two_rank_gloo_ragged_work_item(
             torch.empty(0, 1, dtype=torch.long),
         ))
         raise
+    finally:
+        base.states = all_states
     sequence = transport.next_send[return_edge]
     transport.send(return_edge, ActivationMessage(
         step, 0, sequence, handoff.request_ids, values,

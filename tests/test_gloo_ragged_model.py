@@ -155,6 +155,30 @@ def _run_rank(rank_id, init_file, results):
                     )
                     if tuple(state.request_id for state in cache.states) != (7, 11):
                         raise AssertionError("PP admission retry or cancellation failed")
+                    if rank_id == 0:
+                        executor.kv_cache = LocalLayerKVCache(
+                            RaggedBatchKVCache(manager, cache.states[:1]), rank,
+                        )
+                    try:
+                        subset = run_two_rank_gloo_ragged_work_item(
+                            transport, forward, backward, rank, plan,
+                            executor, resident, step=4,
+                            **(dict(
+                                input_ids=torch.tensor([[10]]),
+                                position_ids=torch.tensor([[3]]),
+                                output_positions=torch.tensor([0]),
+                                request_ids=(7,),
+                            ) if rank_id == 0 else {}),
+                        )
+                    finally:
+                        executor.kv_cache = cache
+                    if rank_id == 0:
+                        expected = reference(torch.tensor([[1, 2, 6, 10]])).logits[0, -1]
+                        _, expected_indices = torch.topk(expected, 3)
+                        if set(subset[7][1].tolist()) != set(expected_indices.tolist()):
+                            raise AssertionError("PP subset request output changed")
+                    if tuple(state.request_id for state in cache.states) != (7, 11):
+                        raise AssertionError("PP subset work lost inactive KV")
                     failing_key = (
                         "model.layers.0.self_attn.q_proj.weight" if rank_id == 0
                         else "model.layers.1.self_attn.q_proj.weight"
@@ -167,7 +191,7 @@ def _run_rank(rank_id, init_file, results):
                             executor, resident, step=5,
                             **(dict(
                                 input_ids=torch.tensor([[10, 11]]),
-                                position_ids=torch.tensor([[3, 2]]),
+                                position_ids=torch.tensor([[4, 2]]),
                                 output_positions=torch.tensor([0, 1]),
                                 request_ids=(7, 11),
                             ) if rank_id == 0 else {}),
