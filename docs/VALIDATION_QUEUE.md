@@ -32,7 +32,7 @@ For the M2.2 two-rank CPU service smoke, create a tiny local BF16 checkpoint wit
 `--mode pp2 --device cpu` under two-process `torchrun`. Both accept `--plan-only`
 without allocating a KV runtime or process group. The report gives effective
 queue limits, rank-local weight bytes, KV capacity and the 128 MiB CPU fixture
-limit. The service explicitly rejects non-Llama, tied or non-BF16 weights,
+limit. PP=2 requires both ranks on one node. The service explicitly rejects non-Llama, tied or non-BF16 weights,
 DP/EP/TP other than 1, PP other than 1 or 2, and unsupported device/options.
 Prompt token IDs outside vocabulary or total context fail at admission.
 
