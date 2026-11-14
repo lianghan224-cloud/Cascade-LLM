@@ -77,3 +77,37 @@ def run_deepseek_v2_lite_cpu(hidden, config, tensors, states=None):
     return _run_deepseek_cpu(hidden, config, tensors, states,
                              deepseek_v2_lite_layer_weights, mla_v2_cpu,
                              "DeepSeek V2-Lite")
+
+
+def _run_deepseek_text_tokens_cpu(token_ids, config, tensors, states, run_layers):
+    """Embed tiny text tokens and apply the selected MLA/MoE layer reference."""
+    width = _value(config, "hidden_size")
+    vocab = _value(config, "vocab_size")
+    if (not isinstance(width, int) or width < 1
+            or not isinstance(vocab, int) or vocab < 1
+            or not torch.is_tensor(token_ids) or token_ids.ndim != 2
+            or token_ids.dtype != torch.long or token_ids.shape[1] < 1
+            or bool(((token_ids < 0) | (token_ids >= vocab)).any())):
+        raise ValueError("DeepSeek text token IDs are invalid")
+    embed = tensors.get("model.embed_tokens.weight")
+    norm = tensors.get("model.norm.weight")
+    head = (embed if _value(config, "tie_word_embeddings", False)
+            else tensors.get("lm_head.weight"))
+    for name, tensor, shape in (
+        ("embed_tokens.weight", embed, (vocab, width)),
+        ("norm.weight", norm, (width,)),
+        ("lm_head.weight", head, (vocab, width)),
+    ):
+        if not torch.is_tensor(tensor) or tuple(tensor.shape) != shape:
+            raise ValueError("DeepSeek {} missing or wrong shape".format(name))
+    hidden = F.embedding(token_ids, embed)
+    hidden, next_states = run_layers(hidden, config, tensors, states)
+    hidden = _norm(hidden, norm, float(_value(config, "rms_norm_eps", 1e-6)))
+    return F.linear(hidden, head.float()), next_states
+
+
+def run_deepseek_v2_lite_text_tokens_cpu(token_ids, config, tensors, states=None):
+    """Return V2-Lite tiny token logits and immutable MLA snapshots."""
+    return _run_deepseek_text_tokens_cpu(
+        token_ids, config, tensors, states, run_deepseek_v2_lite_cpu,
+    )
