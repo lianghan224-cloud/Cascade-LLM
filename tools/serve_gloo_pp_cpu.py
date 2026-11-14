@@ -97,14 +97,15 @@ def main(argv=None):
                             rank, plan, executor, resident, manager,
                         )
                         scheduler = ContinuousBatchScheduler(manager, executor, runtime)
-                        tokenizer = AutoTokenizer.from_pretrained(
-                            args.checkpoint, local_files_only=True,
-                        )
-                        server = make_http_server(
-                            StreamingBatchService(scheduler, tokenizer),
-                            host=args.host, port=args.port,
-                        )
+                        server = None
                         try:
+                            tokenizer = AutoTokenizer.from_pretrained(
+                                args.checkpoint, local_files_only=True,
+                            )
+                            server = make_http_server(
+                                StreamingBatchService(scheduler, tokenizer),
+                                host=args.host, port=args.port,
+                            )
                             print("CPU Gloo PP SSE listening on {}:{}".format(
                                 args.host, server.server_port,
                             ), flush=True)
@@ -112,7 +113,8 @@ def main(argv=None):
                         except KeyboardInterrupt:
                             pass
                         finally:
-                            server.server_close()
+                            if server is not None:
+                                server.server_close()
                             scheduler.close()
             finally:
                 executor.close()
