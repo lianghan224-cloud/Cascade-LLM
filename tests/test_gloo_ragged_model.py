@@ -15,7 +15,8 @@ from layer_streaming.cross_node import CrossNodeEdge, GlooActivationTransport
 from layer_streaming.kv import PagedKVRuntime, RaggedBatchKVCache
 from layer_streaming.parallel_topology import LocalLayerKVCache, plan_pipeline_ranks
 from layer_streaming.pipeline_batch import (
-    run_two_rank_gloo_ragged_work_item, sync_two_rank_gloo_cancellations,
+    run_two_rank_gloo_ragged_work_item, sync_two_rank_gloo_admissions,
+    sync_two_rank_gloo_cancellations,
 )
 
 
@@ -58,7 +59,7 @@ def _run_rank(rank_id, init_file, results):
                 with torch.inference_mode():
                     batches = (
                         (((1, 2), (3, 4, 5)), ((0, 1), (0, 1, 2))),
-                        (((6,),), ((2,),)),
+                        (((6,), (8, 9)), ((2,), (0, 1))),
                     )
                     for step, (tokens, positions) in enumerate(batches):
                         if rank_id == 0:
@@ -74,11 +75,11 @@ def _run_rank(rank_id, init_file, results):
                                 input_ids=torch.tensor([flat]),
                                 position_ids=torch.tensor([flat_positions]),
                                 output_positions=torch.tensor(endpoints),
-                                request_ids=(7, 9) if step == 0 else (7,),
+                                request_ids=(7, 9) if step == 0 else (7, 11),
                             )
                             expected_prompts = (
                                 ((7, (1, 2)), (9, (3, 4, 5))) if step == 0
-                                else ((7, (1, 2, 6)),)
+                                else ((7, (1, 2, 6)), (11, (8, 9)))
                             )
                             for request_id, prompt in expected_prompts:
                                 expected = reference(torch.tensor([prompt])).logits[0, -1]
@@ -101,6 +102,59 @@ def _run_rank(rank_id, init_file, results):
                             )
                             if tuple(state.request_id for state in cache.states) != (7,):
                                 raise AssertionError("PP cancellation left an old KV request")
+                            if rank_id == 0:
+                                cache.cache.states += (manager.create_request(
+                                    16, request_id=11,
+                                ),)
+                            sync_two_rank_gloo_admissions(
+                                transport, forward, backward, rank, cache,
+                                step=step,
+                                admissions=((11, 16),) if rank_id == 0 else (),
+                            )
+                            if tuple(state.request_id for state in cache.states) != (7, 11):
+                                raise AssertionError("late PP request was not mirrored")
+                    if rank_id == 0:
+                        cache.cache.states += tuple(
+                            manager.create_request(16, request_id=item)
+                            for item in (12, 13)
+                        )
+                    else:
+                        original_create = manager.create_request
+
+                        def fail_second(capacity, request_id=None):
+                            if request_id == 13:
+                                raise RuntimeError("injected admission failure")
+                            return original_create(capacity, request_id=request_id)
+
+                        manager.create_request = fail_second
+                    try:
+                        sync_two_rank_gloo_admissions(
+                            transport, forward, backward, rank, cache, step=2,
+                            admissions=((12, 16), (13, 16)) if rank_id == 0 else (),
+                        )
+                    except (RuntimeError, ValueError) as error:
+                        expected = ("acknowledgement" if rank_id == 0
+                                    else "injected admission failure")
+                        if expected not in str(error):
+                            raise
+                    else:
+                        raise AssertionError("PP admission failure was not propagated")
+                    if rank_id == 1:
+                        manager.create_request = original_create
+                    if tuple(state.request_id for state in cache.states) != (7, 11):
+                        raise AssertionError("failed PP admission changed KV requests")
+                    if rank_id == 0:
+                        cache.cache.states += (manager.create_request(16, request_id=12),)
+                    sync_two_rank_gloo_admissions(
+                        transport, forward, backward, rank, cache, step=3,
+                        admissions=((12, 16),) if rank_id == 0 else (),
+                    )
+                    sync_two_rank_gloo_cancellations(
+                        transport, forward, backward, rank, cache, step=4,
+                        request_ids=(12,) if rank_id == 0 else (),
+                    )
+                    if tuple(state.request_id for state in cache.states) != (7, 11):
+                        raise AssertionError("PP admission retry or cancellation failed")
             finally:
                 cache.close()
                 executor.close()

@@ -258,3 +258,64 @@ def sync_two_rank_gloo_cancellations(transport, forward_edge, return_edge,
             torch.tensor(ids, dtype=torch.long).reshape(-1, 1),
         ))
     return ids
+
+
+def sync_two_rank_gloo_admissions(transport, forward_edge, return_edge,
+                                  rank, cache, *, step, admissions=()):
+    """Mirror newly admitted request IDs and KV capacities on the remote rank."""
+    from .cross_node import ActivationMessage
+
+    if ((forward_edge.source_rank, forward_edge.target_rank) != (0, 1)
+            or (return_edge.source_rank, return_edge.target_rank) != (1, 0)):
+        raise ValueError("CPU PP admission requires ranks 0 and 1")
+    base = cache.cache
+    if rank.rank == 0:
+        admissions = tuple((int(item), int(capacity)) for item, capacity in admissions)
+        ids = tuple(item for item, _ in admissions)
+        if (len(ids) != len(set(ids)) or any(capacity < 1 for _, capacity in admissions)
+                or not set(ids) <= {state.request_id for state in base.states}):
+            raise ValueError("PP admission has invalid request IDs or capacities")
+        payload = torch.tensor(admissions, dtype=torch.long).reshape(-1, 2)
+        transport.send(forward_edge, ActivationMessage(
+            step, 2, transport.next_send[forward_edge], ids, payload,
+        ))
+        ack = transport.receive(return_edge, step=step, microbatch=2)
+        if (ack.request_ids != ids or ack.payload.shape != (len(ids), 1)
+                or ack.payload.dtype != torch.long
+                or tuple(ack.payload[:, 0].tolist()) != ids):
+            for state in base.states:
+                if state.request_id in ids:
+                    base.runtime.release(state)
+            base.states = tuple(state for state in base.states
+                                if state.request_id not in ids)
+            raise ValueError("PP admission acknowledgement disagrees")
+    elif rank.rank == 1:
+        message = transport.receive(forward_edge, step=step, microbatch=2)
+        ids = message.request_ids
+        if (message.payload.dtype != torch.long
+                or message.payload.shape != (len(ids), 2)
+                or tuple(message.payload[:, 0].tolist()) != ids
+                or len(ids) != len(set(ids))
+                or set(ids) & {state.request_id for state in base.states}
+                or (message.payload[:, 1] < 1).any()):
+            raise ValueError("PP admission frame is invalid")
+        created = []
+        try:
+            for request_id, capacity in message.payload.tolist():
+                created.append(base.runtime.create_request(capacity, request_id=request_id))
+        except Exception:
+            for state in created:
+                base.runtime.release(state)
+            transport.send(return_edge, ActivationMessage(
+                step, 2, transport.next_send[return_edge], ids,
+                torch.full((len(ids), 1), -1, dtype=torch.long),
+            ))
+            raise
+        base.states += tuple(created)
+        transport.send(return_edge, ActivationMessage(
+            step, 2, transport.next_send[return_edge], ids,
+            torch.tensor(ids, dtype=torch.long).reshape(-1, 1),
+        ))
+    else:
+        raise ValueError("rank does not own PP admission")
+    return ids
