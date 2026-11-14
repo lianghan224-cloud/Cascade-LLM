@@ -31,6 +31,7 @@ class DockerContractsTest(unittest.TestCase):
                 "qualify",
                 "quantize",
                 "shell",
+                "serve",
             ),
         )
         compose = yaml.safe_load((ROOT / "compose.yaml").read_text())

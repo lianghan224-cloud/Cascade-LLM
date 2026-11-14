@@ -24,10 +24,10 @@ COMMANDS = (
     "run",
     "chat",
     "benchmark",
-    "serve",
     "qualify",
     "quantize",
     "shell",
+    "serve",
 )
 BACKEND_ALIASES = {"cutlass_w8a16": "fused_w8a16"}
 
