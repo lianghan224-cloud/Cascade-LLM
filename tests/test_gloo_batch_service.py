@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from multiprocessing import get_context
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -28,12 +29,15 @@ class Resident(dict):
     device = torch.device("cpu")
 
 
-def _worker(rank_id, init_file, results, fail_remote=False, close_active=False):
+def _worker(rank_id, init_file, results, fail_remote=False, close_active=False,
+            crash_remote=False):
     try:
         dist.init_process_group(
             "gloo", init_method="file://" + init_file, rank=rank_id,
             world_size=2, timeout=timedelta(seconds=10),
         )
+        if crash_remote and rank_id == 1:
+            os._exit(7)
         torch.manual_seed(61)
         config = LlamaConfig(
             hidden_size=16, intermediate_size=32, num_attention_heads=4,
@@ -84,6 +88,20 @@ def _worker(rank_id, init_file, results, fail_remote=False, close_active=False):
                             manager, executor, runtime, prefill_chunk_tokens=2,
                         )
                         service = StreamingBatchService(scheduler)
+                        if crash_remote:
+                            service.submit(7, [1, 2], sampling=SamplingConfig(
+                                top_k=3, max_new_tokens=2,
+                            ))
+                            events = list(service.stream(7))
+                            if (len(events) != 1 or b"event: error" not in events[0]
+                                    or manager.page_pool.allocated_pages):
+                                raise AssertionError("rank failure retained KV or hung SSE")
+                            try:
+                                scheduler.close()
+                            except RuntimeError:
+                                pass
+                            results.put((rank_id, "ok"))
+                            return
                         if close_active:
                             service.submit(7, [1, 2], sampling=SamplingConfig(
                                 top_k=3, max_new_tokens=3,
@@ -171,6 +189,25 @@ class GlooBatchServiceTest(unittest.TestCase):
     @unittest.skipUnless(dist.is_gloo_available(), "CPU Gloo unavailable")
     def test_shutdown_releases_active_rank_local_kv(self):
         self._run(False, True)
+
+    @unittest.skipUnless(dist.is_gloo_available(), "CPU Gloo unavailable")
+    def test_worker_exit_ends_stream_and_releases_coordinator_kv(self):
+        context = get_context("spawn")
+        with TemporaryDirectory() as directory:
+            queue = context.Queue()
+            ranks = [context.Process(
+                target=_worker,
+                args=(rank, str(Path(directory) / "init"), queue, False, False, True),
+            ) for rank in (0, 1)]
+            for process in ranks:
+                process.start()
+            for process in ranks:
+                process.join(timeout=20)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=2)
+            self.assertEqual([process.exitcode for process in ranks], [0, 7])
+            self.assertEqual(queue.get(timeout=1), (0, "ok"))
 
     def _run(self, fail_remote, close_active=False):
         context = get_context("spawn")
