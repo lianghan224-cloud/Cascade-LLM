@@ -19,15 +19,49 @@ class MLAState:
         return self.compressed.shape[1]
 
 
-def _rope(value, positions, theta):
+def _rope(value, positions, theta, frequencies=None, mscale=1.0):
     width = value.shape[-1]
-    frequencies = theta ** (-torch.arange(0, width, 2, device=value.device).float() / width)
+    if frequencies is None:
+        frequencies = theta ** (-torch.arange(0, width, 2, device=value.device).float() / width)
     angles = positions.float().unsqueeze(-1) * frequencies
-    cos = torch.cat((angles.cos(), angles.cos()), dim=-1).unsqueeze(1)
-    sin = torch.cat((angles.sin(), angles.sin()), dim=-1).unsqueeze(1)
+    cos = torch.cat((angles.cos(), angles.cos()), dim=-1).unsqueeze(1) * mscale
+    sin = torch.cat((angles.sin(), angles.sin()), dim=-1).unsqueeze(1) * mscale
     half = width // 2
     rotated = torch.cat((-value[..., half:], value[..., :half]), dim=-1)
     return value * cos + rotated * sin
+
+
+def _yarn_parameters(config, width, theta, device):
+    scaling = _value(config, "rope_scaling")
+    if scaling is None:
+        return None, 1.0, 1.0
+    if not isinstance(scaling, dict) or scaling.get("type") != "yarn":
+        raise ValueError("V3 MLA CPU reference requires YaRN rope_scaling")
+    factor = scaling.get("factor")
+    original = scaling.get("original_max_position_embeddings", 4096)
+    fast = scaling.get("beta_fast", 32)
+    slow = scaling.get("beta_slow", 1)
+    mscale = scaling.get("mscale", 1)
+    all_dim = scaling.get("mscale_all_dim", 0)
+    if (not all(isinstance(x, (int, float)) and x > 0
+                for x in (factor, original, fast, slow, mscale))
+            or not isinstance(all_dim, (int, float)) or all_dim < 0
+            or width < 2 or width % 2 or theta <= 1):
+        raise ValueError("V3 YaRN scaling parameters are invalid")
+    dims = torch.arange(0, width, 2, device=device).float() / width
+    extra = theta ** (-dims)
+    inter = extra / factor
+    correction = lambda rotations: width * math.log(
+        original / (rotations * 2 * math.pi)
+    ) / (2 * math.log(theta))
+    low = max(math.floor(correction(fast)), 0)
+    high = min(math.ceil(correction(slow)), width - 1)
+    span = high - low if high != low else 0.001
+    ramp = ((torch.arange(width // 2, device=device).float() - low)
+            / span).clamp(0, 1)
+    frequencies = extra * (1 - ramp) + inter * ramp
+    scale = lambda dim: 1.0 if factor <= 1 else 0.1 * dim * math.log(factor) + 1.0
+    return frequencies, scale(mscale) / scale(all_dim), scale(all_dim) ** 2
 
 
 def _mla_cpu(hidden, weights, config, state, model_type):
@@ -36,8 +70,6 @@ def _mla_cpu(hidden, weights, config, state, model_type):
     advanced_model_requirements(config)
     if model_type == "deepseek_v2" and _value(config, "q_lora_rank") is not None:
         raise ValueError("MLA CPU reference requires direct Q projection")
-    if model_type == "deepseek_v3" and _value(config, "rope_scaling") is not None:
-        raise ValueError("V3 MLA CPU reference does not support YaRN rope_scaling")
     rank = _value(config, "kv_lora_rank")
     nope = _value(config, "qk_nope_head_dim")
     rope = _value(config, "qk_rope_head_dim")
@@ -98,13 +130,19 @@ def _mla_cpu(hidden, weights, config, state, model_type):
     ).transpose(1, 2)
     query_nope, query_rope = query.split((nope, rope), dim=-1)
     theta = float(_value(config, "rope_theta", 10000.0))
+    frequencies, rope_scale, attention_scale = (
+        _yarn_parameters(config, rope, theta, hidden.device)
+        if model_type == "deepseek_v3" else (None, 1.0, 1.0)
+    )
     q_positions = torch.arange(total - tokens, total).unsqueeze(0).expand(batch, -1)
     k_positions = torch.arange(total).unsqueeze(0).expand(batch, -1)
-    query = torch.cat((query_nope, _rope(query_rope, q_positions, theta)), dim=-1)
+    query = torch.cat((query_nope, _rope(
+        query_rope, q_positions, theta, frequencies, rope_scale,
+    )), dim=-1)
     keys = torch.cat((key_nope, _rope(
-        rope_keys.unsqueeze(1), k_positions, theta
+        rope_keys.unsqueeze(1), k_positions, theta, frequencies, rope_scale,
     ).expand(-1, heads, -1, -1)), dim=-1)
-    scale = 1.0 / math.sqrt(nope + rope)
+    scale = attention_scale / math.sqrt(nope + rope)
     scores = query @ keys.transpose(-2, -1) * scale
     causal = k_positions[:, None, None, :] <= q_positions[:, None, :, None]
     scores = scores.masked_fill(~causal, float("-inf"))
@@ -120,5 +158,5 @@ def mla_v2_cpu(hidden, weights, config, state=None):
 
 
 def mla_v3_cpu(hidden, weights, config, state=None):
-    """Return V3 q-LoRA output for plain RoPE tiny CPU fixtures."""
+    """Return V3 q-LoRA output with plain RoPE or YaRN tiny CPU reference."""
     return _mla_cpu(hidden, weights, config, state, "deepseek_v3")
