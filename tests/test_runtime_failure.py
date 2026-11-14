@@ -1,5 +1,6 @@
 from concurrent.futures import Future
 from types import SimpleNamespace
+import time
 import unittest
 
 from layer_streaming import (
@@ -32,6 +33,12 @@ class TimeoutStore(FailingStore):
         return Future()
 
 
+class SlowStore(FailingStore):
+    def prepare_unit(self, unit, slot_index, reuse_event=None):
+        time.sleep(0.02)
+        return super().prepare_unit(unit, slot_index, reuse_event)
+
+
 class PipelineFailureTest(unittest.TestCase):
     def make_plan(self):
         return SimpleNamespace(
@@ -40,6 +47,22 @@ class PipelineFailureTest(unittest.TestCase):
                 for index in range(6)
             )
         )
+
+    def test_ready_queue_empty_wait_is_counted(self):
+        pipeline = PipelineRuntimeCore(
+            plan=self.make_plan(), store=SlowStore("never"),
+            slot_count=2, prefetch_depth=2, source_timeout_seconds=1.0,
+            submit_copy=lambda prepared, lease: object(),
+        )
+        try:
+            pipeline.run(lambda ready, state: (state, object()), [], 1.0)
+            stats = pipeline.last_stats
+            self.assertGreater(stats["ready_queue_empty_count"], 0)
+            self.assertGreater(stats["ready_queue_empty_wait_ms"], 0)
+            self.assertLessEqual(stats["ready_queue_empty_wait_ms"],
+                                 stats["ready_wait_ms"])
+        finally:
+            pipeline.close()
 
     def test_worker_failure_reaches_main_thread_and_closes(self):
         pipeline = PipelineRuntimeCore(

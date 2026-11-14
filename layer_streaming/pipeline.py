@@ -347,6 +347,8 @@ class ComputeConsumer:
         self.free_slot_queue = free_slot_queue
         self.stop_event = stop_event
         self.ready_wait_ms = 0.0
+        self.ready_queue_empty_wait_ms = 0.0
+        self.ready_queue_empty_count = 0
 
     def next(self, job, timeout_seconds):
         deadline = time.monotonic() + timeout_seconds
@@ -372,6 +374,8 @@ class ComputeConsumer:
 
     def reset_stats(self):
         self.ready_wait_ms = 0.0
+        self.ready_queue_empty_wait_ms = 0.0
+        self.ready_queue_empty_count = 0
 
 
 class PipelineRuntimeCore:
@@ -477,11 +481,16 @@ class PipelineRuntimeCore:
         try:
             self.producer.submit(job)
             while True:
+                queue_was_empty = self.ready_queue.empty()
                 wait_started = time.perf_counter()
                 item = self.consumer.next(job, timeout_seconds)
-                self.consumer.ready_wait_ms += (
+                waited_ms = (
                     time.perf_counter() - wait_started
                 ) * 1000.0
+                self.consumer.ready_wait_ms += waited_ms
+                if queue_was_empty:
+                    self.consumer.ready_queue_empty_wait_ms += waited_ms
+                    self.consumer.ready_queue_empty_count += 1
                 if isinstance(item, PipelineEnd):
                     break
                 try:
@@ -497,6 +506,8 @@ class PipelineRuntimeCore:
                 ) * 1000.0,
                 "source_prepare_wait_ms": self.producer.prepare_wait_ms,
                 "ready_wait_ms": self.consumer.ready_wait_ms,
+                "ready_queue_empty_wait_ms": self.consumer.ready_queue_empty_wait_ms,
+                "ready_queue_empty_count": self.consumer.ready_queue_empty_count,
                 "free_slot_wait_ms": self.scheduler.free_slot_wait_ms,
                 "source_queue_max_depth": self.producer.max_queue_depth,
                 "ready_queue_max_depth": self.scheduler.max_ready_queue_depth,

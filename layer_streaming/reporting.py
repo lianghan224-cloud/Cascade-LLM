@@ -162,6 +162,12 @@ def build_inference_report(
             runtime_profiles, "source_prepare_wait_ms"
         ),
         "ready_wait_time_ms": _sum(runtime_profiles, "ready_wait_ms"),
+        "ready_queue_empty_wait_time_ms": _sum(
+            runtime_profiles, "ready_queue_empty_wait_ms"
+        ),
+        "ready_queue_empty_count": _sum(
+            runtime_profiles, "ready_queue_empty_count"
+        ),
         "free_slot_wait_time_ms": _sum(
             runtime_profiles, "free_slot_wait_ms"
         ),
