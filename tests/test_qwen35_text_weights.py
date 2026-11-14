@@ -1,4 +1,7 @@
 import unittest
+import json
+from contextlib import redirect_stdout
+from io import StringIO
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
@@ -8,6 +11,7 @@ from safetensors.torch import save_file
 from layer_streaming.qwen35_text_weights import (
     preflight_qwen35_text_checkpoint, qwen35_text_weight_shapes,
 )
+from tools.preflight_qwen35_text import main as preflight_main
 
 
 def tiny_config():
@@ -43,6 +47,14 @@ class Qwen35TextWeightsTest(unittest.TestCase):
             result = preflight_qwen35_text_checkpoint(directory, config)
             self.assertEqual(result["tensor_count"], len(shapes))
             self.assertGreater(result["text_weight_bytes"], 0)
+            (Path(directory) / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            output = Path(directory) / "result.json"
+            with redirect_stdout(StringIO()):
+                cli = preflight_main([
+                    "--checkpoint", directory, "--output", str(output),
+                ])
+            self.assertTrue(cli["metadata_only"])
+            self.assertEqual(json.loads(output.read_text())["tensor_count"], len(shapes))
             bad = "model.language_model.layers.1.self_attn.q_proj.weight"
             tensors[bad] = torch.zeros(7, 4, dtype=torch.bfloat16)
             save_file(tensors, str(shard))
