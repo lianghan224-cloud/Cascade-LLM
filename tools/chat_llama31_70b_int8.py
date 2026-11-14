@@ -500,6 +500,11 @@ class ChatSession:
             validation=context["validation"],
             preflight=context["preflight"],
             checkpoint_load_seconds=context["checkpoint_load_seconds"],
+            startup_breakdown_seconds=dict(
+                context["startup_breakdown_seconds"],
+                first_token=(token_latencies_ms[0] / 1000.0
+                             if token_latencies_ms else 0.0),
+            ),
             prompt_tokens=prompt_tokens,
             generated_tokens=generated_tokens,
             generation_wall_seconds=wall_seconds,
@@ -730,9 +735,12 @@ def _allocate_runtime(
         print("[4/4] Initializing GPU slots and executor...", flush=True)
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
+        resident_started = time.perf_counter()
         resident = resources.enter_context(
             MixedResidentDeviceArena(plan, store, device)
         )
+        resident_load_seconds = time.perf_counter() - resident_started
+        runtime_started = time.perf_counter()
         runtime = resources.enter_context(MixedDtypeRuntime(
             plan,
             store,
@@ -759,6 +767,8 @@ def _allocate_runtime(
             max_cache_length=args.max_context_tokens,
             kv_block_size=args.kv_block_size,
         ))
+        torch.cuda.synchronize(device)
+        runtime_ready_seconds = time.perf_counter() - runtime_started
         return (
             resources.pop_all(),
             store,
@@ -768,6 +778,13 @@ def _allocate_runtime(
             executor,
             allocation_seconds,
             load_seconds,
+            {
+                "arena_allocation": allocation_seconds,
+                "checkpoint_fill": load_seconds,
+                "resident_load": resident_load_seconds,
+                "runtime_ready": runtime_ready_seconds,
+                "first_token": 0.0,
+            },
         )
     except BaseException:
         resources.close()
@@ -835,6 +852,7 @@ def initialize(args):
         executor,
         allocation_seconds,
         load_seconds,
+        startup_breakdown_seconds,
     ) = _allocate_runtime(
         args,
         config,
@@ -860,6 +878,7 @@ def initialize(args):
         "validation": validation,
         "preflight": preflight,
         "checkpoint_load_seconds": load_seconds,
+        "startup_breakdown_seconds": startup_breakdown_seconds,
         "cpu_resident_bytes": plan.host_arena_bytes,
         "pinned_bytes": store.pinned_bytes + vocab_pinned_bytes,
     }
@@ -892,6 +911,7 @@ def initialize(args):
     startup = {
         "allocation_seconds": allocation_seconds,
         "load_seconds": load_seconds,
+        "startup_breakdown_seconds": startup_breakdown_seconds,
         "pinned_cpu_gib": (
             store.pinned_bytes + vocab_pinned_bytes
         ) / 1024**3,

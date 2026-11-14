@@ -730,6 +730,7 @@ def main():
     print(preflight.format_text(), file=sys.stderr)
 
     with ExitStack() as resources:
+        arena_started = time.perf_counter()
         store = resources.enter_context(
             MultiDtypeWeightStore(
                 plan,
@@ -737,9 +738,11 @@ def main():
                 staging_slot_count=args.slots,
             )
         )
+        arena_allocation_seconds = time.perf_counter() - arena_started
         load_started = time.perf_counter()
         store.load_checkpoint(args.checkpoint)
         load_seconds = time.perf_counter() - load_started
+        resident_started = time.perf_counter()
         resident = resources.enter_context(
             MixedResidentDeviceArena(
                 plan,
@@ -748,6 +751,8 @@ def main():
                 transformer_placement=transformer_placement,
             )
         )
+        resident_load_seconds = time.perf_counter() - resident_started
+        runtime_started = time.perf_counter()
         runtime = resources.enter_context(
             MixedDtypeRuntime(
                 plan,
@@ -789,6 +794,8 @@ def main():
             kv_prefetch_timeout_ms=args.kv_prefetch_timeout_ms,
         ))
         input_ids = encoded.input_ids.to(device)
+        torch.cuda.synchronize(device)
+        runtime_ready_seconds = time.perf_counter() - runtime_started
         generated = []
         token_latencies = []
         runtime_profiles = []
@@ -855,6 +862,8 @@ def main():
             ) * 1000.0
             capture_profiles("prefill")
             next_token = session.decode_one()
+            torch.cuda.synchronize(device)
+            first_token_seconds = time.perf_counter() - prefill_started
             generated.append(next_token)
 
             for _ in range(args.max_new_tokens - 1):
@@ -886,6 +895,13 @@ def main():
             validation=validation,
             preflight=preflight,
             checkpoint_load_seconds=load_seconds,
+            startup_breakdown_seconds={
+                "arena_allocation": arena_allocation_seconds,
+                "checkpoint_fill": load_seconds,
+                "resident_load": resident_load_seconds,
+                "runtime_ready": runtime_ready_seconds,
+                "first_token": first_token_seconds,
+            },
             prompt_tokens=int(input_ids.numel()),
             generated_tokens=args.max_new_tokens,
             generation_wall_seconds=generation_wall_seconds,
