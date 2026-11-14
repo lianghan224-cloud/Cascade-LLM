@@ -311,6 +311,7 @@ class MultiDtypeWeightStore:
             records = [dict(item) for item in self._stage_records]
         return {
             "staging_copy_count": len(values),
+            "staging_copy_bytes": sum(item["bytes"] for item in records),
             "staging_event_sum_ms": sum(values),
             "staging_event_max_ms": max(values) if values else 0.0,
             "staging_buffer_wait_sum_ms": sum(
