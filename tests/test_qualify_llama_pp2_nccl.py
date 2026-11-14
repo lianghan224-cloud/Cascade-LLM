@@ -51,6 +51,12 @@ class PP2NCCLQualificationTest(unittest.TestCase):
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 main(["--checkpoint", str(checkpoint), "--mode", "pp2",
                       "--input-ids", "32", "--plan-only"])
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                main(["--checkpoint", str(checkpoint), "--mode", "pp2",
+                      "--safety-margin-mib", "64", "--output", str(output)])
+            next(checkpoint.glob("*.safetensors")).unlink()
+            with self.assertRaises(FileNotFoundError):
+                plan_case(checkpoint, "pp2")
 
     def test_bad_ids_rejected(self):
         with self.assertRaises(argparse.ArgumentTypeError):
