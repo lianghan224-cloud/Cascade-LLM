@@ -22,6 +22,7 @@ from layer_streaming import (  # noqa: E402
     LlamaModelAdapter,
 )
 from layer_streaming.cross_node import CrossNodeEdge, GlooActivationTransport  # noqa: E402
+from layer_streaming.checkpoint import CheckpointManifest  # noqa: E402
 from layer_streaming.kv import PagedKVRuntime  # noqa: E402
 from layer_streaming.parallel_topology import (  # noqa: E402
     load_rank_weight_tensors, plan_pipeline_ranks,
@@ -36,6 +37,21 @@ class Resident(dict):
     device = torch.device("cpu")
 
 
+class LocalBatchRuntime:
+    """Use the same scheduler work item contract as the PP coordinator."""
+
+    device = torch.device("cpu")
+
+    def __init__(self, plan, weights):
+        self.plan = plan
+        self.weights = weights
+
+    def run(self, executor, state):
+        for unit in self.plan.units:
+            state = executor(unit, self.weights, state)
+        return state
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
@@ -44,11 +60,26 @@ def main(argv=None):
     parser.add_argument("--page-count", type=int, default=32)
     parser.add_argument("--page-size", type=int, default=16)
     parser.add_argument("--top-k", type=int, default=8)
+    parser.add_argument("--mode", choices=("single", "pp2"), default="pp2")
+    parser.add_argument("--device", choices=("cpu",), default="cpu")
+    parser.add_argument("--dp", type=int, default=1)
+    parser.add_argument("--ep", type=int, default=1)
+    parser.add_argument("--tp", type=int, default=1)
+    parser.add_argument("--max-queued", type=int, default=32)
+    parser.add_argument("--max-active", type=int, default=8)
+    parser.add_argument("--prefill-chunk-tokens", type=int, default=128)
+    parser.add_argument("--max-batch-size", type=int, default=8)
+    parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args(argv)
-    if int(os.environ.get("WORLD_SIZE", "0")) != 2:
-        parser.error("launch with torchrun --standalone --nproc_per_node=2")
-    if min(args.page_count, args.page_size, args.top_k) < 1 or not 0 <= args.port <= 65535:
+    if (min(args.page_count, args.page_size, args.top_k, args.max_queued,
+            args.max_active, args.prefill_chunk_tokens, args.max_batch_size) < 1
+            or not 0 <= args.port <= 65535):
         parser.error("page sizes, top-k and port are invalid")
+    if (args.dp, args.ep, args.tp) != (1, 1, 1):
+        parser.error("service supports DP=EP=TP=1 only; other topology is not connected")
+    world_size = 1 if args.mode == "single" else 2
+    if not args.plan_only and int(os.environ.get("WORLD_SIZE", "1")) != world_size:
+        parser.error("{} requires {} process(es)".format(args.mode, world_size))
     metadata = json.loads((args.checkpoint / "config.json").read_text(encoding="utf-8"))
     if metadata.get("model_type") != "llama":
         parser.error("CPU Gloo PP requires a Llama checkpoint")
@@ -59,17 +90,38 @@ def main(argv=None):
     plan = LlamaModelAdapter().build_execution_plan(
         config, ExecutionPolicy(vocab_chunk_bytes=4096),
     )
-    ranks = plan_pipeline_ranks(plan, ("cpu:0", "cpu:1"))
+    CheckpointManifest.from_path(args.checkpoint, aliases=plan.aliases).validate(
+        plan.weights.values(), allow_extra=True,
+    ).raise_for_error()
+    ranks = plan_pipeline_ranks(plan, tuple("cpu:{}".format(i) for i in range(world_size)))
     if any(rank.host_weight_bytes > 128 * 1024 * 1024 for rank in ranks):
         parser.error("CPU Gloo PP fixture is limited to 128 MiB per rank")
-    dist.init_process_group("gloo", init_method="env://",
-                            timeout=timedelta(seconds=30))
-    rank_id = dist.get_rank()
+    if args.plan_only:
+        print(json.dumps({
+            "mode": args.mode, "device": args.device,
+            "topology": {"dp": args.dp, "pp": world_size, "ep": args.ep, "tp": args.tp},
+            "scheduler": {"max_queued": args.max_queued, "max_active": args.max_active,
+                          "prefill_chunk_tokens": args.prefill_chunk_tokens,
+                          "max_batch_size": args.max_batch_size},
+            "ranks": [{"rank": rank.rank, "layers": [rank.layer_start, rank.layer_stop],
+                       "host_weight_bytes": rank.host_weight_bytes,
+                       "resident_weight_bytes": rank.resident_weight_bytes,
+                       "kv_layers": list(rank.kv_layer_ids)} for rank in ranks],
+        }, indent=2), flush=True)
+        return
+    if args.mode == "single" and "WORLD_SIZE" in os.environ:
+        parser.error("single mode requires a plain Python process")
+    if args.mode == "pp2" and os.environ.get("LOCAL_RANK") not in ("0", "1"):
+        parser.error("pp2 requires torchrun --nproc_per_node=2")
+    if args.mode == "pp2":
+        dist.init_process_group("gloo", init_method="env://",
+                                timeout=timedelta(seconds=10))
+    rank_id = dist.get_rank() if args.mode == "pp2" else 0
     rank = ranks[rank_id]
     control = CrossNodeEdge("pp_control", 0, 1, "local", "local")
     forward = CrossNodeEdge("pp", 0, 1, "local", "local")
     backward = CrossNodeEdge("pp_result", 1, 0, "local", "local")
-    transport = GlooActivationTransport((control, forward, backward))
+    transport = GlooActivationTransport((control, forward, backward)) if args.mode == "pp2" else None
     try:
         resident = Resident(load_rank_weight_tensors(args.checkpoint, plan, rank))
         with PagedKVRuntime(
@@ -92,11 +144,16 @@ def main(argv=None):
                             rank, plan, executor, resident, manager,
                         )
                     else:
-                        runtime = GlooPPBatchRuntime(
+                        runtime = (GlooPPBatchRuntime(
                             transport, control, forward, backward,
                             rank, plan, executor, resident, manager,
+                        ) if args.mode == "pp2" else LocalBatchRuntime(plan, resident))
+                        scheduler = ContinuousBatchScheduler(
+                            manager, executor, runtime, max_queued=args.max_queued,
+                            max_active=args.max_active,
+                            prefill_chunk_tokens=args.prefill_chunk_tokens,
+                            max_batch_size=args.max_batch_size,
                         )
-                        scheduler = ContinuousBatchScheduler(manager, executor, runtime)
                         server = None
                         try:
                             tokenizer = AutoTokenizer.from_pretrained(
@@ -106,8 +163,8 @@ def main(argv=None):
                                 StreamingBatchService(scheduler, tokenizer),
                                 host=args.host, port=args.port,
                             )
-                            print("CPU Gloo PP SSE listening on {}:{}".format(
-                                args.host, server.server_port,
+                            print("CPU {} SSE listening on {}:{}".format(
+                                args.mode, args.host, server.server_port,
                             ), flush=True)
                             server.serve_forever()
                         except KeyboardInterrupt:
@@ -119,7 +176,8 @@ def main(argv=None):
             finally:
                 executor.close()
     finally:
-        dist.destroy_process_group()
+        if args.mode == "pp2":
+            dist.destroy_process_group()
 
 
 if __name__ == "__main__":

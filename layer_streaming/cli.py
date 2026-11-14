@@ -24,6 +24,7 @@ COMMANDS = (
     "run",
     "chat",
     "benchmark",
+    "serve",
     "qualify",
     "quantize",
     "shell",
@@ -209,6 +210,7 @@ Stable commands:
   run         run Llama-family prefill/decode
   chat        interactive or single-prompt chat
   benchmark   execute the unified benchmark suite
+  serve       run the CPU single or two-rank Gloo batch SSE service
   qualify     create a hardware qualification worksheet
   quantize    convert a checkpoint with a quantization plugin
   shell       open an interactive container shell
@@ -287,6 +289,8 @@ def main(argv=None):
             arguments, "--output", result_root() / "benchmark.json"
         )
         return run_tool("benchmark.py", arguments)
+    if command == "serve":
+        return run_tool("serve_gloo_pp_cpu.py", arguments)
     if command == "qualify":
         arguments = _ensure_option(
             arguments, "--output", result_root() / "qualification.json"
