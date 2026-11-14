@@ -62,9 +62,18 @@ def run_two_rank_gloo_batch(transport, forward_edge, return_edge, stage,
         for index, start in enumerate(range(0, activations.shape[0], microbatch_size)):
             current = activations[start:start + microbatch_size]
             ids = tuple(request_ids[start:start + microbatch_size])
-            output = stage(current, step=step, microbatch=index)
-            if output.shape != current.shape or output.dtype != current.dtype:
-                raise ValueError("PP local stage changed activation shape or dtype")
+            try:
+                output = stage(current, step=step, microbatch=index)
+                if (not torch.is_tensor(output) or output.shape != current.shape
+                        or output.dtype != current.dtype):
+                    raise ValueError("PP local stage changed activation shape or dtype")
+            except Exception:
+                transport.send(forward_edge, ActivationMessage(
+                    step, index, transport.next_send[forward_edge], (),
+                    current[:0],
+                ))
+                transport.receive(return_edge, step=step, microbatch=index)
+                raise
             transport.send(forward_edge, ActivationMessage(
                 step, index, transport.next_send[forward_edge], ids, output,
             ))

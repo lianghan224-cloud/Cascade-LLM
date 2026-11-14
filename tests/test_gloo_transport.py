@@ -160,6 +160,37 @@ def _rank_worker(rank, init_file, result_queue):
         )
         if rank == 0:
             torch.testing.assert_close(retry, activations[:1] + 2)
+        def fail_first_rank(values, **kwargs):
+            if rank == 0:
+                raise RuntimeError("local stage broke")
+            return values
+
+        if rank == 0:
+            try:
+                run_two_rank_gloo_batch(
+                    batch_transport, edge, return_edge, fail_first_rank,
+                    activations[:1], microbatch_size=1, step=7,
+                    request_ids=(21,),
+                )
+            except RuntimeError as error:
+                if "local stage broke" not in str(error):
+                    raise
+            else:
+                raise AssertionError("PP local failure was not preserved")
+        else:
+            run_two_rank_gloo_batch(
+                batch_transport, edge, return_edge, fail_first_rank,
+                None, microbatch_size=1, step=7,
+            )
+        retry = run_two_rank_gloo_batch(
+            batch_transport, edge, return_edge,
+            lambda values, **kwargs: values + 1,
+            activations[:1] if rank == 0 else None,
+            microbatch_size=1, step=8,
+            request_ids=(21,) if rank == 0 else (),
+        )
+        if rank == 0:
+            torch.testing.assert_close(retry, activations[:1] + 2)
         result_queue.put((rank, local_result))
     except Exception as error:
         result_queue.put((rank, repr(error)))
