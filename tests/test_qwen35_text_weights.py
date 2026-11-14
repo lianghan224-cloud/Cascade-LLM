@@ -9,8 +9,10 @@ import torch
 from safetensors.torch import save_file
 
 from layer_streaming.qwen35_text_weights import (
-    preflight_qwen35_text_checkpoint, qwen35_text_weight_shapes,
+    preflight_qwen35_text_checkpoint, qwen35_text_layer_weights,
+    qwen35_text_weight_shapes,
 )
+from layer_streaming.qwen35_decoder_cpu import decoder_block_cpu
 from tools.preflight_qwen35_text import main as preflight_main
 
 
@@ -29,6 +31,35 @@ def tiny_config():
 
 
 class Qwen35TextWeightsTest(unittest.TestCase):
+    def test_checkpoint_keys_feed_both_cpu_decoder_layers(self):
+        torch.manual_seed(73)
+        config = tiny_config()
+        tensors = {name: torch.randn(shape) / 5
+                   for name, shape in qwen35_text_weight_shapes(config).items()}
+        hidden = torch.randn(1, 2, 4) / 5
+        linear = qwen35_text_layer_weights(tensors, config, 0)
+        self.assertEqual(tuple(linear["in_proj_qkv.weight"].shape), (8, 4))
+        hidden, recurrent = decoder_block_cpu(
+            hidden, linear, kind="linear_attention",
+            attention_args=dict(
+                key_heads=1, key_width=2, value_heads=2, value_width=2,
+            ),
+        )
+        full = qwen35_text_layer_weights(tensors, config, 1)
+        hidden, kv = decoder_block_cpu(
+            hidden, full, kind="full_attention",
+            attention_args=dict(query_heads=2, kv_heads=1, head_width=2),
+            cos=torch.ones(1, 2, 2), sin=torch.zeros(1, 2, 2),
+        )
+        self.assertEqual(tuple(hidden.shape), (1, 2, 4))
+        self.assertEqual(tuple(recurrent[0].shape), (1, 2, 8))
+        self.assertEqual(tuple(kv[0].shape), (1, 1, 2, 2))
+        self.assertTrue(torch.isfinite(hidden).all())
+        bad = dict(tensors)
+        del bad["model.language_model.layers.1.self_attn.q_proj.weight"]
+        with self.assertRaisesRegex(ValueError, "q_proj.weight"):
+            qwen35_text_layer_weights(bad, config, 1)
+
     def test_tiny_text_headers_and_bad_shape_dtype(self):
         config = tiny_config()
         shapes = qwen35_text_weight_shapes(config)

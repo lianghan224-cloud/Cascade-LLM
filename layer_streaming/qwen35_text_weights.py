@@ -1,5 +1,7 @@
 """Metadata-only Qwen3.5 dense text tensor map; execution remains gated."""
 
+import torch
+
 from .advanced_preflight import _value, advanced_model_requirements
 from .checkpoint import CheckpointManifest
 from .specs import normalize_dtype
@@ -96,3 +98,27 @@ def preflight_qwen35_text_checkpoint(checkpoint, config):
     return {"tensor_count": len(shapes), "text_weight_bytes": sum(
         manifest.tensors[name].nbytes for name in shapes
     )}
+
+
+def qwen35_text_layer_weights(tensors, config, layer):
+    """Select one layer's pretrained keys for the tiny CPU decoder reference."""
+    text = _value(config, "text_config") or config
+    kinds = _value(text, "layer_types")
+    if not isinstance(layer, int) or not 0 <= layer < len(kinds):
+        raise ValueError("Qwen3.5 layer index is invalid")
+    prefix = "model.language_model.layers.{}.".format(layer)
+    expected = qwen35_text_weight_shapes(config)
+    result = {}
+    for name, shape in expected.items():
+        if not name.startswith(prefix):
+            continue
+        tensor = tensors.get(name)
+        if not torch.is_tensor(tensor) or tuple(tensor.shape) != shape:
+            raise ValueError("Qwen3.5 {} missing or wrong shape".format(name))
+        local = name[len(prefix):]
+        if local.startswith("linear_attn."):
+            local = local[len("linear_attn."):]
+        elif local.startswith("self_attn."):
+            local = local[len("self_attn."):]
+        result[local] = tensor
+    return result
