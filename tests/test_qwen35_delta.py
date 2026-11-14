@@ -2,10 +2,31 @@ import unittest
 
 import torch
 
-from layer_streaming.qwen35_delta import gated_delta_recurrent_cpu
+from layer_streaming.qwen35_delta import (
+    causal_depthwise_conv_cpu, gated_delta_recurrent_cpu,
+)
 
 
 class Qwen35DeltaTest(unittest.TestCase):
+    def test_depthwise_convolution_split_and_history(self):
+        values = torch.arange(1., 13.).reshape(1, 4, 3) / 10
+        weight = torch.tensor([[1., 2., 3.], [2., -1., 1.], [0., 1., 2.]])
+        full, full_state = causal_depthwise_conv_cpu(values, weight)
+        first, state = causal_depthwise_conv_cpu(values[:, :2], weight)
+        snapshot = state.clone()
+        second, resumed = causal_depthwise_conv_cpu(values[:, 2:], weight, state)
+        torch.testing.assert_close(full, torch.cat((first, second), dim=1))
+        torch.testing.assert_close(full_state, resumed)
+        torch.testing.assert_close(state, snapshot)
+        for token in range(4):
+            source = torch.zeros(3)
+            for offset in range(3):
+                if token - offset >= 0:
+                    source += values[0, token - offset] * weight[:, 2 - offset]
+            torch.testing.assert_close(full[0, token], torch.nn.functional.silu(source))
+        with self.assertRaisesRegex(ValueError, "state shape"):
+            causal_depthwise_conv_cpu(values, weight, torch.zeros(1, 1, 3))
+
     def test_one_token_equation_and_split_sequence_state(self):
         query = torch.tensor([[[[1., 0.]], [[0., 1.]]]])
         key = query.clone()

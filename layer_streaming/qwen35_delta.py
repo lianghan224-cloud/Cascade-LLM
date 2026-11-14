@@ -6,6 +6,28 @@ import torch
 import torch.nn.functional as F
 
 
+def causal_depthwise_conv_cpu(values, weight, state=None):
+    """Qwen3.5 QKV depthwise SiLU convolution with immutable history.
+
+    ``state`` holds the preceding kernel_size - 1 projected QKV vectors.
+    The returned state can be passed to the next prefill chunk or decode step.
+    """
+    if (values.ndim != 3 or values.shape[1] < 1 or weight.ndim != 2
+            or weight.shape[0] != values.shape[2] or weight.shape[1] < 1):
+        raise ValueError("Qwen3.5 depthwise convolution shape is invalid")
+    history_length = weight.shape[1] - 1
+    if state is not None and state.shape != (values.shape[0], history_length,
+                                           values.shape[2]):
+        raise ValueError("Qwen3.5 convolution state shape mismatch")
+    history = (values.new_zeros(values.shape[0], history_length, values.shape[2])
+               if state is None else state)
+    source = torch.cat((history, values), dim=1)
+    output = F.conv1d(source.transpose(1, 2), weight[:, None, :],
+                      groups=values.shape[2]).transpose(1, 2)
+    next_state = source[:, -history_length:].clone() if history_length else source[:, :0].clone()
+    return F.silu(output), next_state
+
+
 def gated_delta_recurrent_cpu(query, key, value, decay_log, beta,
                               state=None, *, normalize_qk=True):
     """Return per-token outputs and a new recurrent state.
