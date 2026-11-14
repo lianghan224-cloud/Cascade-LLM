@@ -1,5 +1,7 @@
 """Metadata-only DeepSeek V2-Lite tensor map for direct-Q MLA and MoE."""
 
+import torch
+
 from .advanced_preflight import _value, advanced_model_requirements
 from .checkpoint import CheckpointManifest
 from .specs import normalize_dtype
@@ -98,3 +100,21 @@ def preflight_deepseek_v2_lite_checkpoint(checkpoint, config):
     return {"tensor_count": len(shapes), "weight_bytes": sum(
         manifest.tensors[name].nbytes for name in shapes
     )}
+
+
+def deepseek_v2_lite_layer_weights(tensors, config, layer):
+    """Select one layer's pretrained keys for the CPU MLA/MoE reference."""
+    count = _value(config, "num_hidden_layers")
+    if not isinstance(layer, int) or not 0 <= layer < count:
+        raise ValueError("DeepSeek V2-Lite layer index is invalid")
+    prefix = "model.layers.{}.".format(layer)
+    expected = deepseek_v2_lite_weight_shapes(config)
+    result = {}
+    for name, shape in expected.items():
+        if not name.startswith(prefix):
+            continue
+        tensor = tensors.get(name)
+        if not torch.is_tensor(tensor) or tuple(tensor.shape) != shape:
+            raise ValueError("DeepSeek V2-Lite {} missing or wrong shape".format(name))
+        result[name[len(prefix):]] = tensor
+    return result

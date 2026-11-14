@@ -6,7 +6,8 @@ import torch
 from safetensors.torch import save_file
 
 from layer_streaming.deepseek_v2_weights import (
-    deepseek_v2_lite_weight_shapes, preflight_deepseek_v2_lite_checkpoint,
+    deepseek_v2_lite_layer_weights, deepseek_v2_lite_weight_shapes,
+    preflight_deepseek_v2_lite_checkpoint,
 )
 
 
@@ -25,6 +26,21 @@ def tiny_config():
 
 
 class DeepSeekV2WeightsTest(unittest.TestCase):
+    def test_checkpoint_layer_keys_separate_dense_and_moe(self):
+        config = tiny_config()
+        tensors = {name: torch.zeros(shape)
+                   for name, shape in deepseek_v2_lite_weight_shapes(config).items()}
+        dense = deepseek_v2_lite_layer_weights(tensors, config, 0)
+        sparse = deepseek_v2_lite_layer_weights(tensors, config, 1)
+        self.assertIn("mlp.gate_proj.weight", dense)
+        self.assertNotIn("mlp.gate.weight", dense)
+        self.assertIn("mlp.gate.weight", sparse)
+        self.assertEqual(sparse["mlp.experts.1.up_proj.weight"].shape, (3, 4))
+        bad = dict(tensors)
+        del bad["model.layers.1.self_attn.kv_b_proj.weight"]
+        with self.assertRaisesRegex(ValueError, "kv_b_proj.weight"):
+            deepseek_v2_lite_layer_weights(bad, config, 1)
+
     def test_dense_then_moe_checkpoint_header_shapes(self):
         config = tiny_config()
         shapes = deepseek_v2_lite_weight_shapes(config)
