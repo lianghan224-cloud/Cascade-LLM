@@ -24,6 +24,28 @@ from test_qwen3_moe_adapter import tiny_qwen3_moe
 
 
 class PipelineTopologyTest(unittest.TestCase):
+    def test_ragged_handoff_keeps_request_order_and_output_positions(self):
+        source = SimpleNamespace(
+            hidden_states=torch.arange(20.).reshape(1, 5, 4),
+            position_ids=torch.tensor([[0, 1, 2, 0, 1]]),
+            output_positions=torch.tensor([2, 4]),
+            layer_values={}, logits=None,
+        )
+        handoff = pack_pipeline_handoff(source, (7, 9))
+        restored = unpack_pipeline_handoff(handoff, (7, 9))
+        torch.testing.assert_close(restored.hidden_states, source.hidden_states)
+        torch.testing.assert_close(restored.position_ids, source.position_ids)
+        torch.testing.assert_close(restored.output_positions, source.output_positions)
+        source.hidden_states.zero_()
+        source.output_positions.zero_()
+        self.assertEqual(handoff.request_ids, (7, 9))
+        self.assertEqual(handoff.output_positions.tolist(), [2, 4])
+        with self.assertRaisesRegex(ValueError, "request order"):
+            unpack_pipeline_handoff(handoff, (9, 7))
+        source.output_positions = torch.tensor([4, 2])
+        with self.assertRaisesRegex(ValueError, "output positions"):
+            pack_pipeline_handoff(source, (7, 9))
+
     def test_eighty_layers_across_one_to_eight_ranks(self):
         plan = LlamaModelAdapter().build_execution_plan(
             tiny_config(num_hidden_layers=80), ExecutionPolicy(vocab_chunk_bytes=4096)

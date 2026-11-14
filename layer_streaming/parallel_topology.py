@@ -196,7 +196,9 @@ def pack_pipeline_handoff(state, request_ids):
     request_ids = tuple(request_ids)
     if state.layer_values or state.logits is not None:
         raise ValueError("pipeline handoff requires a completed layer boundary")
-    if (hidden.ndim != 3 or hidden.shape[0] != len(request_ids)
+    packed = state.output_positions is not None
+    if (hidden.ndim != 3 or hidden.shape[0] != (1 if packed else len(request_ids))
+            or not request_ids
             or positions.dtype != torch.long or positions.shape not in {
                 hidden.shape[:2], (1, hidden.shape[1])
             }):
@@ -204,6 +206,10 @@ def pack_pipeline_handoff(state, request_ids):
     output_positions = state.output_positions
     if output_positions is not None and (
         output_positions.dtype != torch.long or output_positions.ndim != 1
+        or output_positions.numel() != len(request_ids)
+        or (output_positions < 0).any()
+        or (output_positions >= hidden.shape[1]).any()
+        or (output_positions[1:] <= output_positions[:-1]).any()
     ):
         raise ValueError("pipeline handoff has invalid output positions")
     return PipelineHandoff(
