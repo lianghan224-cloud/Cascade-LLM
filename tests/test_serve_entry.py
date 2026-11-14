@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
@@ -46,8 +47,17 @@ class ServeEntryTest(unittest.TestCase):
                       "--page-count", "300000"])
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 main(["--checkpoint", str(checkpoint), "--plan-only", "--ep", "2"])
-            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-                main(["--checkpoint", str(checkpoint), "--plan-only", "--device", "cuda"])
+            out = StringIO()
+            with patch.object(torch.cuda, "set_device", side_effect=AssertionError("GPU used")), redirect_stdout(out):
+                main(["--checkpoint", str(checkpoint), "--mode", "pp2",
+                      "--plan-only", "--device", "cuda"])
+            self.assertEqual(json.loads(out.getvalue())["capability"],
+                             "cuda_nccl_pending_device_validation")
+            with (patch.object(torch.cuda, "set_device"),
+                  patch.object(torch.cuda, "mem_get_info", return_value=(0, 1024)),
+                  self.assertRaisesRegex(RuntimeError, "CUDA free bytes")):
+                main(["--checkpoint", str(checkpoint), "--mode", "single",
+                      "--device", "cuda"])
             next(checkpoint.glob("*.safetensors")).unlink()
             with self.assertRaises(FileNotFoundError):
                 main(["--checkpoint", str(checkpoint), "--plan-only"])

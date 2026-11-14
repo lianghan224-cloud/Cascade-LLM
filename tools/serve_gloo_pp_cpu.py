@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the two-rank CPU Gloo PP SSE service for tiny local BF16 Llama checkpoints."""
+"""Run BF16 Llama batch SSE on CPU/Gloo or unqualified CUDA/NCCL."""
 
 import argparse
 from datetime import timedelta
@@ -21,11 +21,13 @@ from layer_streaming import (  # noqa: E402
     ContinuousBatchScheduler, ExecutionPolicy, Llama31DecodeExecutor,
     LlamaModelAdapter,
 )
-from layer_streaming.cross_node import CrossNodeEdge, GlooActivationTransport  # noqa: E402
+from layer_streaming.cross_node import (  # noqa: E402
+    CrossNodeEdge, GlooActivationTransport, NCCLActivationTransport,
+)
 from layer_streaming.checkpoint import CheckpointManifest  # noqa: E402
 from layer_streaming.kv import PagedKVRuntime  # noqa: E402
 from layer_streaming.parallel_topology import (  # noqa: E402
-    load_rank_weight_tensors, plan_pipeline_ranks,
+    load_rank_host_arena, load_rank_weight_tensors, plan_pipeline_ranks,
 )
 from layer_streaming.pipeline_batch_runtime import (  # noqa: E402
     GlooPPBatchRuntime, serve_gloo_pp_batch_rank,
@@ -34,17 +36,18 @@ from layer_streaming.service import StreamingBatchService, make_http_server  # n
 
 
 class Resident(dict):
-    device = torch.device("cpu")
+    def __init__(self, tensors, device):
+        super().__init__(tensors)
+        self.device = device
 
 
 class LocalBatchRuntime:
     """Use the same scheduler work item contract as the PP coordinator."""
 
-    device = torch.device("cpu")
-
     def __init__(self, plan, weights):
         self.plan = plan
         self.weights = weights
+        self.device = weights.device
 
     def run(self, executor, state):
         for unit in self.plan.units:
@@ -61,7 +64,9 @@ def main(argv=None):
     parser.add_argument("--page-size", type=int, default=16)
     parser.add_argument("--top-k", type=int, default=8)
     parser.add_argument("--mode", choices=("single", "pp2"), default="pp2")
-    parser.add_argument("--device", choices=("cpu",), default="cpu")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--host-arena", choices=("pageable", "pinned"), default="pageable")
+    parser.add_argument("--safety-margin-mib", type=int, default=1024)
     parser.add_argument("--dp", type=int, default=1)
     parser.add_argument("--ep", type=int, default=1)
     parser.add_argument("--tp", type=int, default=1)
@@ -73,8 +78,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (min(args.page_count, args.page_size, args.top_k, args.max_queued,
             args.max_active, args.prefill_chunk_tokens, args.max_batch_size) < 1
-            or not 0 <= args.port <= 65535):
+            or args.safety_margin_mib < 0 or not 0 <= args.port <= 65535):
         parser.error("page sizes, top-k and port are invalid")
+    if args.device == "cpu" and args.host_arena == "pinned":
+        parser.error("pinned host arena requires CUDA")
+    if args.device == "cuda" and args.mode == "pp2" and args.safety_margin_mib < 1024:
+        parser.error("NCCL PP requires at least 1024 MiB free-memory safety margin")
     if (args.dp, args.ep, args.tp) != (1, 1, 1):
         parser.error("service supports DP=EP=TP=1 only; other topology is not connected")
     world_size = 1 if args.mode == "single" else 2
@@ -93,21 +102,25 @@ def main(argv=None):
     CheckpointManifest.from_path(args.checkpoint, aliases=plan.aliases).validate(
         plan.weights.values(), allow_extra=True,
     ).raise_for_error()
-    ranks = plan_pipeline_ranks(plan, tuple("cpu:{}".format(i) for i in range(world_size)))
+    ranks = plan_pipeline_ranks(plan, tuple("{}:{}".format(args.device, i)
+                                            for i in range(world_size)))
     kv_bytes = [
         (rank.layer_stop - rank.layer_start) * args.page_count * args.page_size
         * config.num_key_value_heads * (config.hidden_size // config.num_attention_heads)
         * torch.tensor([], dtype=torch.bfloat16).element_size() * 2
         for rank in ranks
     ]
-    if any(rank.host_weight_bytes + kv > 128 * 1024 * 1024
-           for rank, kv in zip(ranks, kv_bytes)):
+    if args.device == "cpu" and any(rank.host_weight_bytes + kv > 128 * 1024 * 1024
+                                    for rank, kv in zip(ranks, kv_bytes)):
         parser.error("CPU service weight and KV capacity exceeds 128 MiB per rank")
     if args.plan_only:
         print(json.dumps({
             "mode": args.mode, "device": args.device,
-            "capability": "cpu_reference",
+            "capability": ("cpu_reference" if args.device == "cpu"
+                           else "cuda_nccl_pending_device_validation"),
             "checkpoint": str(args.checkpoint.resolve()),
+            "host_arena": args.host_arena,
+            "safety_margin_mib": args.safety_margin_mib,
             "topology": {"dp": args.dp, "pp": world_size, "ep": args.ep, "tp": args.tp},
             "scheduler": {"max_queued": args.max_queued, "max_active": args.max_active,
                           "prefill_chunk_tokens": args.prefill_chunk_tokens,
@@ -127,24 +140,46 @@ def main(argv=None):
         parser.error("single mode requires a plain Python process")
     if args.mode == "pp2" and os.environ.get("LOCAL_RANK") not in ("0", "1"):
         parser.error("pp2 requires torchrun --nproc_per_node=2")
-    if args.mode == "pp2":
-        dist.init_process_group("gloo", init_method="env://",
-                                timeout=timedelta(seconds=10))
-    rank_id = dist.get_rank() if args.mode == "pp2" else 0
+    rank_id = int(os.environ["LOCAL_RANK"]) if args.mode == "pp2" else 0
     rank = ranks[rank_id]
-    control = CrossNodeEdge("pp_control", 0, 1, "local", "local")
-    forward = CrossNodeEdge("pp", 0, 1, "local", "local")
-    backward = CrossNodeEdge("pp_result", 1, 0, "local", "local")
-    transport = GlooActivationTransport((control, forward, backward)) if args.mode == "pp2" else None
+    device = torch.device("{}:{}".format(args.device, rank_id)) if args.device == "cuda" else torch.device("cpu")
+    if args.device == "cuda":
+        torch.cuda.set_device(device)
+        free_bytes, _ = torch.cuda.mem_get_info(device)
+        required = rank.host_weight_bytes + kv_bytes[rank_id] + args.safety_margin_mib * 1024**2
+        if free_bytes < required:
+            raise RuntimeError("rank {} CUDA free bytes {} below planned minimum {}".format(
+                rank_id, free_bytes, required,
+            ))
     try:
-        resident = Resident(load_rank_weight_tensors(args.checkpoint, plan, rank))
+        if args.mode == "pp2":
+            dist.init_process_group("nccl" if args.device == "cuda" else "gloo",
+                                    init_method="env://", timeout=timedelta(seconds=10))
+        control = CrossNodeEdge("pp_control", 0, 1, "local", "local")
+        forward = CrossNodeEdge("pp", 0, 1, "local", "local")
+        backward = CrossNodeEdge("pp_result", 1, 0, "local", "local")
+        transport = None
+        if args.mode == "pp2":
+            edges = (control, forward, backward)
+            transport = (NCCLActivationTransport(edges, device) if args.device == "cuda"
+                         else GlooActivationTransport(edges))
+        if args.device == "cuda":
+            arena, host, _, _ = load_rank_host_arena(
+                args.checkpoint, plan, rank, pinned=args.host_arena == "pinned",
+            )
+            resident = Resident({name: tensor.to(
+                device, non_blocking=args.host_arena == "pinned",
+            ) for name, tensor in host.items()}, device)
+            torch.cuda.synchronize(device)
+        else:
+            resident = Resident(load_rank_weight_tensors(args.checkpoint, plan, rank), device)
         with PagedKVRuntime(
             layer_count=rank.layer_stop - rank.layer_start,
             num_query_heads=config.num_attention_heads,
             num_kv_heads=config.num_key_value_heads,
             head_dim=config.hidden_size // config.num_attention_heads,
             page_count=args.page_count, page_size=args.page_size,
-            dtype=torch.bfloat16, device="cpu", allow_reference=True,
+            dtype=torch.bfloat16, device=device, allow_reference=True,
         ) as manager:
             executor = Llama31DecodeExecutor(
                 config, resident, kv_cache=SimpleNamespace(sequence_length=lambda: 0),
@@ -190,8 +225,14 @@ def main(argv=None):
             finally:
                 executor.close()
     finally:
-        if args.mode == "pp2":
+        if "resident" in locals():
+            resident.clear()
+        if "arena" in locals():
+            del arena
+        if args.mode == "pp2" and dist.is_initialized():
             dist.destroy_process_group()
+        if args.device == "cuda":
+            torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":
