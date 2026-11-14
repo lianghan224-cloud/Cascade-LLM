@@ -1,6 +1,7 @@
 """Minimal SSE gateway over the existing batch scheduler contract."""
 
 import json
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Empty, Queue
 from threading import RLock
@@ -85,7 +86,8 @@ class StreamingBatchService:
                     queue.put(("done", {"status": request.status}))
                     self.completed.add(request_id)
 
-    def stream(self, request_id):
+    def events(self, request_id):
+        """Yield structured events for terminal chat and offline batch callers."""
         queue = self.streams[request_id]
         terminal = False
         try:
@@ -98,7 +100,7 @@ class StreamingBatchService:
                         event, value = queue.get(timeout=0.01)
                     except Empty:
                         continue
-                yield sse_event(event, value)
+                yield event, value
                 if event in {"done", "error"}:
                     terminal = True
                     break
@@ -109,6 +111,30 @@ class StreamingBatchService:
                 self.streams.pop(request_id, None)
                 self.generated.pop(request_id, None)
                 self.completed.discard(request_id)
+
+    def stream(self, request_id):
+        events = self.events(request_id)
+        try:
+            for event, value in events:
+                yield sse_event(event, value)
+        finally:
+            events.close()
+
+    def collect(self, request_id):
+        """Collect one submitted request through the same scheduler as SSE."""
+        tokens = []
+        text = None
+        with closing(self.events(request_id)) as events:
+            for event, value in events:
+                if event == "error":
+                    raise RuntimeError(value["error"])
+                if event == "token":
+                    tokens.append(value["token_id"])
+                    text = value.get("text")
+                elif event == "done":
+                    return {"request_id": request_id, "token_ids": tokens,
+                            "text": text, "status": value["status"]}
+        raise RuntimeError("batch request ended without a terminal event")
 
 
 def make_http_server(service, host="127.0.0.1", port=0):

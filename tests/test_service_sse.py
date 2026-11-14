@@ -49,6 +49,39 @@ class SSEServiceTest(unittest.TestCase):
         self.assertEqual(service.scheduler.requests[2].status, "cancelled")
         self.assertEqual(kv.released, [1, 2])
 
+    def test_terminal_chat_and_offline_batch_share_scheduler(self):
+        class TinyTokenizer:
+            def encode(self, prompt, add_special_tokens=True):
+                return [1, 2] if prompt == "hello" and add_special_tokens else []
+
+            def decode(self, tokens, skip_special_tokens=True):
+                return "a" * len(tokens)
+
+        service, kv = self.service()
+        service.tokenizer = TinyTokenizer()
+        service.submit(11, service.encode_prompt("hello"),
+                       sampling=SamplingConfig(top_k=1, max_new_tokens=2))
+        service.submit(12, [3, 4],
+                       sampling=SamplingConfig(top_k=1, max_new_tokens=1))
+        seen = []
+
+        def work(executor, runtime, request_ids, tokens, positions):
+            seen.append(tuple(request_ids))
+            for state, submitted in zip(executor.kv_cache.states, tokens):
+                state.sequence_length += len(submitted)
+            return {request_id: (torch.tensor([2.0, 1.0]), torch.tensor([5, 2]))
+                    for request_id in request_ids}
+
+        with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+            first = service.collect(11)
+            second = service.collect(12)
+        self.assertIn((11, 12), seen)
+        self.assertEqual(first, {"request_id": 11, "token_ids": [5, 5],
+                                 "text": "aa", "status": "finished"})
+        self.assertEqual(second["token_ids"], [5])
+        self.assertEqual(sorted(kv.released), [11, 12])
+        self.assertEqual(service.streams, {})
+
     def test_model_error_emits_error_event_and_releases_request(self):
         service, kv = self.service()
         service.submit(3, [3], sampling=SamplingConfig(top_k=1, max_new_tokens=1))
@@ -59,6 +92,16 @@ class SSEServiceTest(unittest.TestCase):
         self.assertIn(b"event: error", events[0])
         self.assertIn(b"model failed", events[0])
         self.assertEqual(kv.released, [3])
+
+    def test_collect_error_releases_request(self):
+        service, kv = self.service()
+        service.submit(4, [4], sampling=SamplingConfig(top_k=1, max_new_tokens=1))
+        with patch.object(batch_scheduler, "run_batch_work_item",
+                          side_effect=RuntimeError("model failed")):
+            with self.assertRaisesRegex(RuntimeError, "model failed"):
+                service.collect(4)
+        self.assertEqual(kv.released, [4])
+        self.assertEqual(service.streams, {})
 
     def test_local_http_sse_endpoint(self):
         service, kv = self.service()
