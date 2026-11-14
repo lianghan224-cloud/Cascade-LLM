@@ -2,9 +2,12 @@
 
 import math
 
+import torch
+
 from .advanced_preflight import _value, advanced_model_requirements
 from .checkpoint import CheckpointManifest
 from .deepseek_v2_weights import deepseek_v2_lite_weight_shapes
+from .deepseek_fp8 import dequantize_fp8_block_cpu
 from .specs import normalize_dtype
 
 
@@ -77,3 +80,32 @@ def preflight_deepseek_v3_checkpoint(checkpoint, config):
     return {"tensor_count": len(shapes), "text_weight_bytes": sum(
         manifest.tensors[name].nbytes for name in shapes
     )}
+
+
+def deepseek_v3_layer_weights(tensors, config, layer):
+    """Select and dequantize one text layer for the tiny CPU reference."""
+    count = _value(config, "num_hidden_layers")
+    if not isinstance(layer, int) or not 0 <= layer < count:
+        raise ValueError("DeepSeek V3 layer index is invalid")
+    prefix = "model.layers.{}.".format(layer)
+    expected = deepseek_v3_weight_shapes(config)
+    block = _value(config, "quantization_config")["weight_block_size"]
+    result = {}
+    for name, shape in expected.items():
+        if not name.startswith(prefix) or name.endswith("_scale_inv"):
+            continue
+        tensor = tensors.get(name)
+        if not torch.is_tensor(tensor) or tuple(tensor.shape) != shape:
+            raise ValueError("DeepSeek V3 {} missing or wrong shape".format(name))
+        scale_name = name + "_scale_inv"
+        if scale_name in expected:
+            scale = tensors.get(scale_name)
+            if (tensor.dtype != torch.float8_e4m3fn or not torch.is_tensor(scale)
+                    or scale.dtype != torch.float32
+                    or tuple(scale.shape) != expected[scale_name]):
+                raise ValueError("DeepSeek V3 {} FP8 scale missing or wrong".format(scale_name))
+            tensor = dequantize_fp8_block_cpu(tensor, scale, block)
+        elif tensor.dtype not in {torch.bfloat16, torch.float32}:
+            raise ValueError("DeepSeek V3 {} dtype is invalid".format(name))
+        result[name[len(prefix):]] = tensor
+    return result
