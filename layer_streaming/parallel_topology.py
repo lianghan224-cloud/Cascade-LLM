@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import re
 from threading import Condition
-from time import monotonic
+from time import monotonic, perf_counter
 
 from safetensors import safe_open
 import torch
@@ -99,6 +99,35 @@ def load_rank_weight_tensors(checkpoint, plan, rank):
             for name in file_names:
                 tensors[name] = source.get_tensor(name)
     return tensors
+
+
+def load_rank_host_arena(checkpoint, plan, rank, *, pinned=False):
+    """Fill only this rank's validated physical tensors into one CPU arena."""
+    started = perf_counter()
+    arena = torch.empty(rank.host_weight_bytes, dtype=torch.uint8,
+                        pin_memory=pinned)
+    allocation_seconds = perf_counter() - started
+    started = perf_counter()
+    manifest = CheckpointManifest.from_path(checkpoint)
+    names = [name for name in rank.weight_names
+             if plan.weights[name].alias_of is None]
+    by_file = {}
+    for name in names:
+        by_file.setdefault(manifest.tensors[name].file, []).append(name)
+    views = {}
+    offset = 0
+    for filename, file_names in by_file.items():
+        with safe_open(filename, framework="pt", device="cpu") as source:
+            for name in file_names:
+                tensor = source.get_tensor(name)
+                size = tensor.numel() * tensor.element_size()
+                view = arena[offset:offset + size].view(tensor.dtype).view(tensor.shape)
+                view.copy_(tensor)
+                views[name] = view
+                offset += size
+    if offset != arena.numel():
+        raise ValueError("rank host arena fill does not match planned bytes")
+    return arena, views, allocation_seconds, perf_counter() - started
 
 
 class PipelineStepCoordinator:

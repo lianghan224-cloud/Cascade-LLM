@@ -16,7 +16,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import torch  # noqa: E402
 import torch.distributed as dist  # noqa: E402
-from safetensors import safe_open  # noqa: E402
 from transformers import LlamaConfig  # noqa: E402
 
 from layer_streaming import ExecutionPolicy, Llama31DecodeExecutor, LlamaModelAdapter  # noqa: E402
@@ -24,7 +23,7 @@ from layer_streaming.checkpoint import CheckpointManifest  # noqa: E402
 from layer_streaming.kv import PagedKVRuntime, RequestKVCacheV1  # noqa: E402
 from layer_streaming.llama31 import DecodeState  # noqa: E402
 from layer_streaming.parallel_topology import (  # noqa: E402
-    LocalLayerKVCache, plan_pipeline_ranks,
+    LocalLayerKVCache, load_rank_host_arena, plan_pipeline_ranks,
     run_rank_cpu_stage,
 )
 
@@ -72,35 +71,6 @@ def rank_plan_record(rank):
         "resident_weight_bytes": rank.resident_weight_bytes,
         "kv_layer_ids": list(rank.kv_layer_ids),
     }
-
-
-def load_rank_host_arena(checkpoint, plan, rank, *, pinned=False):
-    """Fill only this rank's validated physical tensors into one CPU arena."""
-    started = time.perf_counter()
-    arena = torch.empty(rank.host_weight_bytes, dtype=torch.uint8,
-                        pin_memory=pinned)
-    allocation_seconds = time.perf_counter() - started
-    started = time.perf_counter()
-    manifest = CheckpointManifest.from_path(checkpoint)
-    names = [name for name in rank.weight_names
-             if plan.weights[name].alias_of is None]
-    by_file = {}
-    for name in names:
-        by_file.setdefault(manifest.tensors[name].file, []).append(name)
-    views = {}
-    offset = 0
-    for filename, file_names in by_file.items():
-        with safe_open(filename, framework="pt", device="cpu") as source:
-            for name in file_names:
-                tensor = source.get_tensor(name)
-                size = tensor.numel() * tensor.element_size()
-                view = arena[offset:offset + size].view(tensor.dtype).view(tensor.shape)
-                view.copy_(tensor)
-                views[name] = view
-                offset += size
-    if offset != arena.numel():
-        raise ValueError("rank host arena fill does not match planned bytes")
-    return arena, views, allocation_seconds, time.perf_counter() - started
 
 
 def main(argv=None):
