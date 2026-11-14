@@ -208,3 +208,53 @@ def run_two_rank_gloo_ragged_work_item(
         step, 0, sequence + 1, handoff.request_ids, indices,
     ))
     return None
+
+
+def sync_two_rank_gloo_cancellations(transport, forward_edge, return_edge,
+                                     rank, cache, *, step, request_ids=()):
+    """Release selected rank-local KV requests after both PP ranks agree."""
+    from .cross_node import ActivationMessage
+
+    if (forward_edge.source_rank, forward_edge.target_rank) != (0, 1):
+        raise ValueError("CPU PP cancellation requires ranks 0 and 1")
+    if (return_edge.source_rank, return_edge.target_rank) != (1, 0):
+        raise ValueError("PP cancellation requires a reverse edge")
+    base = cache.cache
+    if rank.rank == 0:
+        ids = tuple(request_ids)
+        if len(ids) != len(set(ids)) or not set(ids) <= {
+            state.request_id for state in base.states
+        }:
+            raise ValueError("PP cancellation has unknown or repeated request ID")
+        transport.send(forward_edge, ActivationMessage(
+            step, 1, transport.next_send[forward_edge], ids,
+            torch.tensor(ids, dtype=torch.long).reshape(-1, 1),
+        ))
+        ack = transport.receive(return_edge, step=step, microbatch=1)
+        if (ack.request_ids != ids or ack.payload.shape != (len(ids), 1)
+                or ack.payload.dtype != torch.long
+                or tuple(ack.payload[:, 0].tolist()) != ids):
+            raise ValueError("PP cancellation acknowledgement disagrees")
+    elif rank.rank == 1:
+        message = transport.receive(forward_edge, step=step, microbatch=1)
+        ids = message.request_ids
+        if (message.payload.dtype != torch.long
+                or message.payload.shape != (len(ids), 1)
+                or tuple(message.payload[:, 0].tolist()) != ids
+                or not set(ids) <= {state.request_id for state in base.states}):
+            raise ValueError("PP cancellation request disagrees")
+    else:
+        raise ValueError("rank does not own PP cancellation")
+    if ids:
+        base.runtime.quiesce()
+        for state in base.states:
+            if state.request_id in ids:
+                base.runtime.release(state)
+        base.states = tuple(state for state in base.states
+                            if state.request_id not in ids)
+    if rank.rank == 1:
+        transport.send(return_edge, ActivationMessage(
+            step, 1, transport.next_send[return_edge], ids,
+            torch.tensor(ids, dtype=torch.long).reshape(-1, 1),
+        ))
+    return ids

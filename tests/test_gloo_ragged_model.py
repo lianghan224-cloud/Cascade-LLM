@@ -14,7 +14,9 @@ from layer_streaming import ExecutionPolicy, Llama31DecodeExecutor, LlamaModelAd
 from layer_streaming.cross_node import CrossNodeEdge, GlooActivationTransport
 from layer_streaming.kv import PagedKVRuntime, RaggedBatchKVCache
 from layer_streaming.parallel_topology import LocalLayerKVCache, plan_pipeline_ranks
-from layer_streaming.pipeline_batch import run_two_rank_gloo_ragged_work_item
+from layer_streaming.pipeline_batch import (
+    run_two_rank_gloo_ragged_work_item, sync_two_rank_gloo_cancellations,
+)
 
 
 class Resident(dict):
@@ -56,24 +58,29 @@ def _run_rank(rank_id, init_file, results):
                 with torch.inference_mode():
                     batches = (
                         (((1, 2), (3, 4, 5)), ((0, 1), (0, 1, 2))),
-                        (((6,), (7,)), ((2,), (3,))),
+                        (((6,),), ((2,),)),
                     )
                     for step, (tokens, positions) in enumerate(batches):
                         if rank_id == 0:
                             flat = tuple(value for item in tokens for value in item)
                             flat_positions = tuple(value for item in positions for value in item)
-                            endpoints = (len(tokens[0]) - 1, len(flat) - 1)
+                            endpoints = tuple(
+                                sum(len(item) for item in tokens[:index + 1]) - 1
+                                for index in range(len(tokens))
+                            )
                             output = run_two_rank_gloo_ragged_work_item(
                                 transport, forward, backward, rank, plan,
                                 executor, resident, step=step,
                                 input_ids=torch.tensor([flat]),
                                 position_ids=torch.tensor([flat_positions]),
                                 output_positions=torch.tensor(endpoints),
-                                request_ids=(7, 9),
+                                request_ids=(7, 9) if step == 0 else (7,),
                             )
-                            for request_id, prompt in ((7, (1, 2)), (9, (3, 4, 5))):
-                                if step:
-                                    prompt += (6,) if request_id == 7 else (7,)
+                            expected_prompts = (
+                                ((7, (1, 2)), (9, (3, 4, 5))) if step == 0
+                                else ((7, (1, 2, 6)),)
+                            )
+                            for request_id, prompt in expected_prompts:
                                 expected = reference(torch.tensor([prompt])).logits[0, -1]
                                 values, indices = torch.topk(expected, 3)
                                 actual_values, actual_indices = output[request_id]
@@ -87,6 +94,13 @@ def _run_rank(rank_id, init_file, results):
                                 transport, forward, backward, rank, plan,
                                 executor, resident, step=step,
                             )
+                        if step == 0:
+                            sync_two_rank_gloo_cancellations(
+                                transport, forward, backward, rank, cache,
+                                step=step, request_ids=(9,) if rank_id == 0 else (),
+                            )
+                            if tuple(state.request_id for state in cache.states) != (7,):
+                                raise AssertionError("PP cancellation left an old KV request")
             finally:
                 cache.close()
                 executor.close()
