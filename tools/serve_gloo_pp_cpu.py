@@ -145,6 +145,8 @@ def main(argv=None):
         parser.error("single mode requires a plain Python process")
     if args.mode == "pp2" and os.environ.get("LOCAL_RANK") not in ("0", "1"):
         parser.error("pp2 requires torchrun --nproc_per_node=2")
+    if args.mode == "pp2" and os.environ.get("RANK") != os.environ["LOCAL_RANK"]:
+        parser.error("pp2 service requires both ranks on the same node")
     started = perf_counter()
     rank_id = int(os.environ["LOCAL_RANK"]) if args.mode == "pp2" else 0
     rank = ranks[rank_id]

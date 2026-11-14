@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -51,6 +52,10 @@ class ServeEntryTest(unittest.TestCase):
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 main(["--checkpoint", str(checkpoint), "--plan-only",
                       "--safety-margin-mib", "64"])
+            with (patch.dict(os.environ, {"WORLD_SIZE": "2", "RANK": "1",
+                                       "LOCAL_RANK": "0"}),
+                  redirect_stderr(StringIO()), self.assertRaises(SystemExit)):
+                main(["--checkpoint", str(checkpoint), "--mode", "pp2"])
             out = StringIO()
             with patch.object(torch.cuda, "set_device", side_effect=AssertionError("GPU used")), redirect_stdout(out):
                 main(["--checkpoint", str(checkpoint), "--mode", "pp2",
