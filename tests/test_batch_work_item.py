@@ -8,6 +8,7 @@ import torch
 from layer_streaming import run_batch_work_item
 from layer_streaming.kv import FixedBatchKVCache, RaggedBatchKVCache
 from layer_streaming.mixed_runtime import MixedDtypeRuntime
+from layer_streaming.parallel_topology import LocalLayerKVCache
 
 
 class FakeExecutor:
@@ -43,6 +44,24 @@ class SpyRuntime:
 
 
 class BatchWorkItemTest(unittest.TestCase):
+    def test_rank_local_ragged_cache_preserves_batch_contract(self):
+        base = self.make_cache(RaggedBatchKVCache, 2)
+        base.append_only = lambda layer, key, value: layer
+        rank = SimpleNamespace(layer_start=4, layer_stop=5)
+        cache = LocalLayerKVCache(base, rank)
+        executor = FakeExecutor(cache)
+        runtime = SpyRuntime()
+        result = run_batch_work_item(
+            executor, runtime, (10, 11), ((1, 2), (3,)),
+            ((0, 1), (0,)),
+        )
+        self.assertEqual(tuple(result), (10, 11))
+        self.assertEqual(base.query_lengths, (2, 1))
+        self.assertEqual(runtime.calls, 1)
+        self.assertEqual(cache.append_only(4, None, None), 0)
+        with self.assertRaisesRegex(ValueError, "not owned"):
+            cache.append_only(3, None, None)
+
     def make_cache(self, kind, batch_size):
         cache = object.__new__(kind)
         cache.states = tuple(SimpleNamespace(request_id=index + 10) for index in range(batch_size))

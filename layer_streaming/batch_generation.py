@@ -4,13 +4,15 @@ import torch
 
 from .kv.api import FixedBatchKVCache
 from .kv.ragged_api import RaggedBatchKVCache
+from .parallel_topology import LocalLayerKVCache
 
 
 def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
     """Run each request once, sharing the model's weight transfer for this step."""
 
     cache = executor.kv_cache
-    if not isinstance(cache, (FixedBatchKVCache, RaggedBatchKVCache)):
+    base_cache = cache.cache if isinstance(cache, LocalLayerKVCache) else cache
+    if not isinstance(base_cache, (FixedBatchKVCache, RaggedBatchKVCache)):
         raise TypeError("batch work item requires a batch KV adapter")
     request_ids = tuple(int(item) for item in request_ids)
     if request_ids != tuple(state.request_id for state in cache.states):
@@ -31,7 +33,7 @@ def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
         for item, position in zip(tokens, position_tensors)
     ):
         raise ValueError("work item tokens and positions must be nonempty 1D pairs")
-    if isinstance(cache, FixedBatchKVCache):
+    if isinstance(base_cache, FixedBatchKVCache):
         if len(set(lengths)) != 1:
             raise ValueError("fixed batch requires equal token counts")
         input_ids = torch.stack(tokens)
@@ -51,7 +53,7 @@ def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
     state = executor.finish(runtime.run(executor, state))
     values = state.topk_values
     indices = state.topk_indices
-    if isinstance(cache, RaggedBatchKVCache):
+    if isinstance(base_cache, RaggedBatchKVCache):
         values = values.squeeze(0)
         indices = indices.squeeze(0)
     else:

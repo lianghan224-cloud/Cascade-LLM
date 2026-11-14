@@ -170,6 +170,14 @@ class LocalLayerKVCache:
     def sequence_length(self):
         return self.cache.sequence_length()
 
+    @property
+    def states(self):
+        return self.cache.states
+
+    def set_work_item(self, query_lengths):
+        self.cache.set_work_item(query_lengths)
+        return self
+
     def append_only(self, layer_index, key, value):
         return self.cache.append_only(self._local(layer_index), key, value)
 
