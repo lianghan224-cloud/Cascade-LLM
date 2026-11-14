@@ -62,6 +62,15 @@ class ContinuousBatchScheduler:
             pool = self.kv_runtime.page_pool
             if not prompt:
                 raise ValueError("batch prompt must not be empty")
+            model_config = getattr(self.executor, "config", None)
+            vocab_size = getattr(model_config, "vocab_size", None)
+            if vocab_size is not None and any(
+                token < 0 or token >= vocab_size for token in prompt
+            ):
+                raise ValueError("batch prompt token is outside model vocabulary")
+            context_limit = getattr(model_config, "max_position_embeddings", None)
+            if context_limit is not None and len(prompt) + config.max_new_tokens > context_limit:
+                raise ValueError("batch request exceeds model context length")
             if len(self.queued) >= self.max_queued:
                 raise RuntimeError("batch admission queue is full")
             if request_id in self.requests:

@@ -112,6 +112,18 @@ class BatchSchedulerTest(unittest.TestCase):
         runtime = SimpleNamespace(device=torch.device("cpu"))
         return ContinuousBatchScheduler(kv, executor, runtime, **kwargs), kv
 
+    def test_model_token_and_context_limits_fail_before_admission(self):
+        scheduler, kv = self.scheduler()
+        scheduler.executor.config = SimpleNamespace(vocab_size=8, max_position_embeddings=4)
+        config = SamplingConfig(top_k=1, max_new_tokens=2)
+        for prompt in ([8], [-1], [1, 2, 3]):
+            with self.assertRaises(ValueError):
+                scheduler.submit(len(scheduler.requests) + 1, prompt, config)
+        self.assertEqual(scheduler.requests, {})
+        self.assertEqual(kv.released, [])
+        scheduler.submit(1, [1, 2], config)
+        self.assertEqual(len(scheduler.queued), 1)
+
     @staticmethod
     def fake_work(executor, runtime, request_ids, tokens, positions):
         for state, submitted in zip(executor.kv_cache.states, tokens):
