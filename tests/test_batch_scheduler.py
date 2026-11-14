@@ -36,6 +36,50 @@ class FakeKVRuntime:
 
 
 class BatchSchedulerTest(unittest.TestCase):
+    def test_distributed_runtime_hooks_cover_admit_work_release_and_rollback(self):
+        events = []
+
+        class DistributedRuntime:
+            device = torch.device("cpu")
+            fail_admit = False
+
+            def admit_request(self, request_id, capacity):
+                events.append(("admit", request_id, capacity))
+                if self.fail_admit:
+                    raise RuntimeError("remote admission failed")
+
+            def release_request(self, request_id):
+                events.append(("release", request_id))
+
+            def run_batch_work_item(self, executor, request_ids, tokens, positions):
+                events.append(("work", tuple(request_ids)))
+                return BatchSchedulerTest.fake_work(
+                    executor, self, request_ids, tokens, positions,
+                )
+
+        kv = FakeKVRuntime()
+        runtime = DistributedRuntime()
+        scheduler = ContinuousBatchScheduler(
+            kv, SimpleNamespace(top_k=2, kv_cache=None), runtime,
+        )
+        scheduler.submit(1, [1], SamplingConfig(top_k=1, max_new_tokens=1))
+        self.assertEqual(scheduler.step(), {1: 5})
+        self.assertEqual(scheduler.requests[1].status, "finished")
+        self.assertEqual(events, [
+            ("admit", 1, 2), ("work", (1,)), ("release", 1),
+        ])
+        scheduler.submit(2, [2], SamplingConfig(top_k=1, max_new_tokens=2))
+        runtime.fail_admit = True
+        with self.assertRaisesRegex(RuntimeError, "remote admission failed"):
+            scheduler.admit()
+        self.assertEqual(scheduler.requests[2].status, "queued")
+        self.assertEqual(kv.released, [1, 2])
+        runtime.fail_admit = False
+        self.assertEqual(scheduler.admit(), [2])
+        scheduler.cancel(2)
+        self.assertEqual(events[-2:], [("admit", 2, 3), ("release", 2)])
+        self.assertEqual(kv.released, [1, 2, 2])
+
     def scheduler(self, pages=8, **kwargs):
         kv = FakeKVRuntime(pages)
         executor = SimpleNamespace(top_k=2, kv_cache=None)

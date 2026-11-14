@@ -96,6 +96,13 @@ class ContinuousBatchScheduler:
                 state = self.kv_runtime.create_request(
                     head.capacity_tokens, request_id=head.request_id
                 )
+                remote_admit = getattr(self.model_runtime, "admit_request", None)
+                if remote_admit is not None:
+                    try:
+                        remote_admit(head.request_id, head.capacity_tokens)
+                    except BaseException:
+                        self.kv_runtime.release(state)
+                        raise
                 head.state = state
                 head.status = "active"
                 self.queued.popleft()
@@ -109,9 +116,19 @@ class ContinuousBatchScheduler:
             if request.status == "queued":
                 self.queued.remove(request)
             elif request.status == "active":
+                remote_release = getattr(self.model_runtime, "release_request", None)
+                remote_error = None
+                if remote_release is not None:
+                    try:
+                        remote_release(request.request_id)
+                    except BaseException as error:
+                        remote_error = error
                 self.kv_runtime.quiesce()
                 self.kv_runtime.release(request.state)
                 self.active.remove(request)
+                request.status = "cancelled"
+                if remote_error is not None:
+                    raise remote_error
             else:
                 return request
             request.status = "cancelled"
@@ -150,10 +167,17 @@ class ContinuousBatchScheduler:
             old_cache = self.executor.kv_cache
             self.executor.kv_cache = cache
             try:
-                outputs = run_batch_work_item(
-                    self.executor, self.model_runtime,
-                    [item.request_id for item in chosen], tokens, positions,
-                )
+                distributed_work = getattr(self.model_runtime, "run_batch_work_item", None)
+                if distributed_work is None:
+                    outputs = run_batch_work_item(
+                        self.executor, self.model_runtime,
+                        [item.request_id for item in chosen], tokens, positions,
+                    )
+                else:
+                    outputs = distributed_work(
+                        self.executor, [item.request_id for item in chosen],
+                        tokens, positions,
+                    )
             except BaseException as error:
                 self._cancel_failed(chosen, error)
                 raise
@@ -189,9 +213,7 @@ class ContinuousBatchScheduler:
                     item.pending_token = token
                     emitted[item.request_id] = token
                     if token in item.eos_token_ids or len(item.generated) >= item.sampling.max_new_tokens:
-                        self.kv_runtime.quiesce()
-                        self.kv_runtime.release(item.state)
-                        self.active.remove(item)
+                        self.cancel(item.request_id)
                         item.status = "finished"
             except BaseException as error:
                 self._cancel_failed(chosen, error)
