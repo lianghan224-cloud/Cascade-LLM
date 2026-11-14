@@ -66,7 +66,7 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("single", "pp2"), default="pp2")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--host-arena", choices=("pageable", "pinned"), default="pageable")
-    parser.add_argument("--safety-margin-mib", type=int, default=1024)
+    parser.add_argument("--safety-margin-mib", type=int)
     parser.add_argument("--dp", type=int, default=1)
     parser.add_argument("--ep", type=int, default=1)
     parser.add_argument("--tp", type=int, default=1)
@@ -78,11 +78,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (min(args.page_count, args.page_size, args.top_k, args.max_queued,
             args.max_active, args.prefill_chunk_tokens, args.max_batch_size) < 1
-            or args.safety_margin_mib < 0 or not 0 <= args.port <= 65535):
+            or (args.safety_margin_mib is not None and args.safety_margin_mib < 0)
+            or not 0 <= args.port <= 65535):
         parser.error("page sizes, top-k and port are invalid")
     if args.device == "cpu" and args.host_arena == "pinned":
         parser.error("pinned host arena requires CUDA")
-    if args.device == "cuda" and args.mode == "pp2" and args.safety_margin_mib < 1024:
+    if args.device == "cpu" and args.safety_margin_mib is not None:
+        parser.error("safety margin applies only to CUDA")
+    safety_margin_mib = 1024 if args.safety_margin_mib is None else args.safety_margin_mib
+    if args.device == "cuda" and args.mode == "pp2" and safety_margin_mib < 1024:
         parser.error("NCCL PP requires at least 1024 MiB free-memory safety margin")
     if (args.dp, args.ep, args.tp) != (1, 1, 1):
         parser.error("service supports DP=EP=TP=1 only; other topology is not connected")
@@ -120,7 +124,7 @@ def main(argv=None):
                            else "cuda_nccl_pending_device_validation"),
             "checkpoint": str(args.checkpoint.resolve()),
             "host_arena": args.host_arena,
-            "safety_margin_mib": args.safety_margin_mib,
+            "safety_margin_mib": safety_margin_mib if args.device == "cuda" else None,
             "topology": {"dp": args.dp, "pp": world_size, "ep": args.ep, "tp": args.tp},
             "scheduler": {"max_queued": args.max_queued, "max_active": args.max_active,
                           "prefill_chunk_tokens": args.prefill_chunk_tokens,
@@ -146,7 +150,7 @@ def main(argv=None):
     if args.device == "cuda":
         torch.cuda.set_device(device)
         free_bytes, _ = torch.cuda.mem_get_info(device)
-        required = rank.host_weight_bytes + kv_bytes[rank_id] + args.safety_margin_mib * 1024**2
+        required = rank.host_weight_bytes + kv_bytes[rank_id] + safety_margin_mib * 1024**2
         if free_bytes < required:
             raise RuntimeError("rank {} CUDA free bytes {} below planned minimum {}".format(
                 rank_id, free_bytes, required,
@@ -212,8 +216,8 @@ def main(argv=None):
                                 StreamingBatchService(scheduler, tokenizer),
                                 host=args.host, port=args.port,
                             )
-                            print("CPU {} SSE listening on {}:{}".format(
-                                args.mode, args.host, server.server_port,
+                            print("{} {} SSE listening on {}:{}".format(
+                                args.device, args.mode, args.host, server.server_port,
                             ), flush=True)
                             server.serve_forever()
                         except KeyboardInterrupt:

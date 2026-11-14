@@ -37,6 +37,7 @@ class ServeEntryTest(unittest.TestCase):
             self.assertEqual(report["ranks"][0]["layers"], [0, 2])
             self.assertGreater(report["ranks"][0]["host_weight_bytes"], 0)
             self.assertEqual(report["capability"], "cpu_reference")
+            self.assertIsNone(report["safety_margin_mib"])
             self.assertEqual(report["ranks"][0]["kv_capacity_bytes"],
                              2 * 32 * 16 * 2 * 4 * 2 * 2)
             self.assertEqual(report["ranks"][0]["total_planned_bytes"],
@@ -47,6 +48,9 @@ class ServeEntryTest(unittest.TestCase):
                       "--page-count", "300000"])
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 main(["--checkpoint", str(checkpoint), "--plan-only", "--ep", "2"])
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                main(["--checkpoint", str(checkpoint), "--plan-only",
+                      "--safety-margin-mib", "64"])
             out = StringIO()
             with patch.object(torch.cuda, "set_device", side_effect=AssertionError("GPU used")), redirect_stdout(out):
                 main(["--checkpoint", str(checkpoint), "--mode", "pp2",
