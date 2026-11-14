@@ -28,7 +28,7 @@ class Resident(dict):
     device = torch.device("cpu")
 
 
-def _worker(rank_id, init_file, results):
+def _worker(rank_id, init_file, results, fail_remote=False):
     try:
         dist.init_process_group(
             "gloo", init_method="file://" + init_file, rank=rank_id,
@@ -48,6 +48,8 @@ def _worker(rank_id, init_file, results):
         rank = plan_pipeline_ranks(plan, ("cpu:0", "cpu:1"))[rank_id]
         resident = Resident({name: weights[name] for name in rank.weight_names
                              if name in weights})
+        if fail_remote and rank_id == 1:
+            resident.pop("model.layers.1.self_attn.q_proj.weight")
         control = CrossNodeEdge("pp_control", 0, 1, "node-a", "node-b")
         forward = CrossNodeEdge("pp", 0, 1, "node-a", "node-b")
         backward = CrossNodeEdge("pp_result", 1, 0, "node-b", "node-a")
@@ -68,7 +70,10 @@ def _worker(rank_id, init_file, results):
                             transport, control, forward, backward,
                             rank, plan, executor, resident, manager,
                         )
-                        if failures:
+                        if fail_remote:
+                            if len(failures) != 1 or "q_proj.weight" not in failures[0][2]:
+                                raise AssertionError(failures)
+                        elif failures:
                             raise AssertionError(failures)
                     else:
                         runtime = GlooPPBatchRuntime(
@@ -79,6 +84,21 @@ def _worker(rank_id, init_file, results):
                             manager, executor, runtime, prefill_chunk_tokens=2,
                         )
                         service = StreamingBatchService(scheduler)
+                        if fail_remote:
+                            service.submit(7, [1, 2], sampling=SamplingConfig(
+                                top_k=3, max_new_tokens=2,
+                            ))
+                            events = list(service.stream(7))
+                            if len(events) != 1 or b"event: error" not in events[0]:
+                                raise AssertionError("remote model failure did not end SSE")
+                            if (scheduler.requests[7].status != "cancelled"
+                                    or runtime.control_cache.states):
+                                raise AssertionError("remote failure retained coordinator KV")
+                            runtime.close()
+                            if manager.page_pool.allocated_pages:
+                                raise AssertionError("remote failure retained KV pages")
+                            results.put((rank_id, "ok"))
+                            return
                         service.submit(7, [1, 2], sampling=SamplingConfig(
                             top_k=3, max_new_tokens=3,
                         ))
@@ -125,11 +145,19 @@ def _worker(rank_id, init_file, results):
 class GlooBatchServiceTest(unittest.TestCase):
     @unittest.skipUnless(dist.is_gloo_available(), "CPU Gloo unavailable")
     def test_continuous_batch_sse_disconnect_and_late_request(self):
+        self._run(False)
+
+    @unittest.skipUnless(dist.is_gloo_available(), "CPU Gloo unavailable")
+    def test_remote_model_error_ends_sse_and_releases_kv(self):
+        self._run(True)
+
+    def _run(self, fail_remote):
         context = get_context("spawn")
         with TemporaryDirectory() as directory:
             queue = context.Queue()
             init_file = str(Path(directory) / "init")
-            ranks = [context.Process(target=_worker, args=(rank, init_file, queue))
+            ranks = [context.Process(target=_worker,
+                                     args=(rank, init_file, queue, fail_remote))
                      for rank in (0, 1)]
             for process in ranks:
                 process.start()
