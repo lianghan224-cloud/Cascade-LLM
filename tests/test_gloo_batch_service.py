@@ -93,6 +93,7 @@ def _worker(rank_id, init_file, results, fail_remote=False, close_active=False):
                             ))
                             service.pump()
                             scheduler.close()
+                            runtime.close()
                             if (runtime.control_cache.states
                                     or manager.page_pool.allocated_pages
                                     or any(item.status != "cancelled"

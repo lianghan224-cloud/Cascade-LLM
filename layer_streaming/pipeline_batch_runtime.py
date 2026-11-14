@@ -34,6 +34,7 @@ class GlooPPBatchRuntime:
             SimpleNamespace(runtime=kv_runtime, states=()), rank,
         )
         self.next_step = 0
+        self.closed = False
 
     def _command(self, opcode):
         step = self.next_step
@@ -83,7 +84,9 @@ class GlooPPBatchRuntime:
             executor.kv_cache = cache
 
     def close(self):
-        self._command(4)
+        if not self.closed:
+            self.closed = True
+            self._command(4)
 
 
 def serve_gloo_pp_batch_rank(transport, control_edge, forward_edge, return_edge,
