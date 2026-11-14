@@ -101,6 +101,13 @@ class RunReportTest(unittest.TestCase):
             validation=validation,
             preflight=preflight,
             checkpoint_load_seconds=1.25,
+            startup_breakdown_seconds={
+                "arena_allocation": 0.25,
+                "checkpoint_fill": 1.25,
+                "resident_load": 0.5,
+                "runtime_ready": 0.75,
+                "first_token": 0.1,
+            },
             prompt_tokens=4,
             generated_tokens=2,
             generation_wall_seconds=0.5,
@@ -206,6 +213,8 @@ class RunReportTest(unittest.TestCase):
         payload = json.loads(report.to_json())
         self.assertEqual(payload["schema_version"], 2)
         self.assertEqual(payload["timings"]["h2d_time_ms"], 6.0)
+        self.assertEqual(payload["timings"]["load_time_seconds"], 1.25)
+        self.assertEqual(payload["timings"]["startup_breakdown_seconds"]["checkpoint_fill"], 1.25)
         self.assertEqual(payload["timings"]["compute_time_ms"], 8.0)
         self.assertEqual(payload["pipeline"]["source_queue_max_depth"], 3)
         self.assertEqual(payload["pipeline"]["h2d_bytes"], 200.0)

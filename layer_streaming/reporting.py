@@ -148,6 +148,7 @@ def build_inference_report(
     device=None,
     kv_profiles=(),
     finish_profiles=(),
+    startup_breakdown_seconds=None,
 ):
     runtime_profiles = [item for item in runtime_profiles if item]
     vocab_profiles = [item for item in vocab_profiles if item]
@@ -548,6 +549,21 @@ def build_inference_report(
             + (_sum(kv_profiles, "prefill_attention_ms") or 0.0)
         ),
     }
+    if startup_breakdown_seconds is not None:
+        import math
+
+        required = {
+            "arena_allocation", "checkpoint_fill", "resident_load",
+            "runtime_ready", "first_token",
+        }
+        if set(startup_breakdown_seconds) != required:
+            raise ValueError("startup breakdown has missing or unknown phases")
+        values = {key: float(value) for key, value in startup_breakdown_seconds.items()}
+        if any(not math.isfinite(value) or value < 0 for value in values.values()):
+            raise ValueError("startup breakdown must be finite and nonnegative")
+        if abs(values["checkpoint_fill"] - float(checkpoint_load_seconds)) > 1e-6:
+            raise ValueError("startup checkpoint fill must equal legacy load time")
+        timings["startup_breakdown_seconds"] = values
     return RunReport(
         model={
             "model_id": plan.model_id,
