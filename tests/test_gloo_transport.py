@@ -113,6 +113,7 @@ def _rank_worker(rank, init_file, result_queue):
         return_edge = CrossNodeEdge("pp_result", 1, 0, "node-b", "node-a")
         batch_transport = GlooActivationTransport((edge, return_edge))
         activations = torch.arange(24, dtype=torch.float32).reshape(4, 2, 3)
+        transfer_log = []
         output = run_two_rank_gloo_batch(
             batch_transport, edge, return_edge,
             (lambda values, **kwargs: values + 1) if rank == 0
@@ -120,9 +121,17 @@ def _rank_worker(rank, init_file, result_queue):
             activations if rank == 0 else None,
             microbatch_size=2, step=3,
             request_ids=(10, 11, 12, 13) if rank == 0 else (),
+            transfer_log=transfer_log if rank == 0 else None,
         )
         if rank == 0:
             torch.testing.assert_close(output, (activations + 1) * 2)
+            if [(item.step, item.microbatch, item.request_ids,
+                 item.forward_payload_bytes, item.return_payload_bytes)
+                    for item in transfer_log] != [
+                        (3, 0, (10, 11), 48, 48),
+                        (3, 1, (12, 13), 48, 48),
+                    ]:
+                raise AssertionError(transfer_log)
         empty = run_two_rank_gloo_batch(
             batch_transport, edge, return_edge,
             lambda values, **kwargs: values,

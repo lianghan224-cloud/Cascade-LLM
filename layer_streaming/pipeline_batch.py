@@ -1,11 +1,21 @@
 """Deterministic CPU pipeline microbatch work items."""
 
 import math
+from dataclasses import dataclass
 
 import torch
 
 from .parallel_topology import PipelineStepCoordinator
 from .cross_node import ActivationMessage
+
+
+@dataclass(frozen=True)
+class PipelineMicrobatchTransfer:
+    step: int
+    microbatch: int
+    request_ids: tuple
+    forward_payload_bytes: int
+    return_payload_bytes: int
 
 
 def run_pipeline_microbatches(stages, activations, *, microbatch_size, step=0):
@@ -43,7 +53,7 @@ def run_pipeline_microbatches(stages, activations, *, microbatch_size, step=0):
 
 def run_two_rank_gloo_batch(transport, forward_edge, return_edge, stage,
                             activations, *, microbatch_size, step=0,
-                            request_ids=()):
+                            request_ids=(), transfer_log=None):
     """Synchronous two-rank CPU PP reference with ordered microbatch return."""
     if (forward_edge.source_rank != return_edge.target_rank
             or forward_edge.target_rank != return_edge.source_rank):
@@ -83,6 +93,12 @@ def run_two_rank_gloo_batch(transport, forward_edge, return_edge, stage,
             if (returned.request_ids != ids or returned.payload.shape != output.shape
                     or returned.payload.dtype != output.dtype):
                 raise ValueError("PP return shape, dtype, or request order changed")
+            if transfer_log is not None:
+                transfer_log.append(PipelineMicrobatchTransfer(
+                    step, index, ids,
+                    output.numel() * output.element_size(),
+                    returned.payload.numel() * returned.payload.element_size(),
+                ))
             results.append(returned.payload)
         sentinel = len(results)
         empty = activations[:0]
