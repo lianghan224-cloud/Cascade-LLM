@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read local Qwen3.5 dense text checkpoint headers without loading weights."""
+"""Read local Qwen3.5 dense or MoE text headers without loading weights."""
 
 import argparse
 import json

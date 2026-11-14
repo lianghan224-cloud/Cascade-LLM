@@ -129,6 +129,11 @@ class Qwen35TextWeightsTest(unittest.TestCase):
             save_file(tensors, str(shard))
             result = preflight_qwen35_text_checkpoint(directory, config)
             self.assertEqual(result["tensor_count"], len(shapes))
+            (Path(directory) / "config.json").write_text(json.dumps(config))
+            with redirect_stdout(StringIO()):
+                cli = preflight_main(["--checkpoint", directory])
+            self.assertEqual(cli["tensor_count"], len(shapes))
+            self.assertTrue(cli["metadata_only"])
             tensors[prefix + "experts.down_proj"] = torch.zeros(3, 4, 3,
                                                                  dtype=torch.bfloat16)
             save_file(tensors, str(shard))
