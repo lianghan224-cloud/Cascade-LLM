@@ -97,6 +97,7 @@ class MixedVocabStreamingRuntime:
             ]
         self.last_profile = None
         self.last_embedding_wall_ms = 0.0
+        self.last_embedding_copy_bytes = 0
         self._closed = False
 
     @property
@@ -122,6 +123,7 @@ class MixedVocabStreamingRuntime:
         source = self.store.view(self.vocab.embedding_name)
         staging = self.embedding_staging[: ids.numel()]
         torch.index_select(source, 0, ids, out=staging)
+        self.last_embedding_copy_bytes = staging.numel() * staging.element_size()
         output = torch.empty(
             (ids.numel(), self.plan.geometry.hidden_size),
             dtype=staging.dtype,
@@ -139,18 +141,24 @@ class MixedVocabStreamingRuntime:
         if self.head_staging_slots is None:
             if not source.is_pinned():
                 raise RuntimeError("full_pinned LM Head source is not pinned")
-            return source
+            return source, 0.0, 0.0
+        wait_started = time.perf_counter()
         if previous_ready is not None:
             previous_ready.synchronize()
+        copy_started = time.perf_counter()
         target = self.head_staging_slots[slot_index][: end - start]
         target.copy_(source)
-        return target
+        copied = time.perf_counter()
+        return target, (copy_started - wait_started) * 1000.0, (
+            copied - copy_started
+        ) * 1000.0
 
     def lm_head_topk(self, hidden_states, top_k=10, return_full_logits=False):
         if not self.stream_lm_head:
             raise RuntimeError("LM Head streaming is disabled")
         if top_k < 1 or top_k > self.plan.geometry.vocab_size:
             raise ValueError("top_k is outside vocabulary range")
+        self.last_profile = None
         started = time.perf_counter()
         # Final norm is normally produced on the caller/coordinator stream.
         # Make that dependency explicit before the streamed head reads it.
@@ -167,18 +175,25 @@ class MixedVocabStreamingRuntime:
                 device=self.device,
             )
         transferred = 0
+        staged = 0
+        staging_copy_ms = 0.0
+        staging_wait_ms = 0.0
         slot_count = len(self.device_slots)
         for index in range(self.chunk_count):
             slot_index = index % slot_count
             start = index * self.vocab.chunk_rows
             end = min(start + self.vocab.chunk_rows, self.plan.geometry.vocab_size)
             rows = end - start
-            source = self._head_source(
+            source, wait_ms, copy_ms = self._head_source(
                 start,
                 end,
                 slot_index,
                 self.ready_events[index - slot_count] if index >= slot_count else None,
             )
+            staging_wait_ms += wait_ms
+            staging_copy_ms += copy_ms
+            if self.head_staging_slots is not None:
+                staged += source.numel() * source.element_size()
             if index >= slot_count:
                 self.copy_stream.wait_event(self.free_events[index - slot_count])
             byte_count = source.numel() * source.element_size()
@@ -212,6 +227,9 @@ class MixedVocabStreamingRuntime:
         self.last_profile = {
             "wall_ms": (time.perf_counter() - started) * 1000.0,
             "h2d_bytes": transferred,
+            "lm_head_pageable_to_pinned_bytes": staged,
+            "lm_head_pageable_to_pinned_ms": staging_copy_ms,
+            "lm_head_buffer_wait_ms": staging_wait_ms,
             "chunk_count": self.chunk_count,
             "chunk_rows": self.vocab.chunk_rows,
             "embedding_wall_ms": self.last_embedding_wall_ms,
@@ -226,6 +244,7 @@ class MixedVocabStreamingRuntime:
     def profile_stats(self):
         result = dict(self.last_profile or {})
         result["embedding_wall_ms"] = self.last_embedding_wall_ms
+        result["embedding_pageable_to_pinned_bytes"] = self.last_embedding_copy_bytes
         return result
 
     def resource_stats(self):
