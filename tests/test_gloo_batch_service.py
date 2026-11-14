@@ -28,7 +28,7 @@ class Resident(dict):
     device = torch.device("cpu")
 
 
-def _worker(rank_id, init_file, results, fail_remote=False):
+def _worker(rank_id, init_file, results, fail_remote=False, close_active=False):
     try:
         dist.init_process_group(
             "gloo", init_method="file://" + init_file, rank=rank_id,
@@ -84,6 +84,22 @@ def _worker(rank_id, init_file, results, fail_remote=False):
                             manager, executor, runtime, prefill_chunk_tokens=2,
                         )
                         service = StreamingBatchService(scheduler)
+                        if close_active:
+                            service.submit(7, [1, 2], sampling=SamplingConfig(
+                                top_k=3, max_new_tokens=3,
+                            ))
+                            service.submit(9, [3, 4, 5], sampling=SamplingConfig(
+                                top_k=3, max_new_tokens=3,
+                            ))
+                            service.pump()
+                            scheduler.close()
+                            if (runtime.control_cache.states
+                                    or manager.page_pool.allocated_pages
+                                    or any(item.status != "cancelled"
+                                           for item in scheduler.requests.values())):
+                                raise AssertionError("PP shutdown retained active requests")
+                            results.put((rank_id, "ok"))
+                            return
                         if fail_remote:
                             service.submit(7, [1, 2], sampling=SamplingConfig(
                                 top_k=3, max_new_tokens=2,
@@ -151,13 +167,18 @@ class GlooBatchServiceTest(unittest.TestCase):
     def test_remote_model_error_ends_sse_and_releases_kv(self):
         self._run(True)
 
-    def _run(self, fail_remote):
+    @unittest.skipUnless(dist.is_gloo_available(), "CPU Gloo unavailable")
+    def test_shutdown_releases_active_rank_local_kv(self):
+        self._run(False, True)
+
+    def _run(self, fail_remote, close_active=False):
         context = get_context("spawn")
         with TemporaryDirectory() as directory:
             queue = context.Queue()
             init_file = str(Path(directory) / "init")
             ranks = [context.Process(target=_worker,
-                                     args=(rank, init_file, queue, fail_remote))
+                                     args=(rank, init_file, queue,
+                                           fail_remote, close_active))
                      for rank in (0, 1)]
             for process in ranks:
                 process.start()

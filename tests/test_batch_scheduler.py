@@ -36,6 +36,32 @@ class FakeKVRuntime:
 
 
 class BatchSchedulerTest(unittest.TestCase):
+    def test_close_releases_active_and_queued_then_stops_runtime(self):
+        events = []
+        runtime = SimpleNamespace(
+            device=torch.device("cpu"),
+            release_request=lambda request_id: events.append(("release", request_id)),
+            close=lambda: events.append(("close",)),
+        )
+        kv = FakeKVRuntime()
+        scheduler = ContinuousBatchScheduler(
+            kv, SimpleNamespace(top_k=2, kv_cache=None), runtime,
+        )
+        config = SamplingConfig(top_k=1, max_new_tokens=2)
+        scheduler.submit(1, [1], config)
+        scheduler.admit()
+        scheduler.submit(2, [2], config)
+        scheduler.close()
+        scheduler.close()
+        self.assertEqual(events, [("release", 1), ("close",)])
+        self.assertEqual(kv.released, [1])
+        self.assertEqual(scheduler.requests[1].status, "cancelled")
+        self.assertEqual(scheduler.requests[2].status, "cancelled")
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            scheduler.submit(3, [3], config)
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            scheduler.step()
+
     def test_distributed_runtime_hooks_cover_admit_work_release_and_rollback(self):
         events = []
 

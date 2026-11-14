@@ -50,9 +50,12 @@ class ContinuousBatchScheduler:
         self.active = deque()
         self.requests = {}
         self._lock = threading.RLock()
+        self.closed = False
 
     def submit(self, request_id, prompt_tokens, sampling=None, eos_token_ids=(), seed=0):
         with self._lock:
+            if self.closed:
+                raise RuntimeError("batch scheduler is closed")
             request_id = int(request_id)
             prompt = tuple(int(token) for token in prompt_tokens)
             config = SamplingConfig(**(sampling or SamplingConfig()).as_dict()).validate()
@@ -78,6 +81,8 @@ class ContinuousBatchScheduler:
 
     def admit(self):
         with self._lock:
+            if self.closed:
+                raise RuntimeError("batch scheduler is closed")
             admitted = []
             pool = self.kv_runtime.page_pool
             while self.queued and len(self.active) < self.max_active:
@@ -134,6 +139,28 @@ class ContinuousBatchScheduler:
             request.status = "cancelled"
             return request
 
+    def close(self):
+        """Release queued and active requests before closing the model runtime."""
+        with self._lock:
+            if self.closed:
+                return
+            self.closed = True
+            errors = []
+            for request in tuple(self.requests.values()):
+                if request.status in {"queued", "active"}:
+                    try:
+                        self.cancel(request.request_id)
+                    except BaseException as error:
+                        errors.append(error)
+            closer = getattr(self.model_runtime, "close", None)
+            if closer is not None:
+                try:
+                    closer()
+                except BaseException as error:
+                    errors.append(error)
+            if errors:
+                raise RuntimeError("batch shutdown failed") from errors[0]
+
     def _cancel_failed(self, chosen, error):
         for item in chosen:
             if item.status != "active":
@@ -146,6 +173,8 @@ class ContinuousBatchScheduler:
 
     def step(self):
         with self._lock:
+            if self.closed:
+                raise RuntimeError("batch scheduler is closed")
             self.admit()
             if not self.active:
                 return {}
