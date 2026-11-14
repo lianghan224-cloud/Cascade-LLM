@@ -17,6 +17,7 @@ DTYPE_BYTES = {
     "float64": 8,
     "int8": 1,
     "uint8": 1,
+    "float8_e4m3fn": 1,
     "int16": 2,
     "int32": 4,
     "int64": 8,

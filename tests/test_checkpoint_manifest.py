@@ -70,6 +70,15 @@ class CheckpointManifestTest(unittest.TestCase):
                 any("unindexed.weight" in item for item in result.errors)
             )
 
+    def test_fp8_e4m3_header_is_read_without_tensor_allocation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model.safetensors"
+            save_file({"layer.weight": torch.ones(3, 5).to(torch.float8_e4m3fn)},
+                      str(path))
+            manifest = CheckpointManifest.from_path(directory)
+            self.assertEqual(manifest.tensors["layer.weight"].dtype, "float8_e4m3fn")
+            self.assertEqual(manifest.tensors["layer.weight"].nbytes, 15)
+
     def test_missing_shard_is_reported_without_tensor_allocation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

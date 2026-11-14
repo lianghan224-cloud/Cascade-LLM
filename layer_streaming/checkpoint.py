@@ -16,6 +16,7 @@ _SAFETENSORS_DTYPES = {
     "F64": "float64",
     "I8": "int8",
     "U8": "uint8",
+    "F8_E4M3": "float8_e4m3fn",
     "I16": "int16",
     "I32": "int32",
     "I64": "int64",
