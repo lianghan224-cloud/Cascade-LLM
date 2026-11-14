@@ -65,3 +65,60 @@ def gated_delta_recurrent_cpu(query, key, value, decay_log, beta,
         current = current + k_t.unsqueeze(-1) * delta.unsqueeze(-2)
         outputs.append((current * q_t.unsqueeze(-1)).sum(dim=-2))
     return torch.stack(outputs, dim=1).to(query.dtype), current
+
+
+def gated_delta_layer_cpu(hidden, weights, *, key_heads, key_width,
+                          value_heads, value_width, conv_state=None,
+                          recurrent_state=None, norm_eps=1e-6):
+    """Tiny text linear-attention layer reference; weights use HF tensor names."""
+    if hidden.ndim != 3 or hidden.shape[1] < 1:
+        raise ValueError("Qwen3.5 hidden shape is invalid")
+    width = hidden.shape[-1]
+    key_size = key_heads * key_width
+    value_size = value_heads * value_width
+    shapes = {
+        "in_proj_qkv.weight": (key_size * 2 + value_size, width),
+        "in_proj_z.weight": (value_size, width),
+        "in_proj_b.weight": (value_heads, width),
+        "in_proj_a.weight": (value_heads, width),
+        "out_proj.weight": (width, value_size),
+        "norm.weight": (value_width,),
+        "A_log": (value_heads,),
+        "dt_bias": (value_heads,),
+    }
+    if min(key_heads, key_width, value_heads, value_width) < 1:
+        raise ValueError("Qwen3.5 head dimensions must be positive")
+    for name, shape in shapes.items():
+        if name not in weights or tuple(weights[name].shape) != shape:
+            raise ValueError("Qwen3.5 {} shape mismatch".format(name))
+    conv_weight = weights.get("conv1d.weight")
+    if (conv_weight is None or conv_weight.ndim != 3
+            or conv_weight.shape[:2] != (key_size * 2 + value_size, 1)):
+        raise ValueError("Qwen3.5 conv1d.weight shape mismatch")
+    projected = F.linear(hidden, weights["in_proj_qkv.weight"])
+    convolved, next_conv = causal_depthwise_conv_cpu(
+        projected, conv_weight[:, 0], conv_state,
+    )
+    q, k, v = convolved.split((key_size, key_size, value_size), dim=-1)
+    batch, tokens, _ = hidden.shape
+    q = q.reshape(batch, tokens, key_heads, key_width)
+    k = k.reshape(batch, tokens, key_heads, key_width)
+    v = v.reshape(batch, tokens, value_heads, value_width)
+    beta = F.linear(hidden, weights["in_proj_b.weight"]).sigmoid()
+    a = F.linear(hidden, weights["in_proj_a.weight"])
+    decay = -weights["A_log"].float().exp() * F.softplus(
+        a.float() + weights["dt_bias"].float(),
+    )
+    heads, next_recurrent = gated_delta_recurrent_cpu(
+        q, k, v, decay, beta, recurrent_state,
+    )
+    gate = F.linear(hidden, weights["in_proj_z.weight"]).reshape(
+        batch, tokens, value_heads, value_width,
+    )
+    normalized = heads.float() * torch.rsqrt(
+        heads.float().square().mean(dim=-1, keepdim=True) + norm_eps,
+    )
+    normalized = normalized * weights["norm.weight"].float() * F.silu(gate.float())
+    output = F.linear(normalized.reshape(batch, tokens, value_size).to(hidden.dtype),
+                      weights["out_proj.weight"])
+    return output, (next_conv, next_recurrent)
