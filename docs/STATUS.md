@@ -16,6 +16,9 @@ not production qualified and is not yet a general-purpose serving system.
   copy-on-write, prefix reuse, rollback, and exact reference routing.
 - MoE building blocks: weight-object catalog, router, dispatch, expert cache,
   and streaming primitives. Dense execution remains on its dense hot path.
+- Experimental `cascade serve` for BF16 untied Llama on CPU single rank or
+  two-rank Gloo PP. Both use the continuous batch scheduler and SSE endpoint.
+  A CUDA single-rank and NCCL PP=2 path is wired but awaits device qualification.
 
 ## Not qualified or incomplete
 
@@ -24,8 +27,9 @@ not production qualified and is not yet a general-purpose serving system.
   INT8 per-channel weights with an explicit W8A16 dequantization fallback;
   activation INT8 execution and real-checkpoint numerics are unverified.
 - Long-running, exclusive-GPU dense qualification at long context lengths.
-- Continuous batching, request admission, cancellation lifecycle, and a
-  long-lived multi-request serving daemon.
+- Real-model and GPU qualification of continuous batching, cancellation,
+  rank failure, and long-lived service operation. DP, EP, TP, and PP>2 service
+  topologies are not connected.
 - Real-checkpoint MoE qualification and measured expert-cache behavior.
 - Real NVMe/GDS KV data plane, production Active Tier behavior, and RGKV
   quality qualification.

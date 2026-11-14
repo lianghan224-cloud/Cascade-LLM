@@ -5,7 +5,7 @@
 | Purpose | Entry | Status |
 | --- | --- | --- |
 | Current capabilities | [Status](STATUS.md) | Single source of current support and qualification state. |
-| Public CLI | `cascade` (`run`, `chat`, `validate`, `benchmark`) | Dispatches to maintained tools in `tools/`; see `cascade --help`. |
+| Public CLI | `cascade` (`run`, `chat`, `validate`, `benchmark`, `serve`) | Dispatches to maintained tools in `tools/`; see `cascade --help`. `serve` is experimental. |
 | Internal validation | `tools/validate_kv_stack.py`, `tools/accept_checkpoint.py` | Development and qualification helpers; run with local fixtures first. |
 | Experimental ablation | `benchmarks/ablate_legacy_kv_cache.py` | Uses `layer_streaming.experimental.KVCacheManager` for historical comparison only. |
 | Historical results | Date-stamped reports in `docs/` and `real_results/` | Evidence for their recorded code, model, and device versions; not current qualification. |

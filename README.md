@@ -26,6 +26,10 @@ models, MoE, active-tier KV, and continuous batching are experimental or
 blocked on real-model qualification; no fallback is presented as a fused or
 qualified result.
 
+`cascade serve` exposes experimental BF16 Llama batching on one CPU process or
+two CPU/Gloo ranks. CUDA single-rank and NCCL PP=2 wiring requires V04/V06
+device qualification before use as a supported service.
+
 ## Quick start
 
 Use Python 3.10 and an NVIDIA CUDA environment. Model weights, local results,
