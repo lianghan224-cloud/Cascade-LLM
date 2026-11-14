@@ -174,7 +174,7 @@ def run_two_rank_gloo_ragged_work_item(
         except Exception:
             transport.send(forward_edge, ActivationMessage(
                 step, 0, transport.next_send[forward_edge], (),
-                torch.empty(0, 1, dtype=torch.long),
+                torch.empty(0, 1, dtype=torch.long, device=transport.device),
             ))
             raise
         send_pipeline_handoff(
@@ -218,7 +218,7 @@ def run_two_rank_gloo_ragged_work_item(
     except Exception:
         transport.send(return_edge, ActivationMessage(
             step, 0, transport.next_send[return_edge], (),
-            torch.empty(0, 1, dtype=torch.long),
+            torch.empty(0, 1, dtype=torch.long, device=transport.device),
         ))
         raise
     finally:
@@ -252,7 +252,7 @@ def sync_two_rank_gloo_cancellations(transport, forward_edge, return_edge,
             raise ValueError("PP cancellation has unknown or repeated request ID")
         transport.send(forward_edge, ActivationMessage(
             step, 1, transport.next_send[forward_edge], ids,
-            torch.tensor(ids, dtype=torch.long).reshape(-1, 1),
+            torch.tensor(ids, dtype=torch.long, device=transport.device).reshape(-1, 1),
         ))
         ack = transport.receive(return_edge, step=step, microbatch=1)
         if (ack.request_ids != ids or ack.payload.shape != (len(ids), 1)
@@ -280,7 +280,7 @@ def sync_two_rank_gloo_cancellations(transport, forward_edge, return_edge,
     if rank.rank == 1:
         transport.send(return_edge, ActivationMessage(
             step, 1, transport.next_send[return_edge], ids,
-            torch.tensor(ids, dtype=torch.long).reshape(-1, 1),
+            torch.tensor(ids, dtype=torch.long, device=transport.device).reshape(-1, 1),
         ))
     return ids
 
@@ -301,7 +301,7 @@ def sync_two_rank_gloo_admissions(transport, forward_edge, return_edge,
         if (len(ids) != len(set(ids)) or any(capacity < 1 for _, capacity in admissions)
                 or not set(ids) <= {state.request_id for state in base.states}):
             raise ValueError("PP admission has invalid request IDs or capacities")
-        payload = torch.tensor(admissions, dtype=torch.long).reshape(-1, 2)
+        payload = torch.tensor(admissions, dtype=torch.long, device=transport.device).reshape(-1, 2)
         transport.send(forward_edge, ActivationMessage(
             step, 2, transport.next_send[forward_edge], ids, payload,
         ))
@@ -335,13 +335,13 @@ def sync_two_rank_gloo_admissions(transport, forward_edge, return_edge,
                 base.runtime.release(state)
             transport.send(return_edge, ActivationMessage(
                 step, 2, transport.next_send[return_edge], ids,
-                torch.full((len(ids), 1), -1, dtype=torch.long),
+                torch.full((len(ids), 1), -1, dtype=torch.long, device=transport.device),
             ))
             raise
         base.states += tuple(created)
         transport.send(return_edge, ActivationMessage(
             step, 2, transport.next_send[return_edge], ids,
-            torch.tensor(ids, dtype=torch.long).reshape(-1, 1),
+            torch.tensor(ids, dtype=torch.long, device=transport.device).reshape(-1, 1),
         ))
     else:
         raise ValueError("rank does not own PP admission")

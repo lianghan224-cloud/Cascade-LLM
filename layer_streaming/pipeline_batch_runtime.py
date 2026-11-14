@@ -18,8 +18,8 @@ class GlooPPBatchRuntime:
 
     def __init__(self, transport, control_edge, forward_edge, return_edge,
                  rank, plan, executor, weights, kv_runtime):
-        if rank.rank != 0 or kv_runtime.device.type != "cpu":
-            raise ValueError("Gloo PP batch runtime requires CPU rank 0")
+        if rank.rank != 0 or kv_runtime.device != transport.device:
+            raise ValueError("PP batch runtime requires rank 0 and matching KV device")
         self.transport = transport
         self.control_edge = control_edge
         self.forward_edge = forward_edge
@@ -29,7 +29,7 @@ class GlooPPBatchRuntime:
         self.executor = executor
         self.weights = weights
         self.kv_runtime = kv_runtime
-        self.device = torch.device("cpu")
+        self.device = transport.device
         self.control_cache = LocalLayerKVCache(
             SimpleNamespace(runtime=kv_runtime, states=()), rank,
         )
@@ -41,7 +41,7 @@ class GlooPPBatchRuntime:
         self.next_step += 1
         self.transport.send(self.control_edge, ActivationMessage(
             0, 0, self.transport.next_send[self.control_edge], (0,),
-            torch.tensor([[opcode, step]], dtype=torch.long),
+            torch.tensor([[opcode, step]], dtype=torch.long, device=self.device),
         ))
         return step
 
@@ -75,9 +75,9 @@ class GlooPPBatchRuntime:
             return run_two_rank_gloo_ragged_work_item(
                 self.transport, self.forward_edge, self.return_edge,
                 self.rank, self.plan, executor, self.weights, step=step,
-                input_ids=torch.tensor([flat_tokens], dtype=torch.long),
-                position_ids=torch.tensor([flat_positions], dtype=torch.long),
-                output_positions=torch.tensor(endpoints, dtype=torch.long),
+                input_ids=torch.tensor([flat_tokens], dtype=torch.long, device=self.device),
+                position_ids=torch.tensor([flat_positions], dtype=torch.long, device=self.device),
+                output_positions=torch.tensor(endpoints, dtype=torch.long, device=self.device),
                 request_ids=request_ids,
             )
         finally:
@@ -92,8 +92,8 @@ class GlooPPBatchRuntime:
 def serve_gloo_pp_batch_rank(transport, control_edge, forward_edge, return_edge,
                              rank, plan, executor, weights, kv_runtime):
     """Process coordinator commands on CPU rank 1 until stop."""
-    if rank.rank != 1 or kv_runtime.device.type != "cpu":
-        raise ValueError("Gloo PP batch worker requires CPU rank 1")
+    if rank.rank != 1 or kv_runtime.device != transport.device:
+        raise ValueError("PP batch worker requires rank 1 and matching KV device")
     control = LocalLayerKVCache(
         SimpleNamespace(runtime=kv_runtime, states=()), rank,
     )

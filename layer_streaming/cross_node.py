@@ -157,11 +157,14 @@ class GlooActivationTransport:
 
     _DTYPES = (torch.float32, torch.float16, torch.bfloat16, torch.int64)
 
-    def __init__(self, edges, max_payload_elements=1_000_000):
+    def __init__(self, edges, max_payload_elements=1_000_000, *, backend="gloo", device="cpu"):
         import torch.distributed as dist
 
-        if not dist.is_initialized() or dist.get_backend() != "gloo":
-            raise RuntimeError("GlooActivationTransport requires an initialized Gloo group")
+        if not dist.is_initialized() or dist.get_backend() != backend:
+            raise RuntimeError("activation transport requires an initialized {} group".format(backend))
+        self.device = torch.device(device)
+        if (backend, self.device.type) not in {("gloo", "cpu"), ("nccl", "cuda")}:
+            raise ValueError("transport backend and tensor device disagree")
         self.dist = dist
         self.edges = frozenset(edges)
         self.max_payload_elements = int(max_payload_elements)
@@ -179,7 +182,7 @@ class GlooActivationTransport:
     def send(self, edge, message):
         self._check(edge, edge.source_rank)
         payload = message.payload
-        if (not isinstance(payload, torch.Tensor) or payload.device.type != "cpu"
+        if (not isinstance(payload, torch.Tensor) or payload.device != self.device
                 or payload.ndim not in {2, 3} or payload.dtype not in self._DTYPES
                 or payload.shape[0] != (1 if message.packed else len(message.request_ids))
                 or (message.packed and (edge.kind != "pp" or not message.request_ids))
@@ -194,8 +197,8 @@ class GlooActivationTransport:
             shape[0], len(message.request_ids), len(shape), shape[1],
             shape[2] if len(shape) == 3 else 1,
             self._DTYPES.index(payload.dtype), int(message.packed),
-        ), dtype=torch.int64)
-        ids = torch.tensor(message.request_ids, dtype=torch.int64)
+        ), dtype=torch.int64, device=self.device)
+        ids = torch.tensor(message.request_ids, dtype=torch.int64, device=self.device)
         self.dist.send(header, dst=edge.target_rank)
         if ids.numel():
             self.dist.send(ids, dst=edge.target_rank)
@@ -205,7 +208,7 @@ class GlooActivationTransport:
 
     def receive(self, edge, *, step, microbatch):
         self._check(edge, edge.target_rank)
-        header = torch.empty(10, dtype=torch.int64)
+        header = torch.empty(10, dtype=torch.int64, device=self.device)
         self.dist.recv(header, src=edge.source_rank)
         got_step, got_microbatch, sequence, count, id_count, ndim, d1, d2, dtype_code, packed = (
             int(item) for item in header
@@ -219,11 +222,11 @@ class GlooActivationTransport:
                 or dtype_code not in range(len(self._DTYPES))
                 or count * d1 * d2 > self.max_payload_elements):
             raise ValueError("invalid or out-of-order activation header")
-        ids = torch.empty(id_count, dtype=torch.int64)
+        ids = torch.empty(id_count, dtype=torch.int64, device=self.device)
         if id_count:
             self.dist.recv(ids, src=edge.source_rank)
         shape = (count, d1) if ndim == 2 else (count, d1, d2)
-        payload = torch.empty(shape, dtype=self._DTYPES[dtype_code])
+        payload = torch.empty(shape, dtype=self._DTYPES[dtype_code], device=self.device)
         if payload.numel():
             self.dist.recv(payload, src=edge.source_rank)
         self.next_receive[edge] += 1
@@ -231,3 +234,10 @@ class GlooActivationTransport:
             got_step, got_microbatch, sequence,
             tuple(int(item) for item in ids), payload, bool(packed),
         )
+
+
+class NCCLActivationTransport(GlooActivationTransport):
+    """The same validated PP frames on rank-local CUDA tensors."""
+
+    def __init__(self, edges, device, max_payload_elements=1_000_000):
+        super().__init__(edges, max_payload_elements, backend="nccl", device=device)
