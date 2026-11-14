@@ -133,6 +133,33 @@ def _rank_worker(rank, init_file, result_queue):
             self_shape = tuple(empty.shape)
             if self_shape != (0, 2, 3):
                 raise AssertionError(self_shape)
+        def fail_second_rank(values, **kwargs):
+            if rank == 1:
+                raise RuntimeError("stage broke")
+            return values
+
+        try:
+            run_two_rank_gloo_batch(
+                batch_transport, edge, return_edge, fail_second_rank,
+                activations[:1] if rank == 0 else None,
+                microbatch_size=1, step=5,
+                request_ids=(20,) if rank == 0 else (),
+            )
+        except RuntimeError as error:
+            expected = "PP remote stage failed" if rank == 0 else "stage broke"
+            if expected not in str(error):
+                raise
+        else:
+            raise AssertionError("PP remote failure was not propagated")
+        retry = run_two_rank_gloo_batch(
+            batch_transport, edge, return_edge,
+            lambda values, **kwargs: values + 1,
+            activations[:1] if rank == 0 else None,
+            microbatch_size=1, step=6,
+            request_ids=(20,) if rank == 0 else (),
+        )
+        if rank == 0:
+            torch.testing.assert_close(retry, activations[:1] + 2)
         result_queue.put((rank, local_result))
     except Exception as error:
         result_queue.put((rank, repr(error)))

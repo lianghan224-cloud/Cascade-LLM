@@ -69,6 +69,8 @@ def run_two_rank_gloo_batch(transport, forward_edge, return_edge, stage,
                 step, index, transport.next_send[forward_edge], ids, output,
             ))
             returned = transport.receive(return_edge, step=step, microbatch=index)
+            if not returned.request_ids:
+                raise RuntimeError("PP remote stage failed")
             if (returned.request_ids != ids or returned.payload.shape != output.shape
                     or returned.payload.dtype != output.dtype):
                 raise ValueError("PP return shape, dtype, or request order changed")
@@ -91,7 +93,14 @@ def run_two_rank_gloo_batch(transport, forward_edge, return_edge, stage,
                 step, index, transport.next_send[return_edge], (), incoming.payload,
             ))
             return None
-        output = stage(incoming.payload, step=step, microbatch=index)
+        try:
+            output = stage(incoming.payload, step=step, microbatch=index)
+        except Exception:
+            transport.send(return_edge, ActivationMessage(
+                step, index, transport.next_send[return_edge], (),
+                incoming.payload[:0],
+            ))
+            raise
         if output.shape != incoming.payload.shape or output.dtype != incoming.payload.dtype:
             raise ValueError("PP remote stage changed activation shape or dtype")
         transport.send(return_edge, ActivationMessage(
