@@ -1,0 +1,45 @@
+"""CPU recurrent core for Qwen3.5 text linear attention."""
+
+import math
+
+import torch
+import torch.nn.functional as F
+
+
+def gated_delta_recurrent_cpu(query, key, value, decay_log, beta,
+                              state=None, *, normalize_qk=True):
+    """Return per-token outputs and a new recurrent state.
+
+    Inputs are projected head tensors; convolution, gates and output projection
+    belong to the enclosing Qwen3.5 layer and are not implemented here.
+    """
+    if (query.ndim != 4 or query.shape != key.shape or value.ndim != 4
+            or query.shape[:2] != value.shape[:2]
+            or value.shape[2] % key.shape[2]
+            or decay_log.shape != value.shape[:3]
+            or beta.shape != value.shape[:3]
+            or query.shape[1] < 1):
+        raise ValueError("gated delta head shapes are invalid")
+    batch, _, value_heads, value_width = value.shape
+    key_width = key.shape[-1]
+    expected_state = (batch, value_heads, key_width, value_width)
+    if state is not None and tuple(state.shape) != expected_state:
+        raise ValueError("gated delta recurrent state shape mismatch")
+    groups = value_heads // key.shape[2]
+    q = query.float().repeat_interleave(groups, dim=2)
+    k = key.float().repeat_interleave(groups, dim=2)
+    if normalize_qk:
+        q = F.normalize(q, dim=-1, eps=1e-6)
+        k = F.normalize(k, dim=-1, eps=1e-6)
+    q = q / math.sqrt(key_width)
+    current = (torch.zeros(expected_state, dtype=torch.float32, device=query.device)
+               if state is None else state.float().clone())
+    outputs = []
+    for index in range(query.shape[1]):
+        q_t, k_t, v_t = q[:, index], k[:, index], value[:, index].float()
+        current = current * decay_log[:, index].float().exp()[..., None, None]
+        remembered = (current * k_t.unsqueeze(-1)).sum(dim=-2)
+        delta = (v_t - remembered) * beta[:, index].float().unsqueeze(-1)
+        current = current + k_t.unsqueeze(-1) * delta.unsqueeze(-2)
+        outputs.append((current * q_t.unsqueeze(-1)).sum(dim=-2))
+    return torch.stack(outputs, dim=1).to(query.dtype), current
