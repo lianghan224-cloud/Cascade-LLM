@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from time import perf_counter
 from types import SimpleNamespace
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +28,7 @@ from layer_streaming.cross_node import (  # noqa: E402
 from layer_streaming.checkpoint import CheckpointManifest  # noqa: E402
 from layer_streaming.kv import PagedKVRuntime  # noqa: E402
 from layer_streaming.parallel_topology import (  # noqa: E402
-    load_rank_host_arena, load_rank_weight_tensors, plan_pipeline_ranks,
+    load_rank_host_arena, plan_pipeline_ranks,
 )
 from layer_streaming.pipeline_batch_runtime import (  # noqa: E402
     GlooPPBatchRuntime, serve_gloo_pp_batch_rank,
@@ -144,6 +145,7 @@ def main(argv=None):
         parser.error("single mode requires a plain Python process")
     if args.mode == "pp2" and os.environ.get("LOCAL_RANK") not in ("0", "1"):
         parser.error("pp2 requires torchrun --nproc_per_node=2")
+    started = perf_counter()
     rank_id = int(os.environ["LOCAL_RANK"]) if args.mode == "pp2" else 0
     rank = ranks[rank_id]
     device = torch.device("{}:{}".format(args.device, rank_id)) if args.device == "cuda" else torch.device("cpu")
@@ -167,16 +169,29 @@ def main(argv=None):
             edges = (control, forward, backward)
             transport = (NCCLActivationTransport(edges, device) if args.device == "cuda"
                          else GlooActivationTransport(edges))
+        arena, host, arena_seconds, fill_seconds = load_rank_host_arena(
+            args.checkpoint, plan, rank,
+            pinned=args.device == "cuda" and args.host_arena == "pinned",
+        )
+        resident_started = perf_counter()
         if args.device == "cuda":
-            arena, host, _, _ = load_rank_host_arena(
-                args.checkpoint, plan, rank, pinned=args.host_arena == "pinned",
-            )
             resident = Resident({name: tensor.to(
                 device, non_blocking=args.host_arena == "pinned",
             ) for name, tensor in host.items()}, device)
             torch.cuda.synchronize(device)
         else:
-            resident = Resident(load_rank_weight_tensors(args.checkpoint, plan, rank), device)
+            resident = Resident(host, device)
+        resident_seconds = perf_counter() - resident_started
+
+        def report_startup():
+            print(json.dumps({"event": "service_startup", "rank": rank_id,
+                              "device": args.device, "timings_seconds": {
+                                  "arena_allocation": arena_seconds,
+                                  "checkpoint_fill": fill_seconds,
+                                  "resident_load": resident_seconds,
+                                  "runtime_ready": perf_counter() - started,
+                              }}), flush=True)
+
         with PagedKVRuntime(
             layer_count=rank.layer_stop - rank.layer_start,
             num_query_heads=config.num_attention_heads,
@@ -192,6 +207,7 @@ def main(argv=None):
             try:
                 with torch.inference_mode():
                     if rank_id == 1:
+                        report_startup()
                         serve_gloo_pp_batch_rank(
                             transport, control, forward, backward,
                             rank, plan, executor, resident, manager,
@@ -216,6 +232,7 @@ def main(argv=None):
                                 StreamingBatchService(scheduler, tokenizer),
                                 host=args.host, port=args.port,
                             )
+                            report_startup()
                             print("{} {} SSE listening on {}:{}".format(
                                 args.device, args.mode, args.host, server.server_port,
                             ), flush=True)
@@ -228,11 +245,16 @@ def main(argv=None):
                             scheduler.close()
             finally:
                 executor.close()
+                print(json.dumps({"event": "service_shutdown", "rank": rank_id,
+                                  "kv_allocated_pages": manager.page_pool.allocated_pages}),
+                      flush=True)
     finally:
         if "resident" in locals():
             resident.clear()
         if "arena" in locals():
             del arena
+        if "host" in locals():
+            host.clear()
         if args.mode == "pp2" and dist.is_initialized():
             dist.destroy_process_group()
         if args.device == "cuda":
