@@ -25,3 +25,20 @@ Set `CHECKPOINT` to an already downloaded, revision-pinned local directory and `
 | V07 | `.venv/bin/python -m unittest discover -s tests -p 'test_cross_node.py'` and advanced metadata preflight | On 2 nodes × 4 GPUs first, then 16/32 ranks, verify network links, operator availability, state ownership, weight layout and per-rank capacity before generation. DeepSeek V2-Lite/V3 and Qwen3.5 currently fail the capability gate before weight allocation; implementation and numerical qualification are pending. BW1000 and NVMe need separate backend checks. Pass only after cross-node numerical, recovery, capacity and stability records exist. |
 
 Use an installed Wheel environment's Python when validating the installed package. Do not infer support from CPU fixtures or metadata acceptance.
+
+## Startup and staging comparisons added to V01, V02 and V06
+
+V01 uses the same revision-pinned checkpoint, prompt, granularity, slot count, prefetch depth and batch size for both stores. Run separate processes after recording the filesystem cache state. Label a run `cold` only when both checkpoint data and process state are cold; label an OS-cache-warm new process `warm`; measure `steady` from repeated tokens in the same loaded runtime. Keep each run's effective policy and report path.
+
+```bash
+.venv/bin/cascade run --checkpoint "$CHECKPOINT" --prompt "$PROMPT" --max-new-tokens 16 --granularity matrix_group --slots 2 --prefetch-depth 2 --weight-store full_pinned --output "$RESULTS/v01-full-pinned.json"
+.venv/bin/cascade run --checkpoint "$CHECKPOINT" --prompt "$PROMPT" --max-new-tokens 16 --granularity matrix_group --slots 2 --prefetch-depth 2 --weight-store pinned_staging --output "$RESULTS/v01-staging.json"
+```
+
+Compare `timings.load_time_seconds` with `timings.startup_breakdown_seconds` (arena allocation, checkpoint fill, resident load, runtime ready and first token). The legacy load field remains checkpoint fill only. Compare `pipeline.h2d_bytes` under its existing transformer-only meaning and `pipeline.total_inference_h2d_bytes` across transformer, embedding and LM Head. Inspect `pipeline.pageable_to_pinned_copy_bytes`, staging timeline, LM Head copy/wait, ready-queue empty wait, GPU copy/compute timeline, peak CPU pinned/pageable bytes and GPU memory. Pass the comparison when numerical output matches at the chosen tolerance and all timings/bytes have the documented scope; performance ranking is a measured result, not a gate.
+
+V02 runs the same MoE request trace with cache hits, cold expert misses and queued misses. For each route record cache state, expert IDs, pageable→pinned bytes/time, expert H2D bytes/time, queue wait, compute, output, cancellation and cleanup. Compare per-token timelines and report whether CPU copy, H2D or compute lies on the critical path. A public real-model MoE runner remains pending.
+
+V06 repeats load/unload cycles and observes concurrent instances at a declared count and memory budget. Record process RSS, pinned bytes, GPU allocated/reserved/peak bytes, queue depth and post-close residuals per cycle. Use a fixed checkpoint and input. Pass when output remains correct and resources return to the declared baseline tolerance after every close. Real-model service startup and the multi-instance harness remain pending.
+
+Only after those timelines identify a bottleneck should the next change target asynchronous LM Head staging, NUMA placement or a different buffer count; rerun the same cases after any change.
