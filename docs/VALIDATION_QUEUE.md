@@ -26,6 +26,8 @@ Set `CHECKPOINT` to an already downloaded, revision-pinned local directory and `
 
 Use an installed Wheel environment's Python when validating the installed package. Do not infer support from CPU fixtures or metadata acceptance.
 
+For the M2.2 two-rank CPU service smoke, create a tiny local BF16 checkpoint with `tools/create_tiny_llama_checkpoint.py`, then run `.venv/bin/torchrun --standalone --nproc_per_node=2 tools/serve_gloo_pp_cpu.py --checkpoint "$CHECKPOINT" --port 8000`. POST `{"request_id":1,"prompt_tokens":[1,4],"sampling":{"top_k":3,"max_new_tokens":2}}` to `/v1/generate`; require HTTP 200, two `token` events and one `done` event. Send SIGINT to rank 0; both ranks should exit 0. This command is CPU Gloo only and does not qualify the V04/V06 device cases.
+
 ## Startup and staging comparisons added to V01, V02 and V06
 
 V01 uses the same revision-pinned checkpoint, prompt, granularity, slot count, prefetch depth and batch size for both stores. Run separate processes after recording the filesystem cache state. Label a run `cold` only when both checkpoint data and process state are cold; label an OS-cache-warm new process `warm`; measure `steady` from repeated tokens in the same loaded runtime. Keep each run's effective policy and report path.
