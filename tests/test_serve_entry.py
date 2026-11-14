@@ -35,6 +35,15 @@ class ServeEntryTest(unittest.TestCase):
             self.assertEqual(report["scheduler"]["max_batch_size"], 3)
             self.assertEqual(report["ranks"][0]["layers"], [0, 2])
             self.assertGreater(report["ranks"][0]["host_weight_bytes"], 0)
+            self.assertEqual(report["capability"], "cpu_reference")
+            self.assertEqual(report["ranks"][0]["kv_capacity_bytes"],
+                             2 * 32 * 16 * 2 * 4 * 2 * 2)
+            self.assertEqual(report["ranks"][0]["total_planned_bytes"],
+                             report["ranks"][0]["host_weight_bytes"]
+                             + report["ranks"][0]["kv_capacity_bytes"])
+            with redirect_stderr(StringIO()), redirect_stdout(StringIO()), self.assertRaises(SystemExit):
+                main(["--checkpoint", str(checkpoint), "--plan-only",
+                      "--page-count", "300000"])
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 main(["--checkpoint", str(checkpoint), "--plan-only", "--ep", "2"])
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):

@@ -94,19 +94,33 @@ def main(argv=None):
         plan.weights.values(), allow_extra=True,
     ).raise_for_error()
     ranks = plan_pipeline_ranks(plan, tuple("cpu:{}".format(i) for i in range(world_size)))
-    if any(rank.host_weight_bytes > 128 * 1024 * 1024 for rank in ranks):
-        parser.error("CPU Gloo PP fixture is limited to 128 MiB per rank")
+    kv_bytes = [
+        (rank.layer_stop - rank.layer_start) * args.page_count * args.page_size
+        * config.num_key_value_heads * (config.hidden_size // config.num_attention_heads)
+        * torch.tensor([], dtype=torch.bfloat16).element_size() * 2
+        for rank in ranks
+    ]
+    if any(rank.host_weight_bytes + kv > 128 * 1024 * 1024
+           for rank, kv in zip(ranks, kv_bytes)):
+        parser.error("CPU service weight and KV capacity exceeds 128 MiB per rank")
     if args.plan_only:
         print(json.dumps({
             "mode": args.mode, "device": args.device,
+            "capability": "cpu_reference",
+            "checkpoint": str(args.checkpoint.resolve()),
             "topology": {"dp": args.dp, "pp": world_size, "ep": args.ep, "tp": args.tp},
             "scheduler": {"max_queued": args.max_queued, "max_active": args.max_active,
                           "prefill_chunk_tokens": args.prefill_chunk_tokens,
                           "max_batch_size": args.max_batch_size},
+            "kv": {"page_count": args.page_count, "page_size": args.page_size,
+                   "capacity_tokens_per_request": args.page_count * args.page_size},
             "ranks": [{"rank": rank.rank, "layers": [rank.layer_start, rank.layer_stop],
                        "host_weight_bytes": rank.host_weight_bytes,
                        "resident_weight_bytes": rank.resident_weight_bytes,
-                       "kv_layers": list(rank.kv_layer_ids)} for rank in ranks],
+                       "kv_capacity_bytes": kv,
+                       "total_planned_bytes": rank.host_weight_bytes + kv,
+                       "kv_layers": list(rank.kv_layer_ids)}
+                      for rank, kv in zip(ranks, kv_bytes)],
         }, indent=2), flush=True)
         return
     if args.mode == "single" and "WORLD_SIZE" in os.environ:
