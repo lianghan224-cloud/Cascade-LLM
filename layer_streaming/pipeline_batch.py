@@ -164,16 +164,26 @@ def run_two_rank_gloo_ragged_work_item(
             raise ValueError("PP KV request order changed")
         endpoints = tuple(int(item) for item in output_positions)
         lengths = tuple(end - start for start, end in zip((-1,) + endpoints[:-1], endpoints))
-        executor.kv_cache.set_work_item(lengths)
-        state = run_rank_cpu_stage(
-            rank, plan, executor, weights, input_ids=input_ids,
-            position_ids=position_ids, output_positions=output_positions,
-        )
+        try:
+            executor.kv_cache.set_work_item(lengths)
+            state = run_rank_cpu_stage(
+                rank, plan, executor, weights, input_ids=input_ids,
+                position_ids=position_ids, output_positions=output_positions,
+            )
+            handoff = pack_pipeline_handoff(state, request_ids)
+        except Exception:
+            transport.send(forward_edge, ActivationMessage(
+                step, 0, transport.next_send[forward_edge], (),
+                torch.empty(0, 1, dtype=torch.long),
+            ))
+            raise
         send_pipeline_handoff(
-            transport, forward_edge, pack_pipeline_handoff(state, request_ids),
+            transport, forward_edge, handoff,
             step=step, microbatch=0,
         )
         values = transport.receive(return_edge, step=step, microbatch=0)
+        if not values.request_ids:
+            raise RuntimeError("PP remote model stage failed")
         indices = transport.receive(return_edge, step=step, microbatch=0)
         if (values.request_ids != request_ids or indices.request_ids != request_ids
                 or values.payload.ndim != 2 or indices.payload.shape != values.payload.shape
@@ -191,15 +201,22 @@ def run_two_rank_gloo_ragged_work_item(
     lengths = tuple(end - start for start, end in zip((-1,) + endpoints[:-1], endpoints))
     if tuple(state.request_id for state in executor.kv_cache.states) != handoff.request_ids:
         raise ValueError("remote PP KV request order changed")
-    executor.kv_cache.set_work_item(lengths)
-    state = run_rank_cpu_stage(
-        rank, plan, executor, weights,
-        state=unpack_pipeline_handoff(handoff, handoff.request_ids),
-    )
-    values = state.topk_values.squeeze(0).contiguous()
-    indices = state.topk_indices.squeeze(0).contiguous()
-    if values.ndim != 2 or values.shape[0] != len(handoff.request_ids):
-        raise ValueError("remote PP result shape changed")
+    try:
+        executor.kv_cache.set_work_item(lengths)
+        state = run_rank_cpu_stage(
+            rank, plan, executor, weights,
+            state=unpack_pipeline_handoff(handoff, handoff.request_ids),
+        )
+        values = state.topk_values.squeeze(0).contiguous()
+        indices = state.topk_indices.squeeze(0).contiguous()
+        if values.ndim != 2 or values.shape[0] != len(handoff.request_ids):
+            raise ValueError("remote PP result shape changed")
+    except Exception:
+        transport.send(return_edge, ActivationMessage(
+            step, 0, transport.next_send[return_edge], (),
+            torch.empty(0, 1, dtype=torch.long),
+        ))
+        raise
     sequence = transport.next_send[return_edge]
     transport.send(return_edge, ActivationMessage(
         step, 0, sequence, handoff.request_ids, values,

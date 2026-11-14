@@ -264,6 +264,8 @@ def send_pipeline_handoff(transport, edge, handoff, *, step, microbatch):
 def receive_pipeline_handoff(transport, edge, *, step, microbatch):
     """Publish a handoff only after both frames pass shape/order checks."""
     hidden = transport.receive(edge, step=step, microbatch=microbatch)
+    if not hidden.request_ids and not hidden.packed:
+        raise RuntimeError("PP source stage failed")
     positions = transport.receive(edge, step=step, microbatch=microbatch)
     if (hidden.request_ids != positions.request_ids
             or hidden.packed != positions.packed

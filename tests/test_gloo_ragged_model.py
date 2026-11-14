@@ -155,6 +155,68 @@ def _run_rank(rank_id, init_file, results):
                     )
                     if tuple(state.request_id for state in cache.states) != (7, 11):
                         raise AssertionError("PP admission retry or cancellation failed")
+                    failing_key = (
+                        "model.layers.0.self_attn.q_proj.weight" if rank_id == 0
+                        else "model.layers.1.self_attn.q_proj.weight"
+                    )
+                    if rank_id == 1:
+                        missing = resident.pop(failing_key)
+                    try:
+                        run_two_rank_gloo_ragged_work_item(
+                            transport, forward, backward, rank, plan,
+                            executor, resident, step=5,
+                            **(dict(
+                                input_ids=torch.tensor([[10, 11]]),
+                                position_ids=torch.tensor([[3, 2]]),
+                                output_positions=torch.tensor([0, 1]),
+                                request_ids=(7, 11),
+                            ) if rank_id == 0 else {}),
+                        )
+                    except (RuntimeError, KeyError) as error:
+                        if rank_id == 0 and "PP remote model stage failed" not in str(error):
+                            raise
+                    else:
+                        raise AssertionError("remote model failure was not propagated")
+                    if rank_id == 1:
+                        resident[failing_key] = missing
+                    sync_two_rank_gloo_cancellations(
+                        transport, forward, backward, rank, cache, step=5,
+                        request_ids=(7, 11) if rank_id == 0 else (),
+                    )
+                    if cache.states:
+                        raise AssertionError("failed PP requests retained KV")
+                    if rank_id == 0:
+                        cache.cache.states += (manager.create_request(16, request_id=20),)
+                    sync_two_rank_gloo_admissions(
+                        transport, forward, backward, rank, cache, step=6,
+                        admissions=((20, 16),) if rank_id == 0 else (),
+                    )
+                    if rank_id == 0:
+                        missing = resident.pop(failing_key)
+                    try:
+                        run_two_rank_gloo_ragged_work_item(
+                            transport, forward, backward, rank, plan,
+                            executor, resident, step=7,
+                            **(dict(
+                                input_ids=torch.tensor([[1]]),
+                                position_ids=torch.tensor([[0]]),
+                                output_positions=torch.tensor([0]),
+                                request_ids=(20,),
+                            ) if rank_id == 0 else {}),
+                        )
+                    except (RuntimeError, KeyError) as error:
+                        if rank_id == 1 and "PP source stage failed" not in str(error):
+                            raise
+                    else:
+                        raise AssertionError("source model failure was not propagated")
+                    if rank_id == 0:
+                        resident[failing_key] = missing
+                    sync_two_rank_gloo_cancellations(
+                        transport, forward, backward, rank, cache, step=7,
+                        request_ids=(20,) if rank_id == 0 else (),
+                    )
+                    if cache.states:
+                        raise AssertionError("source failure retained KV")
             finally:
                 cache.close()
                 executor.close()
