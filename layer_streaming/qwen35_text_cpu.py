@@ -37,6 +37,8 @@ def run_qwen35_text_tower_cpu(hidden, config, tensors, state, *, cos, sin):
             hidden, weights, kind=kind, attention_args=args,
             cos=cos, sin=sin, state=state.values.get(layer),
             norm_eps=float(_value(text, "rms_norm_eps", 1e-6)),
+            moe_top_k=(_value(text, "num_experts_per_tok")
+                       if _value(config, "model_type") == "qwen3_5_moe" else None),
         )
     state.commit(state.step, updates)
     return hidden
