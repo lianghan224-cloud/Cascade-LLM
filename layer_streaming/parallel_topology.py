@@ -289,14 +289,17 @@ def receive_pipeline_handoff(transport, edge, *, step, microbatch):
     )
 
 
-def run_rank_cpu_stage(rank, plan, executor, weights, *, state=None, input_ids=None):
+def run_rank_cpu_stage(rank, plan, executor, weights, *, state=None, input_ids=None,
+                       position_ids=None, output_positions=None):
     """Exercise a rank's global layer units with an existing model executor."""
     # shortcut: direct CPU weight map only; use rank-local runtime slots for GPU transport.
     if rank.rank == 0:
         if state is not None or input_ids is None:
             raise ValueError("first pipeline rank requires input IDs")
-        state = executor.begin(input_ids)
-    elif state is None or input_ids is not None:
+        state = executor.begin(input_ids, position_ids=position_ids,
+                               output_positions=output_positions)
+    elif (state is None or input_ids is not None or position_ids is not None
+          or output_positions is not None):
         raise ValueError("later pipeline ranks require activation state")
     if state.layer_values:
         raise ValueError("pipeline handoff cannot contain partial layer state")
