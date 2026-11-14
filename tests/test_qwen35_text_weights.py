@@ -103,11 +103,40 @@ class Qwen35TextWeightsTest(unittest.TestCase):
     def test_unknown_model_and_bad_dimensions_rejected(self):
         config = tiny_config()
         with self.assertRaisesRegex(ValueError, "requires qwen3_5"):
-            qwen35_text_weight_shapes(dict(config, model_type="qwen3_5_moe"))
+            qwen35_text_weight_shapes(dict(config, model_type="unknown"))
         bad = tiny_config()
         bad["text_config"]["linear_key_head_dim"] = 0
         with self.assertRaisesRegex(ValueError, "linear_key_head_dim"):
             qwen35_text_weight_shapes(bad)
+
+    def test_packed_moe_headers(self):
+        config = tiny_config()
+        config["model_type"] = "qwen3_5_moe"
+        config["text_config"].update(num_experts=3, num_experts_per_tok=2,
+                                     moe_intermediate_size=2,
+                                     shared_expert_intermediate_size=3)
+        del config["text_config"]["intermediate_size"]
+        shapes = qwen35_text_weight_shapes(config)
+        prefix = "model.language_model.layers.0.mlp."
+        self.assertEqual(shapes[prefix + "experts.gate_up_proj"], (3, 4, 4))
+        self.assertEqual(shapes[prefix + "experts.down_proj"], (3, 4, 2))
+        self.assertEqual(shapes[prefix + "shared_expert_gate.weight"], (1, 4))
+        self.assertNotIn(prefix + "gate_proj.weight", shapes)
+        tensors = {name: torch.zeros(shape, dtype=torch.bfloat16)
+                   for name, shape in shapes.items()}
+        with TemporaryDirectory() as directory:
+            shard = Path(directory) / "model.safetensors"
+            save_file(tensors, str(shard))
+            result = preflight_qwen35_text_checkpoint(directory, config)
+            self.assertEqual(result["tensor_count"], len(shapes))
+            tensors[prefix + "experts.down_proj"] = torch.zeros(3, 4, 3,
+                                                                 dtype=torch.bfloat16)
+            save_file(tensors, str(shard))
+            with self.assertRaisesRegex(ValueError, "experts.down_proj shape"):
+                preflight_qwen35_text_checkpoint(directory, config)
+        config["text_config"]["num_experts_per_tok"] = 4
+        with self.assertRaisesRegex(ValueError, "top-k exceeds"):
+            qwen35_text_weight_shapes(config)
 
 
 if __name__ == "__main__":

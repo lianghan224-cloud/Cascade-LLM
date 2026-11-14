@@ -1,4 +1,4 @@
-"""Metadata-only Qwen3.5 dense text tensor map; execution remains gated."""
+"""Metadata-only Qwen3.5 text tensor maps; execution remains gated."""
 
 import torch
 
@@ -8,9 +8,10 @@ from .specs import normalize_dtype
 
 
 def qwen35_text_weight_shapes(config):
-    """Map the dense text tower's exact safetensors keys to shapes."""
-    if _value(config, "model_type") != "qwen3_5":
-        raise ValueError("Qwen3.5 text mapping requires qwen3_5")
+    """Map dense or packed MoE text safetensors keys to shapes."""
+    model_type = _value(config, "model_type")
+    if model_type not in {"qwen3_5", "qwen3_5_moe"}:
+        raise ValueError("Qwen3.5 text mapping requires qwen3_5 or qwen3_5_moe")
     advanced_model_requirements(config)
     text = _value(config, "text_config") or config
 
@@ -21,7 +22,7 @@ def qwen35_text_weight_shapes(config):
         return value
 
     hidden = positive("hidden_size")
-    intermediate = positive("intermediate_size")
+    intermediate = positive("intermediate_size") if model_type == "qwen3_5" else None
     vocab = positive("vocab_size")
     shapes = {
         "model.language_model.embed_tokens.weight": (vocab, hidden),
@@ -34,10 +35,29 @@ def qwen35_text_weight_shapes(config):
         shapes.update({
             prefix + "input_layernorm.weight": (hidden,),
             prefix + "post_attention_layernorm.weight": (hidden,),
-            prefix + "mlp.gate_proj.weight": (intermediate, hidden),
-            prefix + "mlp.up_proj.weight": (intermediate, hidden),
-            prefix + "mlp.down_proj.weight": (hidden, intermediate),
         })
+        if model_type == "qwen3_5":
+            shapes.update({
+                prefix + "mlp.gate_proj.weight": (intermediate, hidden),
+                prefix + "mlp.up_proj.weight": (intermediate, hidden),
+                prefix + "mlp.down_proj.weight": (hidden, intermediate),
+            })
+        else:
+            experts = positive("num_experts")
+            width = positive("moe_intermediate_size")
+            shared = positive("shared_expert_intermediate_size")
+            top_k = positive("num_experts_per_tok")
+            if top_k > experts:
+                raise ValueError("Qwen3.5 MoE top-k exceeds expert count")
+            shapes.update({
+                prefix + "mlp.gate.weight": (experts, hidden),
+                prefix + "mlp.experts.gate_up_proj": (experts, 2 * width, hidden),
+                prefix + "mlp.experts.down_proj": (experts, hidden, width),
+                prefix + "mlp.shared_expert.gate_proj.weight": (shared, hidden),
+                prefix + "mlp.shared_expert.up_proj.weight": (shared, hidden),
+                prefix + "mlp.shared_expert.down_proj.weight": (hidden, shared),
+                prefix + "mlp.shared_expert_gate.weight": (1, hidden),
+            })
         if kind == "linear_attention":
             key_heads = positive("linear_num_key_heads")
             key_width = positive("linear_key_head_dim")
