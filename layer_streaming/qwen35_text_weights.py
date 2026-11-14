@@ -140,5 +140,5 @@ def qwen35_text_layer_weights(tensors, config, layer):
             local = local[len("linear_attn."):]
         elif local.startswith("self_attn."):
             local = local[len("self_attn."):]
-        result[local] = tensor
+        result[local] = tensor.float()
     return result

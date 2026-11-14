@@ -61,6 +61,18 @@ class Qwen35TextTowerCPUTest(unittest.TestCase):
                 cos=cos[:, :1], sin=sin[:, :1],
             )
 
+    def test_bf16_checkpoint_tensors_execute_in_cpu_reference(self):
+        config = tiny_config()
+        weights = {name: torch.randn(shape).to(torch.bfloat16)
+                   for name, shape in qwen35_text_weight_shapes(config).items()}
+        hidden = torch.randn(1, 2, 4).to(torch.bfloat16)
+        output = run_qwen35_text_tower_cpu(
+            hidden, config, weights, request_state(),
+            cos=torch.ones(1, 2, 2), sin=torch.zeros(1, 2, 2),
+        )
+        self.assertEqual(output.dtype, torch.float32)
+        self.assertTrue(torch.isfinite(output).all())
+
 
 if __name__ == "__main__":
     unittest.main()

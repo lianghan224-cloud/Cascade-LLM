@@ -10,6 +10,7 @@ from .qwen35_text_weights import qwen35_text_layer_weights
 
 def run_qwen35_text_tower_cpu(hidden, config, tensors, state, *, cos, sin):
     """Execute text layers and publish all recurrent/KV updates together."""
+    hidden = hidden.float()
     text = _value(config, "text_config") or config
     kinds = tuple(_value(text, "layer_types"))
     if state.closed:
