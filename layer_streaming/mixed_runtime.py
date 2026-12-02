@@ -354,7 +354,7 @@ class MixedDtypeRuntime:
             submit_copy=self._submit_copy,
         )
 
-    def _run_without_prefetch(self, compute_unit, state, units):
+    def _run_without_prefetch(self, compute_unit, state, units=None):
         """Execute source preparation, H2D, and compute strictly in series."""
 
         source_wait_ms = 0.0
@@ -362,7 +362,7 @@ class MixedDtypeRuntime:
         last_free = None
         reuse_counts = [0] * self.slot_count
         started = time.perf_counter()
-        for index, unit in enumerate(units):
+        for index, unit in enumerate(self.streamed_units if units is None else units):
             if last_free is not None:
                 last_free.synchronize()
             source_started = time.perf_counter()
@@ -617,7 +617,10 @@ class MixedDtypeRuntime:
             event_pair[1].record(self.compute_stream)
         return state
 
-    def run(self, compute_unit, state, units=None):
+    def run(self, compute_unit, state):
+        return self.run_units(compute_unit, state)
+
+    def run_units(self, compute_unit, state, units=None):
         if self._closed:
             raise RuntimeError("runtime is closed")
         if units is None:

@@ -15,11 +15,11 @@ class RuntimeUnitSelectionTest(unittest.TestCase):
         runtime.resident_units = ()
         runtime.streamed_units = ()
         state = object()
-        self.assertIs(runtime.run(lambda *_: None, state, units=()), state)
+        self.assertIs(runtime.run_units(lambda *_: None, state, units=()), state)
         with self.assertRaisesRegex(ValueError, "unique planned units"):
-            runtime.run(lambda *_: None, state, units=(unit, unit))
+            runtime.run_units(lambda *_: None, state, units=(unit, unit))
         with self.assertRaisesRegex(ValueError, "unique planned units"):
-            runtime.run(lambda *_: None, state,
+            runtime.run_units(lambda *_: None, state,
                         units=(SimpleNamespace(unit_id="expert-1"),))
 
 

@@ -188,7 +188,7 @@ class OlmoeStreamingEngine:
         if self.closed or executor is not self.executor:
             raise RuntimeError("OLMoE engine is closed or executor changed")
         for layer, units in enumerate(self.attention_units):
-            state = self.runtime.run(executor, state, units=units)
+            state = self.runtime.run_units(executor, state, units=units)
             residual = state.hidden_states
             normalized = _rms_norm(
                 residual,
