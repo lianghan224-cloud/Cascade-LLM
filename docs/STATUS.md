@@ -17,7 +17,7 @@ not production qualified and is not yet a general-purpose serving system.
 - MoE building blocks: weight-object catalog, router, dispatch, expert cache,
   and streaming primitives. Dense execution remains on its dense hot path.
 - Experimental `cascade serve` for BF16 untied Llama on CPU single rank or
-  N-rank Gloo PP. PP=2/3 tiny HTTP generation passes; N=4/8 have topology
+  N-rank Gloo PP. PP=2/3/4 tiny HTTP generation passes; N=8 has topology
   fixtures only. CUDA single-rank and NCCL N-rank paths use rank-local bounded
   staging and slots, with device qualification pending.
 - `cascade run --device cpu` provides an explicit local HF reference for tiny

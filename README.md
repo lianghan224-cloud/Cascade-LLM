@@ -27,7 +27,7 @@ blocked on real-model qualification; no fallback is presented as a fused or
 qualified result.
 
 `cascade serve` exposes experimental BF16 Llama batching on one CPU process or
-N CPU/Gloo PP ranks. Tiny PP=2/3 HTTP generation passes; CUDA single-rank and
+N CPU/Gloo PP ranks. Tiny PP=2/3/4 HTTP generation passes; CUDA single-rank and
 NCCL N-rank streaming paths require device qualification. `cascade run
 --device cpu` exposes a local HF reference for Llama and OLMoE. OLMoE CUDA
 streaming is wired for one card and remains unqualified on real devices. See

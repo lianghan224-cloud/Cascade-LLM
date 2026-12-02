@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ServePP3IntegrationTest(unittest.TestCase):
-    def test_two_and_three_rank_tiny_generation(self):
-        for count in (2, 3):
+    def test_two_three_and_four_rank_tiny_generation(self):
+        for count in (2, 3, 4):
             with self.subTest(ranks=count):
                 self._run(count)
 
@@ -30,7 +30,7 @@ class ServePP3IntegrationTest(unittest.TestCase):
                                OMP_NUM_THREADS="2", MKL_NUM_THREADS="2")
             subprocess.run([
                 sys.executable, str(ROOT / "tools/create_tiny_llama_checkpoint.py"),
-                "--output", str(checkpoint), "--layers", "3",
+                "--output", str(checkpoint), "--layers", str(max(3, count)),
                 "--hidden-size", "16", "--intermediate-size", "32",
                 "--vocab-size", "32", "--max-context", "128",
             ], check=True, cwd=ROOT, env=environment, capture_output=True)
@@ -42,7 +42,8 @@ class ServePP3IntegrationTest(unittest.TestCase):
                 "--nproc_per_node={}".format(count),
                 str(ROOT / "tools/serve_gloo_pp_cpu.py"),
                 "--checkpoint", str(checkpoint), "--mode", "pp", "--pp", str(count),
-                "--layer-counts", "1,2" if count == 2 else "1,1,1",
+                "--layer-counts", "1,2" if count == 2 else
+                ",".join("1" for _ in range(count)),
                 "--port", str(port),
             ]
             with tempfile.TemporaryFile(mode="w+t") as log:

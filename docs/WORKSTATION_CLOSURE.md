@@ -78,7 +78,7 @@ Metadata acceptance does not qualify real checkpoint numerics.
 
 | Architecture and path | CPU status | Device status |
 | --- | --- | --- |
-| Llama BF16 Dense single, batch and N-rank PP streaming | tiny CPU and PP=2/3 Gloo pass | CUDA/NCCL and real weights pending |
+| Llama BF16 Dense single, batch and N-rank PP streaming | tiny CPU and PP=2/3/4 Gloo pass | CUDA/NCCL and real weights pending |
 | Qwen3 Dense | adapter/tiny CPU operator checks | public streaming execution not yet qualified |
 | OLMoE BF16/FP16 single-card | public CPU reference and B=1/4 equation pass; GPU call wired | CUDA/real model pending |
 | Mixtral, Qwen3-MoE | adapter and Expert fixture only | public execution blocked; F1 |
