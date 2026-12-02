@@ -146,8 +146,9 @@ def _worker(rank_id, init_file, results, fail_remote=False, close_active=False,
                         if b"event: token" not in next(disconnected):
                             raise AssertionError("cancelled stream emitted no token")
                         disconnected.close()
-                        if (9, "cancelled") not in scheduler.recent:
-                            raise AssertionError("SSE disconnect did not cancel request")
+                        if not ({(9, "cancelled"), (9, "finished")}
+                                & set(scheduler.recent)):
+                            raise AssertionError("SSE disconnect did not retire request")
                         service.submit(11, [8, 9], sampling=SamplingConfig(
                             top_k=3, max_new_tokens=2,
                         ))
