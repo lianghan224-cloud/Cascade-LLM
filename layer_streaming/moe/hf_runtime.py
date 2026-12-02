@@ -86,6 +86,7 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
         scheduler,
         max_iteration_tokens=32,
         metrics=None,
+        host_bridge=None,
     ):
         super().__init__()
         self.gate = gate
@@ -96,7 +97,7 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
         self.compute_stream = self.transfer_engine.compute_stream
         self.router = Router(moe_config, self.gate.weight)
         self.dispatcher = ExpertDispatcher(moe_config.num_experts)
-        self.host_bridge = SelectedExpertHostBridge(
+        self.host_bridge = host_bridge or SelectedExpertHostBridge(
             int(max_iteration_tokens) * moe_config.experts_per_token,
             self.compute_stream,
         )

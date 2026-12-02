@@ -145,6 +145,34 @@ class OlmoeEnginePlanTest(unittest.TestCase):
                 self.assertEqual(budget.gpu_expert_cache_bytes, 0)
                 self.assertGreater(budget.gpu_expert_temporary_bytes, 0)
                 self.assertGreater(budget.host_pinned_bytes, 0)
+                self.assertEqual(budget.host_bridge_bytes,
+                                 batch * config.num_experts_per_tok * 8)
+                self.assertGreater(budget.gpu_router_bytes, 0)
+                self.assertGreater(budget.gpu_dispatch_bytes, 0)
+                self.assertGreater(budget.gpu_expert_work_bytes, 0)
+                self.assertGreaterEqual(
+                    budget.gpu_activation_bytes,
+                    budget.gpu_router_bytes + budget.gpu_dispatch_bytes
+                    + budget.gpu_expert_work_bytes,
+                )
+                self.assertEqual(budget.gpu_total_bytes,
+                                 budget.gpu_resident_bytes + budget.gpu_dense_slot_bytes
+                                 + budget.gpu_expert_cache_bytes
+                                 + budget.gpu_expert_temporary_bytes
+                                 + runtime_plan.workspace_bytes + budget.gpu_kv_bytes
+                                 + budget.gpu_activation_bytes)
+        _, _, small = plan_olmoe_streaming(config, policy,
+                                            max_batch_tokens=1, **options)
+        _, _, large = plan_olmoe_streaming(config, policy,
+                                            max_batch_tokens=4, **options)
+        self.assertGreater(large.gpu_activation_bytes, small.gpu_activation_bytes)
+        self.assertGreater(large.host_pinned_bytes, small.host_pinned_bytes)
+        with self.assertRaisesRegex(ValueError, "GPU slots, Experts"):
+            plan_olmoe_streaming(config, policy, max_batch_tokens=4,
+                                 **{**options, "gpu_budget_bytes": large.gpu_total_bytes - 1})
+        with self.assertRaisesRegex(ValueError, "pinned staging"):
+            plan_olmoe_streaming(config, policy, max_batch_tokens=4,
+                                 **{**options, "pinned_budget_bytes": large.host_pinned_bytes - 1})
         with self.assertRaisesRegex(ValueError, "GPU slots, Experts"):
             plan_olmoe_streaming(config, policy, max_batch_tokens=4,
                                  **{**options, "gpu_budget_bytes": 1})

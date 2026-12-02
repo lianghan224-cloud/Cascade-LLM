@@ -13,7 +13,7 @@ from ..llama31 import Llama31DecodeExecutor, _rms_norm
 from ..specs import DTYPE_BYTES
 from .adapters import OlmoeModelAdapter
 from .cache import ExpertCache, UnifiedResidentWeightBudget
-from .hf_runtime import StreamingOlmoeSparseMoeBlock
+from .hf_runtime import SelectedExpertHostBridge, StreamingOlmoeSparseMoeBlock
 from .residency import ExpertKey, ExpertResidencyManager
 from .runtime import ExpertScheduler, ExpertTransferEngine
 
@@ -29,7 +29,11 @@ class OlmoeStreamingBudget:
     gpu_expert_cache_bytes: int
     gpu_expert_temporary_bytes: int
     gpu_kv_bytes: int
+    gpu_router_bytes: int
+    gpu_dispatch_bytes: int
+    gpu_expert_work_bytes: int
     gpu_activation_bytes: int
+    host_bridge_bytes: int
     gpu_total_bytes: int
 
     def as_dict(self):
@@ -67,9 +71,11 @@ def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens
     vocab_staging = (max_batch_tokens * row_bytes
                      + (policy.slot_count * plan.vocab.chunk_bytes
                         if policy.cpu_weight_mode == "pinned_staging" else 0))
+    assignments = max_batch_tokens * sidecar.moe_config.experts_per_token
+    bridge_bytes = assignments * 8
     pinned = ((policy.slot_count * runtime_plan.slot_bytes
                if policy.cpu_weight_mode == "pinned_staging" else plan.host_arena_bytes)
-              + vocab_staging)
+              + vocab_staging + bridge_bytes)
     pageable = plan.host_arena_bytes if policy.cpu_weight_mode == "pinned_staging" else 0
     load_temp = max((spec.storage_nbytes for spec in plan.weights.values()
                      if spec.alias_of is None), default=0)
@@ -77,13 +83,29 @@ def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens
     dense_slots = policy.slot_count * (runtime_plan.slot_bytes + plan.workspace_bytes)
     kv = (plan.geometry.num_hidden_layers * math.ceil(max_context_tokens / 16) * 16
           * plan.geometry.num_key_value_heads * plan.geometry.head_dim * 2 * 2)
-    activation = max_batch_tokens * plan.geometry.hidden_size * 4 * 2
+    element_bytes = DTYPE_BYTES[plan.weights[plan.vocab.embedding_name].compute_dtype]
+    hidden = plan.geometry.hidden_size
+    intermediate = sidecar.moe_config.expert_intermediate_size
+    expert_count = sidecar.moe_config.num_experts
+    router = max_batch_tokens * expert_count * (element_bytes + 4)
+    # Top-k, stable sort, inverse permutation, bucket indices and weights coexist.
+    dispatch = assignments * (12 * 8 + 4 * element_bytes) + (3 * expert_count + 1) * 8
+    # Dispatch, gathered input, outputs and weighted combine can outlive a wave.
+    expert_work = (assignments * (5 * hidden + 4 * intermediate) * element_bytes
+                   + max_batch_tokens * hidden * element_bytes)
+    attention_live = (max_batch_tokens *
+                      (plan.geometry.num_attention_heads +
+                       2 * plan.geometry.num_key_value_heads) *
+                      plan.geometry.head_dim * element_bytes)
+    activation = (max_batch_tokens * hidden * element_bytes * 4
+                  + attention_live + router + dispatch + expert_work)
     total = (plan.resident_bytes + dense_slots + expert_cache_bytes
              + largest_expert + plan.workspace_bytes + kv + activation
              + safety_margin_bytes)
     budget = OlmoeStreamingBudget(
         pageable, pinned, load_temp, host_total, plan.resident_bytes, dense_slots,
-        expert_cache_bytes, largest_expert, kv, activation, total,
+        expert_cache_bytes, largest_expert, kv, router, dispatch,
+        expert_work, activation, bridge_bytes, total,
     )
     if pinned > pinned_budget_bytes:
         raise ValueError("OLMoE pinned staging exceeds budget")
@@ -171,10 +193,15 @@ class OlmoeStreamingEngine:
                 self.expert_transfer,
                 lambda key: self.sidecar.expert_unit(key.layer_id, key.expert_id),
             )
+            host_bridge = SelectedExpertHostBridge(
+                max_batch_tokens * self.sidecar.moe_config.experts_per_token,
+                self.runtime.compute_stream,
+            )
             self.blocks = tuple(StreamingOlmoeSparseMoeBlock(
                 SimpleNamespace(weight=self.resident[self.sidecar.router_names_by_layer[layer]]),
                 self.sidecar.moe_config, layer, self.scheduler,
                 max_iteration_tokens=max_batch_tokens,
+                host_bridge=host_bridge,
             ) for layer in range(config.num_hidden_layers))
             self.attention_units = tuple(
                 tuple(unit for unit in self.plan.units if unit.layer_id == layer)
