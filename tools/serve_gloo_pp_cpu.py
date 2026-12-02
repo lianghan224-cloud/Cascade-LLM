@@ -38,6 +38,9 @@ from layer_streaming.parallel_topology import (  # noqa: E402
 from layer_streaming.pipeline_batch_runtime import (  # noqa: E402
     GlooPPBatchRuntime, serve_gloo_pp_batch_rank,
 )
+from layer_streaming.pipeline_n_runtime import (  # noqa: E402
+    PipelineBatchRuntime, pipeline_edges, serve_pipeline_batch_rank,
+)
 from layer_streaming.service import StreamingBatchService, make_http_server  # noqa: E402
 
 
@@ -69,7 +72,10 @@ def main(argv=None):
     parser.add_argument("--page-count", type=int, default=32)
     parser.add_argument("--page-size", type=int, default=16)
     parser.add_argument("--top-k", type=int, default=10)
-    parser.add_argument("--mode", choices=("single", "pp2"), default="pp2")
+    parser.add_argument("--mode", choices=("single", "pp2", "pp"), default="pp2")
+    parser.add_argument("--pp", type=int, default=2)
+    parser.add_argument("--devices", help="Comma-separated physical devices in rank order")
+    parser.add_argument("--layer-counts", help="Comma-separated layer counts in rank order")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--host-arena", choices=("pageable", "pinned"), default="pageable")
     parser.add_argument("--safety-margin-mib", type=int)
@@ -103,20 +109,22 @@ def main(argv=None):
     if args.device == "cpu" and args.safety_margin_mib is not None:
         parser.error("safety margin applies only to CUDA")
     safety_margin_mib = 1024 if args.safety_margin_mib is None else args.safety_margin_mib
-    if args.device == "cuda" and args.mode == "pp2" and safety_margin_mib < 1024:
+    if args.device == "cuda" and args.mode != "single" and safety_margin_mib < 1024:
         parser.error("NCCL PP requires at least 1024 MiB free-memory safety margin")
     if (args.dp, args.ep, args.tp) != (1, 1, 1):
         parser.error("service supports DP=EP=TP=1 only; other topology is not connected")
-    world_size = 1 if args.mode == "single" else 2
+    world_size = 1 if args.mode == "single" else 2 if args.mode == "pp2" else args.pp
+    if world_size < 1 or (args.mode == "pp" and world_size < 2):
+        parser.error("PP requires at least two ranks")
     if not args.plan_only and int(os.environ.get("WORLD_SIZE", "1")) != world_size:
         parser.error("{} requires {} process(es)".format(args.mode, world_size))
     metadata = json.loads((args.checkpoint / "config.json").read_text(encoding="utf-8"))
     if metadata.get("model_type") != "llama":
         parser.error("CPU Gloo PP requires a Llama checkpoint")
     config = LlamaConfig.from_pretrained(args.checkpoint, local_files_only=True)
-    if (config.num_hidden_layers < 2 or config.torch_dtype != torch.bfloat16
+    if (config.num_hidden_layers < world_size or config.torch_dtype != torch.bfloat16
             or config.tie_word_embeddings or args.top_k > config.vocab_size):
-        parser.error("CPU Gloo PP requires untied BF16 Llama with at least two layers")
+        parser.error("service requires untied BF16 Llama with at least one layer per rank")
     plan = LlamaModelAdapter().build_execution_plan(
         config, ExecutionPolicy(
             vocab_chunk_bytes=(args.vocab_chunk_mib * 1024 ** 2
@@ -131,8 +139,17 @@ def main(argv=None):
     CheckpointManifest.from_path(args.checkpoint, aliases=plan.aliases).validate(
         plan.weights.values(), allow_extra=True,
     ).raise_for_error()
-    ranks = plan_pipeline_ranks(plan, tuple("{}:{}".format(args.device, i)
-                                            for i in range(world_size)))
+    devices = (tuple(args.devices.split(",")) if args.devices else
+               tuple("{}:{}".format(args.device, i) for i in range(world_size)))
+    if (len(devices) != world_size or len(set(devices)) != world_size
+            or any(not item.startswith(args.device + ":") for item in devices)):
+        parser.error("--devices must list one unique device per PP rank")
+    try:
+        layer_counts = (tuple(int(item) for item in args.layer_counts.split(","))
+                        if args.layer_counts else None)
+        ranks = plan_pipeline_ranks(plan, devices, layer_counts)
+    except ValueError as error:
+        parser.error(str(error))
     kv_bytes = [
         (rank.layer_stop - rank.layer_start) * args.page_count * args.page_size
         * config.num_key_value_heads * (config.hidden_size // config.num_attention_heads)
@@ -184,14 +201,14 @@ def main(argv=None):
         return
     if args.mode == "single" and "WORLD_SIZE" in os.environ:
         parser.error("single mode requires a plain Python process")
-    if args.mode == "pp2" and os.environ.get("LOCAL_RANK") not in ("0", "1"):
-        parser.error("pp2 requires torchrun --nproc_per_node=2")
-    if args.mode == "pp2" and os.environ.get("RANK") != os.environ["LOCAL_RANK"]:
-        parser.error("pp2 service requires both ranks on the same node")
+    if args.mode != "single" and os.environ.get("LOCAL_RANK") not in tuple(map(str, range(world_size))):
+        parser.error("PP requires torchrun with one local process per rank")
+    if args.mode != "single" and os.environ.get("RANK") != os.environ["LOCAL_RANK"]:
+        parser.error("PP service requires all ranks on one node")
     started = perf_counter()
-    rank_id = int(os.environ["LOCAL_RANK"]) if args.mode == "pp2" else 0
+    rank_id = int(os.environ["LOCAL_RANK"]) if args.mode != "single" else 0
     rank = ranks[rank_id]
-    device = torch.device("{}:{}".format(args.device, rank_id)) if args.device == "cuda" else torch.device("cpu")
+    device = torch.device(rank.device) if args.device == "cuda" else torch.device("cpu")
     if args.device == "cuda":
         torch.cuda.set_device(device)
         free_bytes, _ = torch.cuda.mem_get_info(device)
@@ -204,7 +221,7 @@ def main(argv=None):
         heartbeat_stop = None
         heartbeat_thread = None
         control_store = None
-        if args.mode == "pp2":
+        if args.mode != "single":
             dist.init_process_group("nccl" if args.device == "cuda" else "gloo",
                                     init_method="env://",
                                     timeout=timedelta(seconds=args.work_timeout_seconds))
@@ -222,12 +239,11 @@ def main(argv=None):
 
                 heartbeat_thread = Thread(target=send_heartbeat, daemon=True)
                 heartbeat_thread.start()
-        control = CrossNodeEdge("pp_control", 0, 1, "local", "local")
-        forward = CrossNodeEdge("pp", 0, 1, "local", "local")
-        backward = CrossNodeEdge("pp_result", 1, 0, "local", "local")
+        controls, acks, forwards, backward = (pipeline_edges(world_size)
+                                              if world_size > 1 else ((), (), (), None))
         transport = None
-        if args.mode == "pp2":
-            edges = (control, forward, backward)
+        if args.mode != "single":
+            edges = controls + acks + forwards + (backward,)
             transport = (NCCLActivationTransport(edges, device) if args.device == "cuda"
                          else GlooActivationTransport(edges))
         def report_startup():
@@ -283,22 +299,26 @@ def main(argv=None):
                 streaming_runtime = None
             try:
                 with torch.inference_mode():
-                    if rank_id == 1:
+                    if rank_id > 0:
                         report_startup()
-                        serve_gloo_pp_batch_rank(
-                            transport, control, forward, backward,
+                        failures = serve_pipeline_batch_rank(
+                            transport, controls, acks, forwards, backward,
                             rank, execution_plan, executor, resident, manager,
                             control_store=control_store,
                             idle_lease_seconds=args.idle_lease_seconds,
                             streaming_runtime=streaming_runtime,
                         )
+                        if failures:
+                            print(json.dumps({"event": "pp_worker_failures",
+                                              "rank": rank_id,
+                                              "failures": failures}), flush=True)
                     else:
-                        runtime = (GlooPPBatchRuntime(
-                            transport, control, forward, backward,
+                        runtime = (PipelineBatchRuntime(
+                            transport, controls, acks, forwards, backward,
                             rank, execution_plan, executor, resident, manager,
                             control_store=control_store,
                             streaming_runtime=streaming_runtime,
-                        ) if args.mode == "pp2" else
+                        ) if args.mode != "single" else
                             streaming_runtime if streaming_runtime is not None
                             else LocalBatchRuntime(plan, resident))
                         scheduler = ContinuousBatchScheduler(
@@ -347,7 +367,7 @@ def main(argv=None):
             del arena
         if "host" in locals():
             host.clear()
-        if args.mode == "pp2" and dist.is_initialized():
+        if args.mode != "single" and dist.is_initialized():
             dist.destroy_process_group()
         if args.device == "cuda":
             torch.cuda.empty_cache()

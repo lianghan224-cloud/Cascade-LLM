@@ -104,9 +104,9 @@ class GlooPPBatchRuntime:
 
 
 def wait_for_command(store, step, *, lease_seconds=30, clock=monotonic,
-                     pause=sleep):
+                     pause=sleep, key_prefix="cascade:command:"):
     """Poll the store during idle time; only an announced command starts a recv."""
-    key = "cascade:command:{}".format(step)
+    key = "{}{}".format(key_prefix, step)
     last_beat = None
     last_change = clock()
     while not store.check([key]):
