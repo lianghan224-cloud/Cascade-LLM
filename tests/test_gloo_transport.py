@@ -36,6 +36,12 @@ def _rank_worker(rank, init_file, result_queue):
         edge = CrossNodeEdge("pp", 0, 1, "node-a", "node-b")
         transport = GlooActivationTransport((edge,))
         if rank == 0:
+            dist.send(torch.tensor([0, 0, 0, 1, 4097, 2, 4, 1, 0, 0],
+                                   dtype=torch.int64), dst=1)
+            rejected = torch.empty(1, dtype=torch.int64)
+            dist.recv(rejected, src=1)
+            if rejected.item() != 0:
+                raise AssertionError("oversized ID header was accepted")
             with unittest.TestCase().assertRaisesRegex(ValueError, "invalid"):
                 transport.send(edge, ActivationMessage(
                     0, 0, 0, (1,), torch.empty(1, 2_200_000, dtype=torch.float32),
@@ -62,6 +68,8 @@ def _rank_worker(rank, init_file, result_queue):
             ))
             local_result = "sent"
         else:
+            with unittest.TestCase().assertRaisesRegex(ValueError, "byte budget"):
+                transport.receive(edge, step=0, microbatch=0)
             empty = transport.receive(edge, step=0, microbatch=0)
             full = transport.receive(edge, step=0, microbatch=1)
             handoff = receive_pipeline_handoff(transport, edge, step=1, microbatch=0)

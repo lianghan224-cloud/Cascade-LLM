@@ -216,6 +216,10 @@ class GlooActivationTransport:
         ), dtype=torch.int64, device=self.device)
         ids = torch.tensor(message.request_ids, dtype=torch.int64, device=self.device)
         self.dist.send(header, dst=edge.target_rank)
+        acknowledgement = torch.empty(1, dtype=torch.int64, device=self.device)
+        self.dist.recv(acknowledgement, src=edge.target_rank)
+        if int(acknowledgement[0]) != 1:
+            raise ValueError("activation header rejected by receiving rank")
         if ids.numel():
             self.dist.send(ids, dst=edge.target_rank)
         if payload.numel():
@@ -229,20 +233,24 @@ class GlooActivationTransport:
         got_step, got_microbatch, sequence, count, id_count, ndim, d1, d2, dtype_code, packed = (
             int(item) for item in header
         )
-        if (got_step != step or got_microbatch != microbatch
+        valid = not (got_step != step or got_microbatch != microbatch
                 or sequence != self.next_receive[edge]
                 or count < 0 or id_count < 0 or ndim not in {2, 3} or d1 < 1 or d2 < 1
                 or packed not in {0, 1}
                 or count != (1 if packed else id_count)
                 or (packed and (edge.kind != "pp" or id_count == 0))
                 or dtype_code not in range(len(self._DTYPES))
-                or id_count > self.max_request_ids):
-            raise ValueError("invalid or out-of-order activation header")
-        payload_elements = count * d1 * d2
-        if (payload_elements * torch.tensor([], dtype=self._DTYPES[dtype_code]).element_size()
-                > self.max_payload_bytes or
-                (self.max_payload_elements is not None
-                 and payload_elements > self.max_payload_elements)):
+                or id_count > self.max_request_ids)
+        payload_elements = count * d1 * d2 if valid else 0
+        valid = valid and (
+            payload_elements * torch.tensor([], dtype=self._DTYPES[dtype_code]).element_size()
+            <= self.max_payload_bytes and
+            (self.max_payload_elements is None
+             or payload_elements <= self.max_payload_elements)
+        )
+        self.dist.send(torch.tensor([int(valid)], dtype=torch.int64, device=self.device),
+                       dst=edge.source_rank)
+        if not valid:
             raise ValueError("activation payload exceeds negotiated byte budget")
         ids = torch.empty(id_count, dtype=torch.int64, device=self.device)
         if id_count:

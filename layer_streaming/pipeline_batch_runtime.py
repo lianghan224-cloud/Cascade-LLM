@@ -65,6 +65,11 @@ class GlooPPBatchRuntime:
 
     def run_batch_work_item(self, executor, request_ids, tokens, positions):
         lengths = tuple(len(item) for item in tokens)
+        if len(request_ids) > self.transport.max_request_ids:
+            raise ValueError("PP work item exceeds activation request ID budget")
+        hidden_bytes = sum(lengths) * self.plan.geometry.hidden_size * 4
+        if hidden_bytes > self.transport.max_payload_bytes:
+            raise ValueError("PP work item exceeds activation byte budget; reduce prefill chunk")
         flat_tokens = tuple(token for item in tokens for token in item)
         flat_positions = tuple(position for item in positions for position in item)
         endpoints = tuple(sum(lengths[:index + 1]) - 1 for index in range(len(lengths)))
