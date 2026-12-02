@@ -128,12 +128,21 @@ class PipelineTopologyTest(unittest.TestCase):
         local, budget = plan_dense_rank_budget(plan, rank, config, **options)
         self.assertLess(budget.gpu_weight_bytes, local.host_arena_bytes)
         self.assertGreater(budget.host_pinned_bytes, 0)
+        self.assertEqual(budget.host_total_bytes,
+                         budget.host_pageable_bytes + budget.host_pinned_bytes
+                         + budget.host_load_temp_bytes)
+        self.assertEqual(budget.gpu_weight_bytes,
+                         budget.gpu_resident_bytes + budget.gpu_transfer_slots_bytes
+                         + budget.gpu_workspace_bytes)
         with self.assertRaisesRegex(ValueError, "GPU weight slots"):
             plan_dense_rank_budget(plan, rank, config,
                                    **{**options, "gpu_weight_budget_bytes": 1})
         with self.assertRaisesRegex(ValueError, "pinned staging"):
             plan_dense_rank_budget(plan, rank, config,
                                    **{**options, "pinned_budget_bytes": 1})
+        with self.assertRaisesRegex(ValueError, "host arena"):
+            plan_dense_rank_budget(plan, rank, config,
+                                   **{**options, "host_budget_bytes": 1})
 
     def test_rank_loads_only_owned_tensors_after_metadata_validation(self):
         plan = LlamaModelAdapter().build_execution_plan(

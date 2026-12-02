@@ -19,6 +19,11 @@ from .specs import DTYPE_BYTES
 class DenseRankBudget:
     host_pageable_bytes: int
     host_pinned_bytes: int
+    host_load_temp_bytes: int
+    host_total_bytes: int
+    gpu_resident_bytes: int
+    gpu_transfer_slots_bytes: int
+    gpu_workspace_bytes: int
     gpu_weight_bytes: int
     gpu_kv_bytes: int
     gpu_activation_bytes: int
@@ -77,7 +82,8 @@ def open_dense_streaming_resources(resources, plan, checkpoint, device, *,
 
 def plan_dense_rank_budget(plan, rank, config, *, slots, page_count, page_size,
                            max_batch_tokens, gpu_weight_budget_bytes,
-                           pinned_budget_bytes, gpu_free_bytes=None,
+                           pinned_budget_bytes, host_budget_bytes=None,
+                           gpu_free_bytes=None,
                            safety_margin_bytes=0):
     """Reject impossible minimum slots before any host or GPU allocation."""
     local = slice_pipeline_execution_plan(plan, rank)
@@ -95,18 +101,27 @@ def plan_dense_rank_budget(plan, rank, config, *, slots, page_count, page_size,
         pinned += max_batch_tokens * plan.geometry.hidden_size * DTYPE_BYTES[embedding.storage_dtype]
     if head is not None and plan.vocab.stream_lm_head:
         pinned += slots * plan.vocab.chunk_bytes
-    gpu_weight = local.resident_bytes + slots * (local.slot_bytes + local.workspace_bytes)
+    resident = local.resident_bytes
+    transfer = slots * local.slot_bytes
+    workspace = slots * local.workspace_bytes
+    gpu_weight = resident + transfer + workspace
     kv = ((rank.layer_stop - rank.layer_start) * page_count * page_size
           * config.num_key_value_heads
           * (config.hidden_size // config.num_attention_heads) * 2 * 2)
     activation = max_batch_tokens * config.hidden_size * 4 * 2
     total = gpu_weight + kv + activation + int(safety_margin_bytes)
-    budget = DenseRankBudget(local.host_arena_bytes, pinned, gpu_weight,
-                             kv, activation, total)
+    loading_temp = max((spec.storage_nbytes for spec in local.weights.values()
+                        if spec.alias_of is None), default=0)
+    host_total = local.host_arena_bytes + pinned + loading_temp
+    budget = DenseRankBudget(local.host_arena_bytes, pinned, loading_temp,
+                             host_total, resident, transfer, workspace,
+                             gpu_weight, kv, activation, total)
     if gpu_weight > gpu_weight_budget_bytes:
         raise ValueError("rank GPU weight slots exceed configured weight budget")
     if pinned > pinned_budget_bytes:
         raise ValueError("rank pinned staging exceeds configured pinned budget")
+    if host_budget_bytes is not None and host_total > host_budget_bytes:
+        raise ValueError("rank host arena, staging and checkpoint temporary exceed host budget")
     if gpu_free_bytes is not None and total > gpu_free_bytes:
         raise ValueError("rank GPU planned total exceeds free memory")
     return local, budget
@@ -118,13 +133,15 @@ class DenseRankStreamingEngine:
     def __init__(self, config, checkpoint, plan, rank, device, kv_runtime, *,
                  slots, prefetch_depth, top_k, max_batch_tokens,
                  page_count, page_size, gpu_weight_budget_bytes,
-                 pinned_budget_bytes, gpu_free_bytes=None,
+                 pinned_budget_bytes, host_budget_bytes=None,
+                 gpu_free_bytes=None,
                  safety_margin_bytes=0):
         self.local_plan, self.budget = plan_dense_rank_budget(
             plan, rank, config, slots=slots, page_count=page_count,
             page_size=page_size, max_batch_tokens=max_batch_tokens,
             gpu_weight_budget_bytes=gpu_weight_budget_bytes,
-            pinned_budget_bytes=pinned_budget_bytes, gpu_free_bytes=gpu_free_bytes,
+            pinned_budget_bytes=pinned_budget_bytes,
+            host_budget_bytes=host_budget_bytes, gpu_free_bytes=gpu_free_bytes,
             safety_margin_bytes=safety_margin_bytes,
         )
         self.device = torch.device(device)

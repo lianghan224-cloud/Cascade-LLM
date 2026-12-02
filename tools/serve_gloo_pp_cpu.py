@@ -91,6 +91,7 @@ def main(argv=None):
     parser.add_argument("--vocab-chunk-mib", type=int, default=4)
     parser.add_argument("--gpu-weight-budget-mib", type=int, default=1024)
     parser.add_argument("--pinned-budget-mib", type=int, default=512)
+    parser.add_argument("--host-budget-mib", type=int, default=1048576)
     parser.add_argument("--work-timeout-seconds", type=int, default=10)
     parser.add_argument("--idle-lease-seconds", type=int, default=30)
     parser.add_argument("--plan-only", action="store_true")
@@ -99,7 +100,7 @@ def main(argv=None):
             args.max_active, args.prefill_chunk_tokens, args.max_batch_size,
             args.work_timeout_seconds, args.idle_lease_seconds,
             args.slots, args.vocab_chunk_mib, args.gpu_weight_budget_mib,
-            args.pinned_budget_mib) < 1
+            args.pinned_budget_mib, args.host_budget_mib) < 1
             or args.prefetch_depth < 0
             or (args.safety_margin_mib is not None and args.safety_margin_mib < 0)
             or not 0 <= args.port <= 65535):
@@ -168,6 +169,7 @@ def main(argv=None):
                 max_batch_tokens=args.max_batch_size * args.prefill_chunk_tokens,
                 gpu_weight_budget_bytes=args.gpu_weight_budget_mib * 1024 ** 2,
                 pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
+                host_budget_bytes=args.host_budget_mib * 1024 ** 2,
                 safety_margin_bytes=safety_margin_mib * 1024 ** 2,
             )
             rank_budgets.append(budget)
@@ -273,6 +275,7 @@ def main(argv=None):
                     page_count=args.page_count, page_size=args.page_size,
                     gpu_weight_budget_bytes=args.gpu_weight_budget_mib * 1024 ** 2,
                     pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
+                    host_budget_bytes=args.host_budget_mib * 1024 ** 2,
                     gpu_free_bytes=free_bytes,
                     safety_margin_bytes=safety_margin_mib * 1024 ** 2,
                 )
