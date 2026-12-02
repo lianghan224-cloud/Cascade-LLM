@@ -126,7 +126,7 @@ def _worker(rank_id, init_file, results, fail_remote=False, close_active=False,
                             events = list(service.stream(7))
                             if len(events) != 1 or b"event: error" not in events[0]:
                                 raise AssertionError("remote model failure did not end SSE")
-                            if (scheduler.requests[7].status != "cancelled"
+                            if ((7, "cancelled") not in scheduler.recent
                                     or runtime.control_cache.states):
                                 raise AssertionError("remote failure retained coordinator KV")
                             runtime.close()
@@ -146,7 +146,7 @@ def _worker(rank_id, init_file, results, fail_remote=False, close_active=False,
                         if b"event: token" not in next(disconnected):
                             raise AssertionError("cancelled stream emitted no token")
                         disconnected.close()
-                        if scheduler.requests[9].status != "cancelled":
+                        if (9, "cancelled") not in scheduler.recent:
                             raise AssertionError("SSE disconnect did not cancel request")
                         service.submit(11, [8, 9], sampling=SamplingConfig(
                             top_k=3, max_new_tokens=2,
@@ -158,9 +158,7 @@ def _worker(rank_id, init_file, results, fail_remote=False, close_active=False,
                             if (sum(b"event: token" in item for item in events) != count
                                     or b"event: done" not in events[-1]):
                                 raise AssertionError("PP SSE token or done count changed")
-                        if any(item.status != "finished" for item in (
-                            scheduler.requests[7], scheduler.requests[11],
-                        )):
+                        if not {(7, "finished"), (11, "finished")} <= set(scheduler.recent):
                             raise AssertionError("PP requests did not finish")
                         if runtime.control_cache.states:
                             raise AssertionError("coordinator retained PP KV references")

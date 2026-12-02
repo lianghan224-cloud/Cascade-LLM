@@ -1,6 +1,7 @@
 """Minimal SSE gateway over the existing batch scheduler contract."""
 
 import json
+from collections import deque
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Empty, Queue
@@ -16,19 +17,27 @@ def sse_event(event, value):
 
 
 class StreamingBatchService:
+    """Request IDs increase for this service lifetime, so late cancels cannot hit a new request."""
+
     def __init__(self, scheduler, tokenizer=None):
         self.scheduler = scheduler
         self.tokenizer = tokenizer
         self.streams = {}
         self.generated = {}
         self.completed = set()
+        self.cleanup_errors = deque(maxlen=64)
+        self.last_request_id = None
         self.lock = RLock()
 
     def submit(self, request_id, prompt_tokens, **kwargs):
         with self.lock:
+            request_id = int(request_id)
+            if self.last_request_id is not None and request_id <= self.last_request_id:
+                raise ValueError("stream request IDs must increase within one service instance")
             if request_id in self.streams:
                 raise ValueError("duplicate stream request ID")
             request = self.scheduler.submit(request_id, prompt_tokens, **kwargs)
+            self.last_request_id = request_id
             self.streams[request_id] = Queue()
             self.generated[request_id] = []
             return request
@@ -113,12 +122,20 @@ class StreamingBatchService:
                     terminal = True
                     break
         finally:
-            if not terminal:
-                self.cancel(request_id)
-            with self.lock:
-                self.streams.pop(request_id, None)
-                self.generated.pop(request_id, None)
-                self.completed.discard(request_id)
+            try:
+                if not terminal:
+                    self.cancel(request_id)
+            finally:
+                with self.lock:
+                    self.streams.pop(request_id, None)
+                    self.generated.pop(request_id, None)
+                    self.completed.discard(request_id)
+                    retire = getattr(self.scheduler, "retire", None)
+                    if retire is not None:
+                        try:
+                            retire(request_id)
+                        except RuntimeError as error:
+                            self.cleanup_errors.append((request_id, str(error)))
 
     def stream(self, request_id):
         events = self.events(request_id)

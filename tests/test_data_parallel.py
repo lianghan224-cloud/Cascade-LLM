@@ -35,6 +35,9 @@ class DataParallelTest(unittest.TestCase):
         self.assertEqual(pool.cancel(0).status, "cancelled")
         self.assertEqual(kv[0].released, [0])
         self.assertEqual(kv[1].released, [])
+        self.assertEqual(pool.retire(0), "cancelled")
+        self.assertNotIn(0, pool.owners)
+        self.assertNotIn(0, pool.replicas[0].requests)
 
     def test_one_replica_failure_does_not_cancel_other(self):
         pool, kv = self.replicas()

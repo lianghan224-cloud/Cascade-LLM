@@ -49,6 +49,7 @@ class ContinuousBatchScheduler:
         self.queued = deque()
         self.active = deque()
         self.requests = {}
+        self.recent = deque(maxlen=64)
         self._lock = threading.RLock()
         self.closed = False
 
@@ -147,6 +148,21 @@ class ContinuousBatchScheduler:
                 return request
             request.status = "cancelled"
             return request
+
+    def retire(self, request_id):
+        """Forget a terminal request after its consumer has read done/error."""
+        with self._lock:
+            request = self.requests[int(request_id)]
+            if request.status not in {"finished", "cancelled"}:
+                raise RuntimeError("cannot retire an active batch request")
+            del self.requests[request.request_id]
+            self.recent.append((request.request_id, request.status))
+            request.prompt = ()
+            request.generated.clear()
+            request.state = None
+            request.generator = None
+            request.pending_token = None
+            return request.status
 
     def close(self):
         """Release queued and active requests before closing the model runtime."""

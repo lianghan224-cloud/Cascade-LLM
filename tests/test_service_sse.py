@@ -46,7 +46,8 @@ class SSEServiceTest(unittest.TestCase):
             stream = service.stream(2)
             self.assertIn(b"event: token", next(stream))
             stream.close()
-        self.assertEqual(service.scheduler.requests[2].status, "cancelled")
+        self.assertNotIn(2, service.scheduler.requests)
+        self.assertIn((2, "cancelled"), service.scheduler.recent)
         self.assertEqual(kv.released, [1, 2])
 
     def test_terminal_chat_and_offline_batch_share_scheduler(self):
@@ -102,6 +103,31 @@ class SSEServiceTest(unittest.TestCase):
                 service.collect(4)
         self.assertEqual(kv.released, [4])
         self.assertEqual(service.streams, {})
+
+    def test_terminal_retirement_bounds_history_across_many_requests(self):
+        service, kv = self.service()
+        config = SamplingConfig(top_k=1, max_new_tokens=1)
+
+        def work(executor, runtime, request_ids, tokens, positions):
+            for state, submitted in zip(executor.kv_cache.states, tokens):
+                state.sequence_length += len(submitted)
+            return {request_id: (torch.tensor([2.0, 1.0]), torch.tensor([5, 2]))
+                    for request_id in request_ids}
+
+        with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+            for request_id in range(1, 1001):
+                service.submit(request_id, [1], sampling=config)
+                if request_id % 4 == 0:
+                    service.cancel(request_id)
+                events = list(service.events(request_id))
+                self.assertEqual(events[-1][0], "done")
+        self.assertEqual(service.scheduler.requests, {})
+        self.assertEqual(service.streams, {})
+        self.assertEqual(len(service.scheduler.recent), 64)
+        self.assertEqual(len(kv.released), 750)
+        with self.assertRaisesRegex(ValueError, "must increase"):
+            service.submit(1, [1], sampling=config)
+        service.cancel(1)
 
     def test_cleanup_failure_keeps_terminal_error_for_every_stream(self):
         service, _ = self.service()

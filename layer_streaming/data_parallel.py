@@ -29,6 +29,12 @@ class DataParallelScheduler:
     def cancel(self, request_id):
         return self.replicas[self.owners[request_id]].cancel(request_id)
 
+    def retire(self, request_id):
+        rank = self.owners[request_id]
+        status = self.replicas[rank].retire(request_id)
+        del self.owners[request_id]
+        return status
+
     def step(self):
         emitted = {}
         failures = {}
