@@ -147,6 +147,27 @@ class BatchSchedulerTest(unittest.TestCase):
         self.assertEqual(scheduler.admit(), [3])
         self.assertEqual(kv.released, [1])
 
+    def test_sixteen_requests_share_one_work_item_when_budget_allows(self):
+        scheduler, kv = self.scheduler(pages=32, max_active=16,
+                                       max_batch_size=16)
+        config = SamplingConfig(top_k=1, max_new_tokens=1)
+        for request_id in range(1, 17):
+            scheduler.submit(request_id, [1], config)
+        calls = []
+
+        def work(executor, runtime, request_ids, tokens, positions):
+            calls.append((tuple(request_ids), sum(map(len, tokens))))
+            return self.fake_work(executor, runtime, request_ids, tokens, positions)
+
+        with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+            emitted = scheduler.step()
+        self.assertEqual(len(emitted), 16)
+        self.assertEqual(calls, [(tuple(range(1, 17)), 16)])
+        self.assertEqual(len(kv.released), 16)
+        small, _ = self.scheduler(pages=1, max_active=16, max_batch_size=16)
+        with self.assertRaisesRegex(ValueError, "total KV page budget"):
+            small.submit(1, [1, 2, 3], config)
+
     def test_chunked_prefill_and_decode_rotate_fairly(self):
         scheduler, kv = self.scheduler(
             pages=8, prefill_chunk_tokens=1, max_batch_size=1

@@ -138,7 +138,7 @@ def _worker(rank_id, init_file, results, fail_remote=False, close_active=False,
                             top_k=3, max_new_tokens=3,
                         ))
                         service.submit(9, [3, 4, 5], sampling=SamplingConfig(
-                            top_k=3, max_new_tokens=2,
+                            top_k=3, max_new_tokens=20,
                         ))
                         service.pump()
                         service.pump()

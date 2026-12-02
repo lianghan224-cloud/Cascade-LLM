@@ -252,12 +252,14 @@ def main(argv=None):
                             max_batch_size=args.max_batch_size,
                         )
                         server = None
+                        service = StreamingBatchService(scheduler)
                         try:
                             tokenizer = AutoTokenizer.from_pretrained(
                                 args.checkpoint, local_files_only=True,
                             )
+                            service.tokenizer = tokenizer
                             server = make_http_server(
-                                StreamingBatchService(scheduler, tokenizer),
+                                service,
                                 host=args.host, port=args.port,
                             )
                             report_startup()
@@ -270,7 +272,7 @@ def main(argv=None):
                         finally:
                             if server is not None:
                                 server.server_close()
-                            scheduler.close()
+                            service.close()
             finally:
                 executor.close()
                 print(json.dumps({"event": "service_shutdown", "rank": rank_id,

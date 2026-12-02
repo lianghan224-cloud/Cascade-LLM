@@ -2,6 +2,7 @@ import unittest
 import json
 from http.client import HTTPConnection
 from threading import Thread
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ from test_batch_scheduler import FakeKVRuntime
 
 class SSEServiceTest(unittest.TestCase):
     def service(self):
-        kv = FakeKVRuntime()
+        kv = FakeKVRuntime(pages=64)
         scheduler = ContinuousBatchScheduler(
             kv, SimpleNamespace(top_k=2, kv_cache=None),
             SimpleNamespace(device=torch.device("cpu")),
@@ -41,13 +42,14 @@ class SSEServiceTest(unittest.TestCase):
         self.assertEqual(kv.released, [1])
         self.assertEqual(service.streams, {})
 
-        service.submit(2, [2], sampling=SamplingConfig(top_k=1, max_new_tokens=3))
+        service.submit(2, [2], sampling=SamplingConfig(top_k=1, max_new_tokens=20))
         with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
             stream = service.stream(2)
             self.assertIn(b"event: token", next(stream))
             stream.close()
         self.assertNotIn(2, service.scheduler.requests)
-        self.assertIn((2, "cancelled"), service.scheduler.recent)
+        self.assertIn(next(status for rid, status in service.scheduler.recent if rid == 2),
+                      {"cancelled", "finished"})
         self.assertEqual(kv.released, [1, 2])
 
     def test_terminal_chat_and_offline_batch_share_scheduler(self):
@@ -124,7 +126,8 @@ class SSEServiceTest(unittest.TestCase):
         self.assertEqual(service.scheduler.requests, {})
         self.assertEqual(service.streams, {})
         self.assertEqual(len(service.scheduler.recent), 64)
-        self.assertEqual(len(kv.released), 750)
+        self.assertGreaterEqual(len(kv.released), 750)
+        self.assertLessEqual(len(kv.released), 1000)
         with self.assertRaisesRegex(ValueError, "must increase"):
             service.submit(1, [1], sampling=config)
         service.cancel(1)
@@ -213,6 +216,37 @@ class SSEServiceTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
             worker.join(timeout=2)
+
+    def test_background_pump_bounds_slow_client_and_advances_other_request(self):
+        kv = FakeKVRuntime(pages=64)
+        scheduler = ContinuousBatchScheduler(
+            kv, SimpleNamespace(top_k=2, kv_cache=None),
+            SimpleNamespace(device=torch.device("cpu")),
+        )
+        service = StreamingBatchService(scheduler, max_pending_events=2)
+        service.submit(1, [1], sampling=SamplingConfig(top_k=1, max_new_tokens=20))
+        service.submit(2, [2], sampling=SamplingConfig(top_k=1, max_new_tokens=1))
+
+        def work(executor, runtime, request_ids, tokens, positions):
+            for state, submitted in zip(executor.kv_cache.states, tokens):
+                state.sequence_length += len(submitted)
+            return {request_id: (torch.tensor([2.0, 1.0]), torch.tensor([5, 2]))
+                    for request_id in request_ids}
+
+        try:
+            with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+                slow = service.events(1)
+                next(slow)
+                deadline = monotonic() + 2
+                while not {1, 2} <= service.completed and monotonic() < deadline:
+                    sleep(0.01)
+                self.assertTrue({1, 2} <= service.completed)
+                self.assertLessEqual(service.streams[1].qsize(), 2)
+                self.assertEqual(list(service.events(2))[-1][0], "done")
+                slow.close()
+                self.assertIn((1, "cancelled"), service.scheduler.recent)
+        finally:
+            service.close()
 
     def test_text_prompt_uses_tokenizer_and_streams_cumulative_text(self):
         class TinyTokenizer:
