@@ -63,6 +63,27 @@ class CPUReferenceEntryTest(unittest.TestCase):
                 )
                 self.assertEqual(report["topk_per_step"][0]["indices"],
                                  expected_indices.tolist())
+                with (patch("sys.argv", args + ["--slots", "3"]),
+                      self.assertRaisesRegex(SystemExit, "CPU reference does not support.*slots")):
+                    run_llama31.main()
+                if family == "olmoe":
+                    cuda_args = ["run", "--checkpoint", str(checkpoint),
+                                 "--device", "cuda:7", "--prompt", "hello",
+                                 "--max-new-tokens", "1", "--top-k", "2"]
+                    with (patch("sys.argv", cuda_args + ["--kv-prefill-backend",
+                                                   "gather_sdpa_prefill"]),
+                          self.assertRaisesRegex(SystemExit,
+                                                  "OLMoE streaming does not support.*kv_prefill_backend")):
+                        run_llama31.main()
+                    with (patch("sys.argv", cuda_args),
+                          patch.object(torch.cuda, "is_available", return_value=True),
+                          patch.object(torch.cuda, "set_device"),
+                          patch.object(torch.cuda, "mem_get_info", return_value=(1 << 30, 1 << 30)),
+                          patch("layer_streaming.moe.olmoe_engine.OlmoeStreamingEngine",
+                                side_effect=RuntimeError("OLMoE engine entered")) as engine,
+                          self.assertRaisesRegex(RuntimeError, "OLMoE engine entered")):
+                        run_llama31.main()
+                    engine.assert_called_once()
 
 
 if __name__ == "__main__":

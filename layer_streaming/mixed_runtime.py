@@ -354,7 +354,7 @@ class MixedDtypeRuntime:
             submit_copy=self._submit_copy,
         )
 
-    def _run_without_prefetch(self, compute_unit, state):
+    def _run_without_prefetch(self, compute_unit, state, units):
         """Execute source preparation, H2D, and compute strictly in series."""
 
         source_wait_ms = 0.0
@@ -362,7 +362,7 @@ class MixedDtypeRuntime:
         last_free = None
         reuse_counts = [0] * self.slot_count
         started = time.perf_counter()
-        for index, unit in enumerate(self.streamed_units):
+        for index, unit in enumerate(units):
             if last_free is not None:
                 last_free.synchronize()
             source_started = time.perf_counter()
@@ -617,10 +617,24 @@ class MixedDtypeRuntime:
             event_pair[1].record(self.compute_stream)
         return state
 
-    def run(self, compute_unit, state):
+    def run(self, compute_unit, state, units=None):
         if self._closed:
             raise RuntimeError("runtime is closed")
-        if not self.plan.units:
+        if units is None:
+            resident_units = self.resident_units
+            streamed_units = self.streamed_units
+        else:
+            requested = tuple(units)
+            known = {unit.unit_id for unit in self.plan.units}
+            if (len({unit.unit_id for unit in requested}) != len(requested)
+                    or any(unit.unit_id not in known for unit in requested)):
+                raise ValueError("runtime work units must be unique planned units")
+            selected = {unit.unit_id for unit in requested}
+            resident_units = tuple(unit for unit in self.resident_units
+                                   if unit.unit_id in selected)
+            streamed_units = tuple(unit for unit in self.streamed_units
+                                   if unit.unit_id in selected)
+        if not resident_units and not streamed_units:
             return state
         self.used_backends = set()
         self.used_providers = set()
@@ -665,18 +679,18 @@ class MixedDtypeRuntime:
         self._used_stage_event_keys = set()
         resident_done = None
         try:
-            if self.resident_units:
+            if resident_units:
                 with torch.cuda.stream(self.compute_stream):
-                    for unit in self.resident_units:
+                    for unit in resident_units:
                         state = self._consume_resident(
                             unit, compute_unit, state
                         )
                     resident_done = self.resident_done_event
                     resident_done.record(self.compute_stream)
-            if self.streamed_units:
+            if streamed_units:
                 if self.prefetch_depth == 0:
                     state, last_free = self._run_without_prefetch(
-                        compute_unit, state
+                        compute_unit, state, streamed_units
                     )
                 else:
                     state, last_free = self.pipeline.run(
@@ -685,7 +699,7 @@ class MixedDtypeRuntime:
                         ),
                         state,
                         timeout_seconds=self.source_timeout_seconds,
-                        units=self.streamed_units,
+                        units=streamed_units,
                     )
             else:
                 last_free = resident_done
@@ -730,17 +744,17 @@ class MixedDtypeRuntime:
                 )
             ]
         result["h2d_bytes"] = sum(
-            unit.transfer_bytes for unit in self.streamed_units
+            unit.transfer_bytes for unit in streamed_units
         )
         result["quant_weight_h2d_bytes"] = sum(
             tensor.storage_bytes
-            for unit in self.streamed_units
+            for unit in streamed_units
             for tensor in unit.tensors
             if self.plan.weights[tensor.weight_name].quantization is not None
         )
         result["scale_h2d_bytes"] = sum(
             tensor.storage_bytes
-            for unit in self.streamed_units
+            for unit in streamed_units
             for tensor in unit.tensors
             if self.plan.weights[tensor.weight_name].role == "scale"
         )
@@ -766,7 +780,7 @@ class MixedDtypeRuntime:
             copy_intervals = []
             compute_intervals = []
             assignments = self.pipeline.scheduler.unit_slot_assignments
-            for index, unit in enumerate(self.streamed_units):
+            for index, unit in enumerate(streamed_units):
                 copy_start = self.start_event.elapsed_time(
                     self._timing_events["copy_start"][index]
                 )
@@ -804,7 +818,7 @@ class MixedDtypeRuntime:
                     }
                 )
             resident_compute_timeline = []
-            for unit in self.resident_units:
+            for unit in resident_units:
                 start, end = self._resident_compute_events[unit.unit_id]
                 compute_start = self.start_event.elapsed_time(start)
                 compute_end = self.start_event.elapsed_time(end)

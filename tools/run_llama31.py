@@ -359,6 +359,14 @@ def parse_args():
         ),
     )
     parser.add_argument("--top-k", type=int, default=10)
+    parser.add_argument("--expert-cache-mib", type=int, default=0,
+                        help="OLMoE persistent GPU Expert cache; zero keeps one temporary slot")
+    parser.add_argument("--pinned-budget-mib", type=int,
+                        help="OLMoE host pinned memory limit in MiB")
+    parser.add_argument("--host-budget-mib", type=int,
+                        help="OLMoE total host weight/load limit in MiB")
+    parser.add_argument("--gpu-memory-budget-mib", type=int,
+                        help="OLMoE total GPU memory limit in MiB, also capped by free memory")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument(
         "--gpu-resident-weight-budget",
@@ -438,8 +446,19 @@ def main():
     if args.vocab_chunk_mib is not None and args.vocab_chunk_mib <= 0:
         raise SystemExit("--vocab-chunk-mib must be positive")
     config = load_local_model_config(args.checkpoint)
+    def reject_unconnected(allowed, label):
+        ignored = sorted(name for name, source in args._option_sources.items()
+                         if source in {"cli", "config"} and name not in allowed)
+        if ignored:
+            raise SystemExit("{} does not support explicit option(s): {}".format(
+                label, ", ".join(ignored)))
+
+    if args.expert_cache_mib != 0 and (args.device == "cpu"
+                                       or getattr(config, "model_type", None) != "olmoe"):
+        raise SystemExit("--expert-cache-mib applies only to OLMoE CUDA streaming")
     if args.device == "cpu":
-        from transformers import AutoTokenizer
+        reject_unconnected({"checkpoint", "prompt", "max_new_tokens", "top_k",
+                            "device", "output"}, "CPU reference")
         from layer_streaming.cpu_reference import run_cpu_reference
 
         tokenizer = AutoTokenizer.from_pretrained(args.checkpoint, local_files_only=True)
@@ -453,6 +472,82 @@ def main():
             args.output.write_text(rendered + "\n", encoding="utf-8")
         print(rendered)
         return
+    if getattr(config, "model_type", None) == "olmoe":
+        reject_unconnected({"checkpoint", "prompt", "max_new_tokens", "top_k",
+                            "device", "output", "granularity", "weight_store",
+                            "slots", "prefetch_depth", "vocab_mode",
+                            "embedding_mode", "lm_head_mode", "weight_format",
+                            "vocab_chunk_mib", "expert_cache_mib",
+                            "cuda_safety_margin_mib", "pinned_budget_mib",
+                            "host_budget_mib", "gpu_memory_budget_mib"}, "OLMoE streaming")
+        from layer_streaming.moe.olmoe_engine import OlmoeStreamingEngine
+
+        if not torch.cuda.is_available():
+            raise SystemExit("OLMoE CUDA streaming requires an available GPU")
+        if (args.expert_cache_mib < 0 or any(
+                item is not None and item < 1 for item in
+                (args.pinned_budget_mib, args.host_budget_mib,
+                 args.gpu_memory_budget_mib))):
+            raise SystemExit("OLMoE cache or memory budgets are invalid")
+        tokenizer = AutoTokenizer.from_pretrained(args.checkpoint, local_files_only=True)
+        encoded = tokenizer(args.prompt, return_tensors="pt")
+        if encoded.input_ids.numel() < 1:
+            raise SystemExit("tokenizer produced an empty prompt")
+        context = int(encoded.input_ids.shape[1]) + args.max_new_tokens
+        policy = resolve_execution_policy(
+            config, granularity=args.granularity, weight_store=args.weight_store,
+            slots=args.slots, prefetch_depth=args.prefetch_depth,
+            vocab_mode=args.vocab_mode, embedding_mode=args.embedding_mode,
+            lm_head_mode=args.lm_head_mode, weight_format=args.weight_format,
+            vocab_chunk_bytes=int((4 if args.vocab_chunk_mib is None
+                                   else args.vocab_chunk_mib) * 1024 ** 2),
+        )
+        device = torch.device(args.device)
+        torch.cuda.set_device(device)
+        free_bytes, _ = torch.cuda.mem_get_info(device)
+        with OlmoeStreamingEngine(
+            args.checkpoint, config, policy, device,
+            max_batch_tokens=int(encoded.input_ids.numel()),
+            max_context_tokens=context, top_k=args.top_k,
+            expert_cache_bytes=args.expert_cache_mib * 1024 ** 2,
+            gpu_budget_bytes=(free_bytes if args.gpu_memory_budget_mib is None
+                              else min(free_bytes, args.gpu_memory_budget_mib * 1024 ** 2)),
+            pinned_budget_bytes=(args.pinned_budget_mib or 512) * 1024 ** 2,
+            host_budget_bytes=(None if args.host_budget_mib is None else
+                               args.host_budget_mib * 1024 ** 2),
+            safety_margin_bytes=args.cuda_safety_margin_mib * 1024 ** 2,
+        ) as engine:
+            session = GenerationSession(
+                engine.executor, engine,
+                SamplingConfig(top_k=args.top_k, max_new_tokens=args.max_new_tokens),
+                eos_token_ids=(), input_device=device,
+            )
+            generated = []
+            try:
+                session.prefill(encoded.input_ids.to(device))
+                for _ in range(args.max_new_tokens):
+                    generated.append(session.decode_one())
+                generated_ids = torch.cat(generated, dim=-1).cpu()[0].tolist()
+            finally:
+                session.close()
+            result = {
+                "backend": "olmoe_cuda_streaming_unqualified",
+                "prompt": args.prompt,
+                "generated_token_ids": generated_ids,
+                "generated_text": tokenizer.decode(generated_ids,
+                                                   skip_special_tokens=True),
+                "memory_budget": engine.budget.as_dict(),
+                "expert_transfer": engine.expert_transfer.profile_stats(),
+            }
+        rendered = json.dumps(result, indent=2, ensure_ascii=False)
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        return
+    if any(getattr(args, name) is not None for name in
+           ("pinned_budget_mib", "host_budget_mib", "gpu_memory_budget_mib")):
+        raise SystemExit("OLMoE memory budget options apply only to OLMoE CUDA streaming")
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable")
     if args.provider == "cutlass":
