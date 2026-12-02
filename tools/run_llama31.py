@@ -437,6 +437,22 @@ def main():
         raise SystemExit("--max-new-tokens must be positive")
     if args.vocab_chunk_mib is not None and args.vocab_chunk_mib <= 0:
         raise SystemExit("--vocab-chunk-mib must be positive")
+    config = load_local_model_config(args.checkpoint)
+    if args.device == "cpu":
+        from transformers import AutoTokenizer
+        from layer_streaming.cpu_reference import run_cpu_reference
+
+        tokenizer = AutoTokenizer.from_pretrained(args.checkpoint, local_files_only=True)
+        result = run_cpu_reference(
+            args.checkpoint, config, tokenizer, args.prompt,
+            max_new_tokens=args.max_new_tokens, top_k=args.top_k,
+        )
+        rendered = json.dumps(result, indent=2, ensure_ascii=False)
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        return
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable")
     if args.provider == "cutlass":
@@ -446,7 +462,6 @@ def main():
 
         load_cutlass_w8a16_provider(args.provider_library)
 
-    config = load_local_model_config(args.checkpoint)
     try:
         require_dense_executor(config)
     except ValueError as error:
