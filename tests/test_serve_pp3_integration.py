@@ -12,6 +12,8 @@ import tempfile
 import time
 import unittest
 
+import psutil
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,12 +77,24 @@ class ServePP3IntegrationTest(unittest.TestCase):
                     self.assertEqual(body.count(b"event: done"), 1)
                     self.assertNotIn(b"event: error", body)
                 finally:
-                    process.send_signal(signal.SIGINT)
-                    try:
-                        process.wait(timeout=12)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=2)
+                    if process.poll() is None:
+                        workers = psutil.Process(process.pid).children(recursive=True)
+                        coordinators = [worker for worker in workers
+                                        if worker.is_running() and
+                                        worker.environ().get("LOCAL_RANK") == "0"]
+                        if not coordinators:
+                            process.kill()
+                            process.wait(timeout=2)
+                            self.fail("PP rank zero was unavailable for normal shutdown")
+                        coordinators[0].send_signal(signal.SIGINT)
+                        try:
+                            status = process.wait(timeout=12)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=2)
+                            self.fail("PP workers did not exit after rank-zero shutdown")
+                        log.seek(0)
+                        self.assertEqual(status, 0, log.read()[-1500:])
 
 
 if __name__ == "__main__":
