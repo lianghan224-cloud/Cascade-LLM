@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 from time import perf_counter
 from types import SimpleNamespace
+from threading import Event, Thread
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -75,10 +76,13 @@ def main(argv=None):
     parser.add_argument("--max-active", type=int, default=8)
     parser.add_argument("--prefill-chunk-tokens", type=int, default=128)
     parser.add_argument("--max-batch-size", type=int, default=8)
+    parser.add_argument("--work-timeout-seconds", type=int, default=10)
+    parser.add_argument("--idle-lease-seconds", type=int, default=30)
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args(argv)
     if (min(args.page_count, args.page_size, args.top_k, args.max_queued,
-            args.max_active, args.prefill_chunk_tokens, args.max_batch_size) < 1
+            args.max_active, args.prefill_chunk_tokens, args.max_batch_size,
+            args.work_timeout_seconds, args.idle_lease_seconds) < 1
             or (args.safety_margin_mib is not None and args.safety_margin_mib < 0)
             or not 0 <= args.port <= 65535):
         parser.error("page sizes, top-k and port are invalid")
@@ -161,9 +165,27 @@ def main(argv=None):
                 rank_id, free_bytes, required,
             ))
     try:
+        heartbeat_stop = None
+        heartbeat_thread = None
+        control_store = None
         if args.mode == "pp2":
             dist.init_process_group("nccl" if args.device == "cuda" else "gloo",
-                                    init_method="env://", timeout=timedelta(seconds=10))
+                                    init_method="env://",
+                                    timeout=timedelta(seconds=args.work_timeout_seconds))
+            control_store = dist.distributed_c10d._get_default_store()
+            if rank_id == 0:
+                heartbeat_stop = Event()
+
+                def send_heartbeat():
+                    while not heartbeat_stop.is_set():
+                        try:
+                            control_store.add("cascade:heartbeat", 1)
+                        except RuntimeError:
+                            return
+                        heartbeat_stop.wait(1)
+
+                heartbeat_thread = Thread(target=send_heartbeat, daemon=True)
+                heartbeat_thread.start()
         control = CrossNodeEdge("pp_control", 0, 1, "local", "local")
         forward = CrossNodeEdge("pp", 0, 1, "local", "local")
         backward = CrossNodeEdge("pp_result", 1, 0, "local", "local")
@@ -214,11 +236,14 @@ def main(argv=None):
                         serve_gloo_pp_batch_rank(
                             transport, control, forward, backward,
                             rank, plan, executor, resident, manager,
+                            control_store=control_store,
+                            idle_lease_seconds=args.idle_lease_seconds,
                         )
                     else:
                         runtime = (GlooPPBatchRuntime(
                             transport, control, forward, backward,
                             rank, plan, executor, resident, manager,
+                            control_store=control_store,
                         ) if args.mode == "pp2" else LocalBatchRuntime(plan, resident))
                         scheduler = ContinuousBatchScheduler(
                             manager, executor, runtime, max_queued=args.max_queued,
@@ -252,6 +277,9 @@ def main(argv=None):
                                   "kv_allocated_pages": manager.page_pool.allocated_pages}),
                       flush=True)
     finally:
+        if heartbeat_stop is not None:
+            heartbeat_stop.set()
+            heartbeat_thread.join(timeout=2)
         if "resident" in locals():
             resident.clear()
         if "arena" in locals():

@@ -185,8 +185,25 @@ class GlooActivationTransport:
             raise ValueError("activation transport budgets disagree across ranks")
         self.next_send = {edge: 0 for edge in self.edges}
         self.next_receive = {edge: 0 for edge in self.edges}
+        self.broken = False
+
+    def _send_tensor(self, tensor, rank):
+        try:
+            self.dist.send(tensor, dst=rank)
+        except Exception:
+            self.broken = True
+            raise
+
+    def _receive_tensor(self, tensor, rank):
+        try:
+            self.dist.recv(tensor, src=rank)
+        except Exception:
+            self.broken = True
+            raise
 
     def _check(self, edge, rank):
+        if self.broken:
+            raise RuntimeError("activation transport process group is broken")
         if edge not in self.edges:
             raise ValueError("message uses unplanned cross-node link")
         if self.dist.get_rank() != rank:
@@ -215,21 +232,21 @@ class GlooActivationTransport:
             self._DTYPES.index(payload.dtype), int(message.packed),
         ), dtype=torch.int64, device=self.device)
         ids = torch.tensor(message.request_ids, dtype=torch.int64, device=self.device)
-        self.dist.send(header, dst=edge.target_rank)
+        self._send_tensor(header, edge.target_rank)
         acknowledgement = torch.empty(1, dtype=torch.int64, device=self.device)
-        self.dist.recv(acknowledgement, src=edge.target_rank)
+        self._receive_tensor(acknowledgement, edge.target_rank)
         if int(acknowledgement[0]) != 1:
             raise ValueError("activation header rejected by receiving rank")
         if ids.numel():
-            self.dist.send(ids, dst=edge.target_rank)
+            self._send_tensor(ids, edge.target_rank)
         if payload.numel():
-            self.dist.send(payload.contiguous(), dst=edge.target_rank)
+            self._send_tensor(payload.contiguous(), edge.target_rank)
         self.next_send[edge] += 1
 
     def receive(self, edge, *, step, microbatch):
         self._check(edge, edge.target_rank)
         header = torch.empty(10, dtype=torch.int64, device=self.device)
-        self.dist.recv(header, src=edge.source_rank)
+        self._receive_tensor(header, edge.source_rank)
         got_step, got_microbatch, sequence, count, id_count, ndim, d1, d2, dtype_code, packed = (
             int(item) for item in header
         )
@@ -248,17 +265,17 @@ class GlooActivationTransport:
             (self.max_payload_elements is None
              or payload_elements <= self.max_payload_elements)
         )
-        self.dist.send(torch.tensor([int(valid)], dtype=torch.int64, device=self.device),
-                       dst=edge.source_rank)
+        self._send_tensor(torch.tensor([int(valid)], dtype=torch.int64, device=self.device),
+                          edge.source_rank)
         if not valid:
             raise ValueError("activation payload exceeds negotiated byte budget")
         ids = torch.empty(id_count, dtype=torch.int64, device=self.device)
         if id_count:
-            self.dist.recv(ids, src=edge.source_rank)
+            self._receive_tensor(ids, edge.source_rank)
         shape = (count, d1) if ndim == 2 else (count, d1, d2)
         payload = torch.empty(shape, dtype=self._DTYPES[dtype_code], device=self.device)
         if payload.numel():
-            self.dist.recv(payload, src=edge.source_rank)
+            self._receive_tensor(payload, edge.source_rank)
         self.next_receive[edge] += 1
         return ActivationMessage(
             got_step, got_microbatch, sequence,

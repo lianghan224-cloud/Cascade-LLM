@@ -1,6 +1,7 @@
 """CPU Gloo PP runtime for the existing continuous batch scheduler."""
 
 from types import SimpleNamespace
+from time import monotonic, sleep
 
 import torch
 
@@ -17,7 +18,7 @@ class GlooPPBatchRuntime:
     """Coordinator hooks; the remote rank runs ``serve_gloo_pp_batch_rank``."""
 
     def __init__(self, transport, control_edge, forward_edge, return_edge,
-                 rank, plan, executor, weights, kv_runtime):
+                 rank, plan, executor, weights, kv_runtime, control_store=None):
         if rank.rank != 0 or kv_runtime.device != transport.device:
             raise ValueError("PP batch runtime requires rank 0 and matching KV device")
         self.transport = transport
@@ -35,10 +36,15 @@ class GlooPPBatchRuntime:
         )
         self.next_step = 0
         self.closed = False
+        self.control_store = control_store
 
     def _command(self, opcode):
+        if self.transport.broken:
+            raise RuntimeError("PP transport is broken; command cannot be sent")
         step = self.next_step
         self.next_step += 1
+        if self.control_store is not None:
+            self.control_store.set("cascade:command:{}".format(step), "ready")
         self.transport.send(self.control_edge, ActivationMessage(
             0, 0, self.transport.next_send[self.control_edge], (0,),
             torch.tensor([[opcode, step]], dtype=torch.long, device=self.device),
@@ -91,11 +97,31 @@ class GlooPPBatchRuntime:
     def close(self):
         if not self.closed:
             self.closed = True
-            self._command(4)
+            if not self.transport.broken:
+                self._command(4)
+
+
+def wait_for_command(store, step, *, lease_seconds=30, clock=monotonic,
+                     pause=sleep):
+    """Poll the store during idle time; only an announced command starts a recv."""
+    key = "cascade:command:{}".format(step)
+    last_beat = None
+    last_change = clock()
+    while not store.check([key]):
+        if store.check(["cascade:heartbeat"]):
+            beat = store.get("cascade:heartbeat")
+            if beat != last_beat:
+                last_beat = beat
+                last_change = clock()
+        if clock() - last_change >= lease_seconds:
+            raise TimeoutError("PP coordinator heartbeat expired while idle")
+        pause(min(0.1, lease_seconds / 4))
+    store.delete_key(key)
 
 
 def serve_gloo_pp_batch_rank(transport, control_edge, forward_edge, return_edge,
-                             rank, plan, executor, weights, kv_runtime):
+                             rank, plan, executor, weights, kv_runtime,
+                             control_store=None, idle_lease_seconds=30):
     """Process coordinator commands on CPU rank 1 until stop."""
     if rank.rank != 1 or kv_runtime.device != transport.device:
         raise ValueError("PP batch worker requires rank 1 and matching KV device")
@@ -103,12 +129,19 @@ def serve_gloo_pp_batch_rank(transport, control_edge, forward_edge, return_edge,
         SimpleNamespace(runtime=kv_runtime, states=()), rank,
     )
     failures = []
+    next_command = 0
     while True:
+        if control_store is not None:
+            wait_for_command(control_store, next_command,
+                             lease_seconds=idle_lease_seconds)
         command = transport.receive(control_edge, step=0, microbatch=0)
         if (command.request_ids != (0,) or command.payload.shape != (1, 2)
                 or command.payload.dtype != torch.long):
             raise ValueError("PP batch command frame is invalid")
         opcode, step = (int(value) for value in command.payload[0])
+        if step != next_command:
+            raise ValueError("PP command sequence changed")
+        next_command += 1
         if opcode == 4:
             if control.cache.states:
                 kv_runtime.quiesce()
@@ -140,3 +173,5 @@ def serve_gloo_pp_batch_rank(transport, control_edge, forward_edge, return_edge,
                 raise ValueError("unknown PP batch command")
         except Exception as error:
             failures.append((opcode, step, str(error)))
+            if transport.broken:
+                raise
