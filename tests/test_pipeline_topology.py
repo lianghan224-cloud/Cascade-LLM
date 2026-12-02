@@ -68,6 +68,19 @@ class PipelineTopologyTest(unittest.TestCase):
                                  sum(spec.storage_nbytes for spec in plan.weights.values()
                                      if spec.alias_of is None))
 
+    def test_explicit_nonuniform_layer_ownership(self):
+        plan = LlamaModelAdapter().build_execution_plan(
+            tiny_config(num_hidden_layers=8), ExecutionPolicy(vocab_chunk_bytes=4096)
+        )
+        ranks = plan_pipeline_ranks(plan, ("cuda:7", "cuda:2", "cuda:5"),
+                                    layer_counts=(1, 2, 5))
+        self.assertEqual(tuple(rank.kv_layer_ids for rank in ranks),
+                         ((0,), (1, 2), (3, 4, 5, 6, 7)))
+        self.assertEqual(tuple(rank.device for rank in ranks),
+                         ("cuda:7", "cuda:2", "cuda:5"))
+        with self.assertRaisesRegex(ValueError, "layer counts"):
+            plan_pipeline_ranks(plan, ("cuda:7", "cuda:2", "cuda:5"), (1, 1, 5))
+
     def test_invalid_devices_and_tied_head_replica(self):
         plan = LlamaModelAdapter().build_execution_plan(
             tiny_config(tie_word_embeddings=True), ExecutionPolicy(vocab_chunk_bytes=4096)

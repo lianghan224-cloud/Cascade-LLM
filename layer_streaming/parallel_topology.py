@@ -32,7 +32,7 @@ class PipelineRank:
         return tuple(range(self.layer_start, self.layer_stop))
 
 
-def plan_pipeline_ranks(plan, devices):
+def plan_pipeline_ranks(plan, devices, layer_counts=None):
     """Partition global layers; first rank owns embedding, last owns LM head."""
     devices = tuple(str(device) for device in devices)
     layers = plan.geometry.num_hidden_layers
@@ -40,10 +40,19 @@ def plan_pipeline_ranks(plan, devices):
         raise ValueError("pipeline devices must be nonempty and unique")
     if len(devices) > layers:
         raise ValueError("pipeline ranks cannot exceed layer count")
+    if layer_counts is not None:
+        layer_counts = tuple(int(item) for item in layer_counts)
+        if (len(layer_counts) != len(devices) or any(item < 1 for item in layer_counts)
+                or sum(layer_counts) != layers):
+            raise ValueError("pipeline layer counts must be positive and sum to model layers")
+    else:
+        layer_counts = tuple(
+            layers // len(devices) + (rank < layers % len(devices))
+            for rank in range(len(devices))
+        )
     spans = []
     start = 0
-    for rank in range(len(devices)):
-        count = layers // len(devices) + (rank < layers % len(devices))
+    for count in layer_counts:
         spans.append((start, start + count))
         start += count
 
