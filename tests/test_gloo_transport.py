@@ -36,6 +36,10 @@ def _rank_worker(rank, init_file, result_queue):
         edge = CrossNodeEdge("pp", 0, 1, "node-a", "node-b")
         transport = GlooActivationTransport((edge,))
         if rank == 0:
+            with unittest.TestCase().assertRaisesRegex(ValueError, "invalid"):
+                transport.send(edge, ActivationMessage(
+                    0, 0, 0, (1,), torch.empty(1, 2_200_000, dtype=torch.float32),
+                ))
             transport.send(edge, ActivationMessage(
                 0, 0, 0, (), torch.empty(0, 4),
             ))
@@ -52,6 +56,10 @@ def _rank_worker(rank, init_file, result_queue):
                 torch.tensor([2, 4]),
             ), (4, 7))
             send_pipeline_handoff(transport, edge, packed, step=1, microbatch=1)
+            transport.send(edge, ActivationMessage(
+                2, 0, transport.next_send[edge], (4, 7),
+                torch.ones(1, 256, 4096, dtype=torch.bfloat16), packed=True,
+            ))
             local_result = "sent"
         else:
             empty = transport.receive(edge, step=0, microbatch=0)
@@ -60,6 +68,9 @@ def _rank_worker(rank, init_file, result_queue):
             state = unpack_pipeline_handoff(handoff, (4, 7))
             packed = receive_pipeline_handoff(transport, edge, step=1, microbatch=1)
             packed_state = unpack_pipeline_handoff(packed, (4, 7))
+            large = transport.receive(edge, step=2, microbatch=0)
+            if large.payload.shape != (1, 256, 4096) or large.request_ids != (4, 7):
+                raise AssertionError("packed 4096 hidden prefill changed")
             local_result = (
                 empty.payload.shape, full.request_ids, full.payload.sum().item(),
                 tuple(state.position_ids.shape), state.position_ids[1].tolist(),

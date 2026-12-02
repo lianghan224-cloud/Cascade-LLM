@@ -157,7 +157,8 @@ class GlooActivationTransport:
 
     _DTYPES = (torch.float32, torch.float16, torch.bfloat16, torch.int64)
 
-    def __init__(self, edges, max_payload_elements=1_000_000, *, backend="gloo", device="cpu"):
+    def __init__(self, edges, max_payload_elements=None, *, max_payload_bytes=8 * 1024 * 1024,
+                 max_request_ids=4096, backend="gloo", device="cpu"):
         import torch.distributed as dist
 
         if not dist.is_initialized() or dist.get_backend() != backend:
@@ -167,9 +168,21 @@ class GlooActivationTransport:
             raise ValueError("transport backend and tensor device disagree")
         self.dist = dist
         self.edges = frozenset(edges)
-        self.max_payload_elements = int(max_payload_elements)
-        if self.max_payload_elements < 1:
+        self.max_payload_bytes = int(max_payload_bytes)
+        self.max_request_ids = int(max_request_ids)
+        if min(self.max_payload_bytes, self.max_request_ids) < 1:
+            raise ValueError("activation byte and request ID budgets must be positive")
+        # Old callers can still set the element cap; the byte cap always applies.
+        self.max_payload_elements = (None if max_payload_elements is None
+                                     else int(max_payload_elements))
+        if self.max_payload_elements is not None and self.max_payload_elements < 1:
             raise ValueError("max_payload_elements must be positive")
+        budget = torch.tensor([self.max_payload_bytes, self.max_request_ids],
+                              dtype=torch.int64, device=self.device)
+        gathered = [torch.empty_like(budget) for _ in range(dist.get_world_size())]
+        dist.all_gather(gathered, budget)
+        if any(not torch.equal(peer, budget) for peer in gathered):
+            raise ValueError("activation transport budgets disagree across ranks")
         self.next_send = {edge: 0 for edge in self.edges}
         self.next_receive = {edge: 0 for edge in self.edges}
 
@@ -186,7 +199,10 @@ class GlooActivationTransport:
                 or payload.ndim not in {2, 3} or payload.dtype not in self._DTYPES
                 or payload.shape[0] != (1 if message.packed else len(message.request_ids))
                 or (message.packed and (edge.kind != "pp" or not message.request_ids))
-                or payload.numel() > self.max_payload_elements
+                or payload.numel() * payload.element_size() > self.max_payload_bytes
+                or (self.max_payload_elements is not None
+                    and payload.numel() > self.max_payload_elements)
+                or len(message.request_ids) > self.max_request_ids
                 or any(size < 1 for size in payload.shape[1:])
                 or min(message.step, message.microbatch, message.sequence) < 0
                 or message.sequence != self.next_send[edge]):
@@ -220,8 +236,14 @@ class GlooActivationTransport:
                 or count != (1 if packed else id_count)
                 or (packed and (edge.kind != "pp" or id_count == 0))
                 or dtype_code not in range(len(self._DTYPES))
-                or count * d1 * d2 > self.max_payload_elements):
+                or id_count > self.max_request_ids):
             raise ValueError("invalid or out-of-order activation header")
+        payload_elements = count * d1 * d2
+        if (payload_elements * torch.tensor([], dtype=self._DTYPES[dtype_code]).element_size()
+                > self.max_payload_bytes or
+                (self.max_payload_elements is not None
+                 and payload_elements > self.max_payload_elements)):
+            raise ValueError("activation payload exceeds negotiated byte budget")
         ids = torch.empty(id_count, dtype=torch.int64, device=self.device)
         if id_count:
             self.dist.recv(ids, src=edge.source_rank)
@@ -239,5 +261,6 @@ class GlooActivationTransport:
 class NCCLActivationTransport(GlooActivationTransport):
     """The same validated PP frames on rank-local CUDA tensors."""
 
-    def __init__(self, edges, device, max_payload_elements=1_000_000):
-        super().__init__(edges, max_payload_elements, backend="nccl", device=device)
+    def __init__(self, edges, device, max_payload_elements=None, **budgets):
+        super().__init__(edges, max_payload_elements, backend="nccl", device=device,
+                         **budgets)

@@ -36,8 +36,6 @@ def _worker(rank_id, init_file, results, fail_remote=False, close_active=False,
             "gloo", init_method="file://" + init_file, rank=rank_id,
             world_size=2, timeout=timedelta(seconds=10),
         )
-        if crash_remote and rank_id == 1:
-            os._exit(7)
         torch.manual_seed(61)
         config = LlamaConfig(
             hidden_size=16, intermediate_size=32, num_attention_heads=4,
@@ -58,6 +56,8 @@ def _worker(rank_id, init_file, results, fail_remote=False, close_active=False,
         forward = CrossNodeEdge("pp", 0, 1, "node-a", "node-b")
         backward = CrossNodeEdge("pp_result", 1, 0, "node-b", "node-a")
         transport = GlooActivationTransport((control, forward, backward))
+        if crash_remote and rank_id == 1:
+            os._exit(7)
         with PagedKVRuntime(
             layer_count=1, num_query_heads=4, num_kv_heads=2,
             head_dim=4, page_count=3, page_size=16,
