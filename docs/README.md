@@ -18,8 +18,9 @@ release policy remain maintainer decisions in the [release checklist](OPEN_SOURC
 `cascade run`, `validate`, `chat`, and `benchmark` accept `--config` with a JSON
 object of CLI destination names, for example `{"weight_store":"pinned_staging",
 "slots":2,"prefetch_depth":0}`. Explicit CLI values override the file; missing
-values keep each command's legacy default. `chat` retains its INT8 runtime's
-positive prefetch-depth limit. `--host-store` aliases `--weight-store`.
+values keep each command's legacy default. `--host-store` aliases
+`--weight-store`. See [workstation closure](WORKSTATION_CLOSURE.md) for the
+current streaming call chain, four minimal configurations and capability gate.
 
 ## Start here
 
@@ -27,6 +28,10 @@ positive prefetch-depth limit. `--host-store` aliases `--weight-store`.
   boundaries.
 - [Status](STATUS.md) separates implemented functionality from real-model and
   performance qualification.
+- [Workstation closure](WORKSTATION_CLOSURE.md) traces public options to runtime
+  ownership and lists pending device checks.
+- [Validation queue](VALIDATION_QUEUE.md) carries real model, GPU and NCCL
+  commands and pass conditions.
 - [Development guide](DEVELOPMENT_GUIDE.md) describes the local development
   workflow.
 - [Docker guide](DOCKER_GUIDE.md) describes containerized setup.

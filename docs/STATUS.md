@@ -17,8 +17,12 @@ not production qualified and is not yet a general-purpose serving system.
 - MoE building blocks: weight-object catalog, router, dispatch, expert cache,
   and streaming primitives. Dense execution remains on its dense hot path.
 - Experimental `cascade serve` for BF16 untied Llama on CPU single rank or
-  two-rank Gloo PP. Both use the continuous batch scheduler and SSE endpoint.
-  A CUDA single-rank and NCCL PP=2 path is wired but awaits device qualification.
+  N-rank Gloo PP. PP=2/3 tiny HTTP generation passes; N=4/8 have topology
+  fixtures only. CUDA single-rank and NCCL N-rank paths use rank-local bounded
+  staging and slots, with device qualification pending.
+- `cascade run --device cpu` provides an explicit local HF reference for tiny
+  Llama and OLMoE. OLMoE CUDA single-card code uses streamed attention and
+  exact routed Expert transfers; its numerical/device qualification is pending.
 
 ## Not qualified or incomplete
 
@@ -28,9 +32,10 @@ not production qualified and is not yet a general-purpose serving system.
   activation INT8 execution and real-checkpoint numerics are unverified.
 - Long-running, exclusive-GPU dense qualification at long context lengths.
 - Real-model and GPU qualification of continuous batching, cancellation,
-  rank failure, and long-lived service operation. DP, EP, TP, and PP>2 service
-  topologies are not connected.
+  rank failure, and long-lived service operation. DP, EP and TP service
+  combinations are rejected; PP>3 execution awaits a Gloo/device check.
 - Real-checkpoint MoE qualification and measured expert-cache behavior.
+- Mixtral, Qwen3-MoE and MoE×PP public execution remain future work.
 - Real NVMe/GDS KV data plane, production Active Tier behavior, and RGKV
   quality qualification.
 
