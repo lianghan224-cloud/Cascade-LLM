@@ -28,6 +28,53 @@ class DenseRankBudget:
         return vars(self).copy()
 
 
+@dataclass(frozen=True)
+class DenseStreamingResources:
+    store: object
+    resident: object
+    runtime: object
+    vocab_runtime: object
+    timings_seconds: dict
+
+
+def open_dense_streaming_resources(resources, plan, checkpoint, device, *,
+                                   weight_store="pinned_staging", slots=2,
+                                   prefetch_depth=None, embedding_staging_rows=256,
+                                   transformer_placement=None, profile=False,
+                                   backend_phase_plan=None, allow_extra=False):
+    """Open the same planned weight/slot path for run, chat, bench and service."""
+    timings = {}
+    started = perf_counter()
+    store = resources.enter_context(MultiDtypeWeightStore(
+        plan, weight_store, staging_slot_count=slots,
+    ))
+    timings["arena_allocation"] = perf_counter() - started
+    started = perf_counter()
+    store.load_checkpoint(checkpoint, allow_extra=allow_extra)
+    timings["checkpoint_fill"] = perf_counter() - started
+    started = perf_counter()
+    resident = resources.enter_context(MixedResidentDeviceArena(
+        plan, store, device, transformer_placement=transformer_placement,
+    ))
+    timings["resident_load"] = perf_counter() - started
+    started = perf_counter()
+    runtime = resources.enter_context(MixedDtypeRuntime(
+        plan, store, resident, device, slot_count=slots,
+        prefetch_depth=prefetch_depth, profile=profile,
+    ))
+    if backend_phase_plan is not None:
+        runtime.configure_backend_phase_plan(backend_phase_plan)
+    vocab_runtime = None
+    if ((plan.vocab.stream_embedding and plan.vocab.embedding_name in plan.weights)
+            or (plan.vocab.stream_lm_head and plan.vocab.lm_head_name in plan.weights)):
+        vocab_runtime = resources.enter_context(MixedVocabStreamingRuntime(
+            plan, store, runtime, embedding_staging_rows=embedding_staging_rows,
+            profile=profile,
+        ))
+    timings["runtime_components_ready"] = perf_counter() - started
+    return DenseStreamingResources(store, resident, runtime, vocab_runtime, timings)
+
+
 def plan_dense_rank_budget(plan, rank, config, *, slots, page_count, page_size,
                            max_batch_tokens, gpu_weight_budget_bytes,
                            pinned_budget_bytes, gpu_free_bytes=None,
@@ -87,14 +134,6 @@ class DenseRankStreamingEngine:
         self.closed = False
         self.timings_seconds = {}
         try:
-            started = perf_counter()
-            self.store = self.stack.enter_context(MultiDtypeWeightStore(
-                self.local_plan, "pinned_staging", staging_slot_count=slots,
-            ))
-            self.timings_seconds["arena_allocation"] = perf_counter() - started
-            started = perf_counter()
-            self.store.load_checkpoint(checkpoint, allow_extra=True)
-            self.timings_seconds["checkpoint_fill"] = perf_counter() - started
             placement = StaticTransformerPlacement(
                 "rank_streamed", 0, (), (),
                 tuple(unit.unit_id for unit in self.local_plan.units), (), 0,
@@ -102,25 +141,17 @@ class DenseRankStreamingEngine:
                 self.local_plan.resident_bytes,
             )
             started = perf_counter()
-            self.resident = self.stack.enter_context(MixedResidentDeviceArena(
-                self.local_plan, self.store, self.device,
-                transformer_placement=placement,
-            ))
-            self.timings_seconds["resident_load"] = perf_counter() - started
-            started = perf_counter()
-            self.runtime = self.stack.enter_context(MixedDtypeRuntime(
-                self.local_plan, self.store, self.resident, self.device,
-                slot_count=slots, prefetch_depth=prefetch_depth,
-            ))
-            self.vocab_runtime = None
-            if ((self.local_plan.vocab.embedding_name in self.local_plan.weights
-                 and self.local_plan.vocab.stream_embedding)
-                    or (self.local_plan.vocab.lm_head_name in self.local_plan.weights
-                        and self.local_plan.vocab.stream_lm_head)):
-                self.vocab_runtime = self.stack.enter_context(MixedVocabStreamingRuntime(
-                    self.local_plan, self.store, self.runtime,
-                    embedding_staging_rows=max_batch_tokens,
-                ))
+            opened = open_dense_streaming_resources(
+                self.stack, self.local_plan, checkpoint, self.device,
+                slots=slots, prefetch_depth=prefetch_depth,
+                embedding_staging_rows=max_batch_tokens,
+                transformer_placement=placement, allow_extra=True,
+            )
+            self.store = opened.store
+            self.resident = opened.resident
+            self.runtime = opened.runtime
+            self.vocab_runtime = opened.vocab_runtime
+            self.timings_seconds.update(opened.timings_seconds)
             self.executor = self.stack.enter_context(Llama31DecodeExecutor(
                 config, self.resident, vocab_runtime=self.vocab_runtime,
                 kv_cache=kv_runtime, top_k=top_k,

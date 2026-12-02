@@ -27,10 +27,6 @@ from layer_streaming import (  # noqa: E402
     Llama31DecodeExecutor,
     Qwen3DecodeExecutor,
     MemoryPlanner,
-    MixedDtypeRuntime,
-    MixedResidentDeviceArena,
-    MixedVocabStreamingRuntime,
-    MultiDtypeWeightStore,
     SamplingConfig,
     WeightFormat,
     adapter_for_config,
@@ -46,6 +42,7 @@ from layer_streaming.policy_resolution import (  # noqa: E402
     resolve_execution_policy,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.model_config import (  # noqa: E402
     load_local_model_config, require_dense_executor,
 )
@@ -730,51 +727,21 @@ def main():
     print(preflight.format_text(), file=sys.stderr)
 
     with ExitStack() as resources:
-        arena_started = time.perf_counter()
-        store = resources.enter_context(
-            MultiDtypeWeightStore(
-                plan,
-                args.weight_store,
-                staging_slot_count=args.slots,
-            )
+        opened = open_dense_streaming_resources(
+            resources, plan, args.checkpoint, device,
+            weight_store=args.weight_store, slots=args.slots,
+            prefetch_depth=prefetch_depth,
+            embedding_staging_rows=max(1, int(encoded.input_ids.numel())),
+            transformer_placement=transformer_placement,
+            profile=args.profile, backend_phase_plan=backend_phase_plan,
         )
-        arena_allocation_seconds = time.perf_counter() - arena_started
-        load_started = time.perf_counter()
-        store.load_checkpoint(args.checkpoint)
-        load_seconds = time.perf_counter() - load_started
-        resident_started = time.perf_counter()
-        resident = resources.enter_context(
-            MixedResidentDeviceArena(
-                plan,
-                store,
-                device,
-                transformer_placement=transformer_placement,
-            )
+        store, resident, runtime, vocab_runtime = (
+            opened.store, opened.resident, opened.runtime, opened.vocab_runtime,
         )
-        resident_load_seconds = time.perf_counter() - resident_started
-        runtime_started = time.perf_counter()
-        runtime = resources.enter_context(
-            MixedDtypeRuntime(
-                plan,
-                store,
-                resident,
-                device,
-                slot_count=args.slots,
-                prefetch_depth=prefetch_depth,
-                profile=args.profile,
-            )
-        )
-        if backend_phase_plan is not None:
-            runtime.configure_backend_phase_plan(backend_phase_plan)
-        vocab_runtime = None
-        if plan.vocab.stream_embedding or plan.vocab.stream_lm_head:
-            vocab_runtime = resources.enter_context(MixedVocabStreamingRuntime(
-                plan,
-                store,
-                runtime,
-                embedding_staging_rows=max(1, int(encoded.input_ids.numel())),
-                profile=args.profile,
-            ))
+        arena_allocation_seconds = opened.timings_seconds["arena_allocation"]
+        load_seconds = opened.timings_seconds["checkpoint_fill"]
+        resident_load_seconds = opened.timings_seconds["resident_load"]
+        executor_started = time.perf_counter()
         executor_type = (
             Qwen3DecodeExecutor if getattr(config, "model_type", None) == "qwen3"
             else Llama31DecodeExecutor
@@ -795,7 +762,10 @@ def main():
         ))
         input_ids = encoded.input_ids.to(device)
         torch.cuda.synchronize(device)
-        runtime_ready_seconds = time.perf_counter() - runtime_started
+        runtime_ready_seconds = (
+            opened.timings_seconds["runtime_components_ready"]
+            + time.perf_counter() - executor_started
+        )
         generated = []
         token_latencies = []
         runtime_profiles = []

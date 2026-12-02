@@ -21,10 +21,6 @@ from layer_streaming import (  # noqa: E402
     GenerationSession,
     Llama31DecodeExecutor,
     MemoryPlanner,
-    MixedDtypeRuntime,
-    MixedResidentDeviceArena,
-    MixedVocabStreamingRuntime,
-    MultiDtypeWeightStore,
     SamplingConfig,
     WeightFormat,
     adapter_for_config,
@@ -34,6 +30,7 @@ from layer_streaming import (  # noqa: E402
     render_chat_prompt,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
     resolve_execution_policy,
@@ -708,57 +705,24 @@ def _allocate_runtime(
 
     resources = ExitStack()
     try:
-        print(
-            "[2/4] Allocating the {} CPU weight store...".format(
-                args.weight_store
-            ),
-            flush=True,
-        )
-        allocation_started = time.perf_counter()
-        store = resources.enter_context(MultiDtypeWeightStore(
-            plan,
-            args.weight_store,
-            staging_slot_count=args.slots,
-        ))
-        allocation_seconds = time.perf_counter() - allocation_started
-
-        print(
-            "[3/4] Reading {:.2f} GB of checkpoint tensors from SSD...".format(
-                plan.host_arena_bytes / 1e9
-            ),
-            flush=True,
-        )
-        load_started = time.perf_counter()
-        store.load_checkpoint(args.checkpoint)
-        load_seconds = time.perf_counter() - load_started
-
-        print("[4/4] Initializing GPU slots and executor...", flush=True)
+        print("[2-4/4] Loading {:.2f} GB of weights and streaming slots...".format(
+            plan.host_arena_bytes / 1e9), flush=True)
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
-        resident_started = time.perf_counter()
-        resident = resources.enter_context(
-            MixedResidentDeviceArena(plan, store, device)
-        )
-        resident_load_seconds = time.perf_counter() - resident_started
-        runtime_started = time.perf_counter()
-        runtime = resources.enter_context(MixedDtypeRuntime(
-            plan,
-            store,
-            resident,
-            device,
-            slot_count=args.slots,
+        opened = open_dense_streaming_resources(
+            resources, plan, args.checkpoint, device,
+            weight_store=args.weight_store, slots=args.slots,
             profile=profile_enabled,
             prefetch_depth=prefetch_depth,
-        ))
-        vocab_runtime = None
-        if plan.vocab.stream_embedding or plan.vocab.stream_lm_head:
-            vocab_runtime = resources.enter_context(MixedVocabStreamingRuntime(
-                plan,
-                store,
-                runtime,
-                embedding_staging_rows=args.max_context_tokens,
-                profile=profile_enabled,
-            ))
+            embedding_staging_rows=args.max_context_tokens,
+        )
+        store, resident, runtime, vocab_runtime = (
+            opened.store, opened.resident, opened.runtime, opened.vocab_runtime,
+        )
+        allocation_seconds = opened.timings_seconds["arena_allocation"]
+        load_seconds = opened.timings_seconds["checkpoint_fill"]
+        resident_load_seconds = opened.timings_seconds["resident_load"]
+        executor_started = time.perf_counter()
         executor = resources.enter_context(Llama31DecodeExecutor(
             config,
             resident,
@@ -768,7 +732,10 @@ def _allocate_runtime(
             kv_block_size=args.kv_block_size,
         ))
         torch.cuda.synchronize(device)
-        runtime_ready_seconds = time.perf_counter() - runtime_started
+        runtime_ready_seconds = (
+            opened.timings_seconds["runtime_components_ready"]
+            + time.perf_counter() - executor_started
+        )
         return (
             resources.pop_all(),
             store,

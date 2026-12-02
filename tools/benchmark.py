@@ -32,10 +32,6 @@ from layer_streaming import (  # noqa: E402
     Llama31DecodeExecutor,
     Qwen3DecodeExecutor,
     MemoryPlanner,
-    MixedDtypeRuntime,
-    MixedResidentDeviceArena,
-    MixedVocabStreamingRuntime,
-    MultiDtypeWeightStore,
     adapter_for_config,
     build_backend_phase_plan,
     build_static_transformer_placement,
@@ -44,6 +40,7 @@ from layer_streaming import (  # noqa: E402
     metric_variability,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.model_config import (  # noqa: E402
     load_local_model_config, require_dense_executor,
 )
@@ -536,45 +533,18 @@ def benchmark_case(case, config, adapter, args):
     fallback_backends = set()
     try:
         with ExitStack() as resources:
-            store = resources.enter_context(
-                MultiDtypeWeightStore(
-                    plan,
-                    case.weight_store,
-                    staging_slot_count=case.slot_count,
-                )
+            opened = open_dense_streaming_resources(
+                resources, plan, case.checkpoint, args.device,
+                weight_store=case.weight_store, slots=case.slot_count,
+                prefetch_depth=case.prefetch_depth,
+                embedding_staging_rows=args.prefill_tokens,
+                transformer_placement=placement, profile=True,
+                backend_phase_plan=backend_phase_plan,
             )
-            store.load_checkpoint(case.checkpoint)
-            resident = resources.enter_context(
-                MixedResidentDeviceArena(
-                    plan,
-                    store,
-                    device=args.device,
-                    transformer_placement=placement,
-                )
+            store, resident, runtime, vocab = (
+                opened.store, opened.resident, opened.runtime,
+                opened.vocab_runtime,
             )
-            runtime = resources.enter_context(
-                MixedDtypeRuntime(
-                    plan,
-                    store,
-                    resident,
-                    args.device,
-                    slot_count=case.slot_count,
-                    prefetch_depth=case.prefetch_depth,
-                    profile=True,
-                )
-            )
-            runtime.configure_backend_phase_plan(backend_phase_plan)
-            vocab = None
-            if plan.vocab.stream_embedding or plan.vocab.stream_lm_head:
-                vocab = resources.enter_context(
-                    MixedVocabStreamingRuntime(
-                        plan,
-                        store,
-                        runtime,
-                        embedding_staging_rows=args.prefill_tokens,
-                        profile=True,
-                    )
-                )
             blocks = int(
                 math.ceil(
                     (args.prefill_tokens + args.decode_tokens)
