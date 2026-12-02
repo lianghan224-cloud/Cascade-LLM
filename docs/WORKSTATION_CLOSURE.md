@@ -42,7 +42,7 @@ The three-card example assumes an 80-layer **Llama** checkpoint. Adjust
 `--layer-counts` and budgets to actual metadata. Logical `cuda:0,1,2` map to
 physical `0,2,3` through `CUDA_VISIBLE_DEVICES`.
 
-The CPU reference is executable today with a local tiny Llama or OLMoE
+The CPU reference is executable today with a local tiny Llama, Qwen3 Dense or OLMoE
 checkpoint:
 
 ```bash
@@ -52,7 +52,7 @@ checkpoint:
 
 The service accepts `POST /v1/generate` with
 `{"request_id":1,"prompt_tokens":[1,2],"sampling":{"top_k":2,"max_new_tokens":2}}`.
-It returns SSE `token` and `done` events. CPU/Gloo tiny PP=2/3 and single-rank
+It returns SSE `token` and `done` events. CPU/Gloo tiny PP=2/3/4 and single-rank
 tests use this same public request path.
 
 ## Call and parameter trace
@@ -61,12 +61,12 @@ tests use this same public request path.
 | --- | --- | --- |
 | `run/chat/benchmark` Dense | `resolve_execution_policy` → `ExecutionPlan` → `open_dense_streaming_resources` | `MultiDtypeWeightStore` → `MixedDtypeRuntime` → `Llama31DecodeExecutor` → `GenerationSession`; focused CPU entry tests |
 | `serve --mode single` CUDA | `plan_dense_rank_budget` → `DenseRankStreamingEngine` | `ContinuousBatchScheduler` → `run_batch_work_item`; CPU spy and B=16 work item test |
-| `serve --mode pp --pp N` | `plan_pipeline_ranks`/`slice_pipeline_execution_plan` → per-rank `DenseRankStreamingEngine` | `PipelineBatchRuntime` → Gloo/NCCL activation transport → local KV; CPU/Gloo PP=2/3 HTTP tests |
+| `serve --mode pp --pp N` | `plan_pipeline_ranks`/`slice_pipeline_execution_plan` → per-rank `DenseRankStreamingEngine` | `PipelineBatchRuntime` → Gloo/NCCL activation transport → local KV; CPU/Gloo PP=2/3/4 HTTP tests |
 | `run --device cuda:*` OLMoE | `plan_olmoe_streaming` → host store, pinned staging, Dense slots, Expert cache and temporary slot | `OlmoeAttentionExecutor` + `ExpertScheduler`/`ExpertTransferEngine`; B=1/4 CPU equation and public-entry spy |
 | `--weight-store`, `--slots`, `--prefetch-depth` | `ExecutionPolicy` and plan slot bytes | Host staging queue and `MixedDtypeRuntime`; synchronous depth 0 retained |
 | `--embedding-mode`, `--lm-head-mode`, `--vocab-chunk-mib` | Vocabulary placement and chunk plan | `MixedVocabStreamingRuntime`; resident/streamed conflict rejected |
 | `--max-batch-size`, `--prefill-chunk-tokens`, `--page-count` | Service queue and KV page budget | Scheduler admission, packed work items, request KV; B=16 and over-budget CPU tests |
-| `--devices`, `--layer-counts`, `--pp` | Per-rank weight/KV ownership and activation budget | Sequential fill/drain and transport handshake; N=1/2/3/4/8 metadata, PP=2/3 Gloo |
+| `--devices`, `--layer-counts`, `--pp` | Per-rank weight/KV ownership and activation budget | Sequential fill/drain and transport handshake; N=1/2/3/4/8 metadata, PP=2/3/4 Gloo |
 | `--expert-cache-mib`, `--pinned-budget-mib`, `--gpu-memory-budget-mib` | OLMoE persistent/temporary Expert and host/GPU preflight | Selected Expert H2D; CPU budget tests, CUDA pending |
 
 For compressed weights, the storage codec and H2D bytes are distinct. Existing

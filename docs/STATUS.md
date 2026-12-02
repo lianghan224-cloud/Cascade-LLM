@@ -34,7 +34,7 @@ not production qualified and is not yet a general-purpose serving system.
 - Long-running, exclusive-GPU dense qualification at long context lengths.
 - Real-model and GPU qualification of continuous batching, cancellation,
   rank failure, and long-lived service operation. DP, EP and TP service
-  combinations are rejected; PP>3 execution awaits a Gloo/device check.
+  combinations are rejected; PP>4 execution awaits a Gloo/device check.
 - Real-checkpoint MoE qualification and measured expert-cache behavior.
 - Mixtral, Qwen3-MoE and MoE×PP public execution remain future work.
 - Real NVMe/GDS KV data plane, production Active Tier behavior, and RGKV
