@@ -21,7 +21,8 @@ not production qualified and is not yet a general-purpose serving system.
   fixtures only. CUDA single-rank and NCCL N-rank paths use rank-local bounded
   staging and slots, with device qualification pending.
 - `cascade run --device cpu` provides an explicit local HF reference for tiny
-  Llama and OLMoE. OLMoE CUDA single-card code uses streamed attention and
+  Llama and OLMoE, and a Cascade executor reference for tiny Qwen3 Dense.
+  OLMoE CUDA single-card code uses streamed attention and
   exact routed Expert transfers; its numerical/device qualification is pending.
 
 ## Not qualified or incomplete
