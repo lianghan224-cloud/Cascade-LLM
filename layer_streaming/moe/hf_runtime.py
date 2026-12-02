@@ -132,13 +132,15 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
             input_ready = torch.cuda.Event(enable_timing=False)
             input_ready.record(caller_stream)
             self.compute_stream.wait_event(input_ready)
+            if hidden.is_cuda:
+                hidden.record_stream(self.compute_stream)
         with torch.cuda.stream(self.compute_stream):
             routing = self._recorded("router", lambda: self.router(hidden))
             plan = self._recorded("dispatch", lambda: self.dispatcher(routing))
+            dispatched = self.dispatcher.dispatch_hidden(hidden, plan)
+            assignment_outputs = torch.empty_like(dispatched)
         selected_ids = self.host_bridge.copy(routing.expert_ids)
         schedule = self.scheduler.build_schedule(self.layer_id, selected_ids)
-        dispatched = self.dispatcher.dispatch_hidden(hidden, plan)
-        assignment_outputs = torch.empty_like(dispatched)
 
         def compute(key, views):
             unit = self.scheduler.unit_lookup(key)
@@ -171,6 +173,10 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
             output_ready = torch.cuda.Event(enable_timing=False)
             output_ready.record(self.compute_stream)
             caller_stream.wait_event(output_ready)
+            if output.is_cuda:
+                output.record_stream(caller_stream)
+                if routing.router_logits is not None:
+                    routing.router_logits.record_stream(caller_stream)
         return output, routing.router_logits
 
     def profile_stats(self):
