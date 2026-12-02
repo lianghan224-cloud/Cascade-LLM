@@ -86,6 +86,10 @@ def resolve_execution_policy(
     )
     selected_lm_head = "streamed" if lm_head_mode == "auto" else lm_head_mode
     if vocab_mode is not None:
+        for name, value in (("embedding_mode", embedding_mode),
+                            ("lm_head_mode", lm_head_mode)):
+            if value != "auto" and value != vocab_mode:
+                raise ValueError("vocab_mode conflicts with explicit {}".format(name))
         selected_embedding = vocab_mode
         selected_lm_head = vocab_mode
     return replace(

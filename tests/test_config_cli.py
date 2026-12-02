@@ -44,6 +44,8 @@ class ConfigCLITest(unittest.TestCase):
             self.assertEqual((args.slots, args.prefetch_depth), (1, 2))
             self.assertEqual(args.gpu_budget, 8)
             self.assertEqual(args._option_sources["slots"], "cli")
+            self.assertEqual(args._option_sources["gpu_pages"], "default")
+            self.assertEqual(args._option_sources["gpu_budget"], "cli")
 
     def test_unknown_and_invalid_config_fail_before_execution(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -52,6 +54,8 @@ class ConfigCLITest(unittest.TestCase):
                 path.write_text(json.dumps(payload))
                 with self.assertRaises(SystemExit):
                     parse_with_config(self.parser(), ["--config", str(path)])
+        with self.assertRaises(SystemExit):
+            parse_with_config(self.parser(), ["--checkpoint", "/model", "--sl", "3"])
 
     def test_chat_and_benchmark_accept_config_without_running_cuda(self):
         with tempfile.TemporaryDirectory() as directory:

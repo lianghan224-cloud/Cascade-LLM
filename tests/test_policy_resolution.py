@@ -46,11 +46,14 @@ class PolicyResolutionTest(unittest.TestCase):
             slots=3,
             prefetch_depth=0,
             vocab_mode="resident",
-            embedding_mode="streamed",
+            embedding_mode="resident",
         )
         self.assertEqual(policy.prefetch_depth, 0)
         self.assertEqual(policy.embedding_mode.value, "resident")
         self.assertEqual(policy.lm_head_mode.value, "resident")
+        with self.assertRaisesRegex(ValueError, "vocab_mode conflicts with explicit embedding_mode"):
+            resolve_execution_policy(tiny_config(), vocab_mode="resident",
+                                     embedding_mode="streamed")
 
     def test_checkpoint_quantization_and_explicit_format(self):
         config = tiny_config(

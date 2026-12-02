@@ -63,7 +63,7 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--page-count", type=int, default=32)
     parser.add_argument("--page-size", type=int, default=16)
-    parser.add_argument("--top-k", type=int, default=8)
+    parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--mode", choices=("single", "pp2"), default="pp2")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--host-arena", choices=("pageable", "pinned"), default="pageable")
@@ -129,7 +129,8 @@ def main(argv=None):
             "topology": {"dp": args.dp, "pp": world_size, "ep": args.ep, "tp": args.tp},
             "scheduler": {"max_queued": args.max_queued, "max_active": args.max_active,
                           "prefill_chunk_tokens": args.prefill_chunk_tokens,
-                          "max_batch_size": args.max_batch_size},
+                          "max_batch_size": args.max_batch_size,
+                          "top_k": args.top_k},
             "kv": {"page_count": args.page_count, "page_size": args.page_size,
                    "capacity_tokens_per_request": args.page_count * args.page_size},
             "ranks": [{"rank": rank.rank, "layers": [rank.layer_start, rank.layer_stop],

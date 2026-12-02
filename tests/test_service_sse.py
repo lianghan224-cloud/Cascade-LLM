@@ -179,6 +179,41 @@ class SSEServiceTest(unittest.TestCase):
             server.server_close()
             worker.join(timeout=2)
 
+    def test_http_minimal_request_uses_default_sampling(self):
+        kv = FakeKVRuntime(pages=64)
+        scheduler = ContinuousBatchScheduler(
+            kv, SimpleNamespace(top_k=10, kv_cache=None),
+            SimpleNamespace(device=torch.device("cpu")),
+        )
+        service = StreamingBatchService(scheduler)
+        server = make_http_server(service)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+
+        def work(executor, runtime, request_ids, tokens, positions):
+            for state, submitted in zip(executor.kv_cache.states, tokens):
+                state.sequence_length += len(submitted)
+            return {request_id: (torch.arange(10, 0, -1, dtype=torch.float32),
+                                 torch.arange(10)) for request_id in request_ids}
+
+        try:
+            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+                connection.request("POST", "/v1/generate", body=json.dumps({
+                    "request_id": 1, "prompt_tokens": [1],
+                }), headers={"Content-Type": "application/json"})
+                response = connection.getresponse()
+                body = response.read()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(body.count(b"event: token"), 64)
+            self.assertIn(b"event: done", body)
+            self.assertEqual(kv.released, [1])
+            connection.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=2)
+
     def test_text_prompt_uses_tokenizer_and_streams_cumulative_text(self):
         class TinyTokenizer:
             def encode(self, prompt, add_special_tokens=True):

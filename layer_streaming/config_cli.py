@@ -8,6 +8,7 @@ import sys
 
 def parse_with_config(parser, argv=None):
     """Parse defaults, a JSON config, then explicit CLI options in that order."""
+    parser.allow_abbrev = False
     parser.add_argument("--config", type=Path, help="JSON file of CLI option names")
     argv = list(sys.argv[1:] if argv is None else argv)
     locator = argparse.ArgumentParser(add_help=False)
@@ -33,6 +34,7 @@ def parse_with_config(parser, argv=None):
         if token.split("=", 1)[0] in options
     }
     configured = []
+    applied = set()
     for name, value in values.items():
         action = actions.get(name)
         if action is None or not any(opt.startswith("--") for opt in action.option_strings):
@@ -56,6 +58,7 @@ def parse_with_config(parser, argv=None):
             configured.extend((option, str(value)))
         else:
             parser.error("--config option {!r} must be a scalar".format(name))
+        applied.add(name)
     for group in parser._mutually_exclusive_groups:
         if any(action.dest in explicit for action in group._group_actions):
             for action in group._group_actions:
@@ -64,9 +67,10 @@ def parse_with_config(parser, argv=None):
                     if option in configured:
                         index = configured.index(option)
                         del configured[index : index + (1 if action.nargs == 0 else 2)]
+                        applied.discard(action.dest)
     args = parser.parse_args(configured + argv)
     args._option_sources = {
-        name: "cli" if name in explicit else "config" if name in values else "default"
+        name: "cli" if name in explicit else "config" if name in applied else "default"
         for name in actions
         if name not in {"help", "config"}
     }

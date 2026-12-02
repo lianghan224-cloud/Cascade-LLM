@@ -35,6 +35,7 @@ class ServeEntryTest(unittest.TestCase):
             self.assertEqual(report["topology"], {"dp": 1, "pp": 1, "ep": 1, "tp": 1})
             self.assertEqual(report["scheduler"]["max_queued"], 2)
             self.assertEqual(report["scheduler"]["max_batch_size"], 3)
+            self.assertEqual(report["scheduler"]["top_k"], 10)
             self.assertEqual(report["ranks"][0]["layers"], [0, 2])
             self.assertGreater(report["ranks"][0]["host_weight_bytes"], 0)
             self.assertEqual(report["capability"], "cpu_reference")
