@@ -17,7 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ServePP3IntegrationTest(unittest.TestCase):
-    def test_three_rank_tiny_generation(self):
+    def test_two_and_three_rank_tiny_generation(self):
+        for count in (2, 3):
+            with self.subTest(ranks=count):
+                self._run(count)
+
+    def _run(self, count):
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "checkpoint"
             environment = dict(os.environ, CUDA_VISIBLE_DEVICES="",
@@ -34,9 +39,11 @@ class ServePP3IntegrationTest(unittest.TestCase):
                 port = listener.getsockname()[1]
             command = [
                 sys.executable, "-m", "torch.distributed.run", "--standalone",
-                "--nproc_per_node=3", str(ROOT / "tools/serve_gloo_pp_cpu.py"),
-                "--checkpoint", str(checkpoint), "--mode", "pp", "--pp", "3",
-                "--layer-counts", "1,1,1", "--port", str(port),
+                "--nproc_per_node={}".format(count),
+                str(ROOT / "tools/serve_gloo_pp_cpu.py"),
+                "--checkpoint", str(checkpoint), "--mode", "pp", "--pp", str(count),
+                "--layer-counts", "1,2" if count == 2 else "1,1,1",
+                "--port", str(port),
             ]
             with tempfile.TemporaryFile(mode="w+t") as log:
                 process = subprocess.Popen(command, cwd=ROOT, env=environment,
