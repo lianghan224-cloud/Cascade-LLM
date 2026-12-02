@@ -63,11 +63,30 @@ class ServeEntryTest(unittest.TestCase):
                       "--plan-only", "--device", "cuda"])
             self.assertEqual(json.loads(out.getvalue())["capability"],
                              "cuda_nccl_pending_device_validation")
+            self.assertEqual(json.loads(out.getvalue())["weight_mode"], "pinned_staging")
+            self.assertGreater(json.loads(out.getvalue())["ranks"][0]["streaming_budget"]["host_pinned_bytes"], 0)
             with (patch.object(torch.cuda, "set_device"),
                   patch.object(torch.cuda, "mem_get_info", return_value=(0, 1024)),
                   self.assertRaisesRegex(RuntimeError, "CUDA free bytes")):
                 main(["--checkpoint", str(checkpoint), "--mode", "single",
                       "--device", "cuda"])
+            class FakeManager:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    return False
+
+            with (patch.object(torch.cuda, "set_device"),
+                  patch.object(torch.cuda, "mem_get_info", return_value=(1 << 35, 1 << 35)),
+                  patch.object(torch.cuda, "empty_cache"),
+                  patch("tools.serve_gloo_pp_cpu.PagedKVRuntime", return_value=FakeManager()),
+                  patch("tools.serve_gloo_pp_cpu.DenseRankStreamingEngine",
+                        side_effect=RuntimeError("streaming engine entered")) as engine,
+                  self.assertRaisesRegex(RuntimeError, "streaming engine entered")):
+                main(["--checkpoint", str(checkpoint), "--mode", "single",
+                      "--device", "cuda"])
+            engine.assert_called_once()
             next(checkpoint.glob("*.safetensors")).unlink()
             with self.assertRaises(FileNotFoundError):
                 main(["--checkpoint", str(checkpoint), "--plan-only"])

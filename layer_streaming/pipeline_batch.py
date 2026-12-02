@@ -142,7 +142,7 @@ def run_two_rank_gloo_batch(transport, forward_edge, return_edge, stage,
 def run_two_rank_gloo_ragged_work_item(
     transport, forward_edge, return_edge, rank, plan, executor, weights,
     *, step, input_ids=None, position_ids=None, output_positions=None,
-    request_ids=(),
+    request_ids=(), runtime=None,
 ):
     """Run one packed CPU model work item on two Gloo ranks with local KV."""
     from .cross_node import ActivationMessage
@@ -169,6 +169,7 @@ def run_two_rank_gloo_ragged_work_item(
             state = run_rank_cpu_stage(
                 rank, plan, executor, weights, input_ids=input_ids,
                 position_ids=position_ids, output_positions=output_positions,
+                runtime=runtime,
             )
             handoff = pack_pipeline_handoff(state, request_ids)
         except Exception:
@@ -210,6 +211,7 @@ def run_two_rank_gloo_ragged_work_item(
         state = run_rank_cpu_stage(
             rank, plan, executor, weights,
             state=unpack_pipeline_handoff(handoff, handoff.request_ids),
+            runtime=runtime,
         )
         values = state.topk_values.squeeze(0).contiguous()
         indices = state.topk_indices.squeeze(0).contiguous()

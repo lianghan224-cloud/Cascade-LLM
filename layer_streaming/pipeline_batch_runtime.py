@@ -18,7 +18,8 @@ class GlooPPBatchRuntime:
     """Coordinator hooks; the remote rank runs ``serve_gloo_pp_batch_rank``."""
 
     def __init__(self, transport, control_edge, forward_edge, return_edge,
-                 rank, plan, executor, weights, kv_runtime, control_store=None):
+                 rank, plan, executor, weights, kv_runtime, control_store=None,
+                 streaming_runtime=None):
         if rank.rank != 0 or kv_runtime.device != transport.device:
             raise ValueError("PP batch runtime requires rank 0 and matching KV device")
         self.transport = transport
@@ -37,6 +38,7 @@ class GlooPPBatchRuntime:
         self.next_step = 0
         self.closed = False
         self.control_store = control_store
+        self.streaming_runtime = streaming_runtime
 
     def _command(self, opcode):
         if self.transport.broken:
@@ -89,7 +91,7 @@ class GlooPPBatchRuntime:
                 input_ids=torch.tensor([flat_tokens], dtype=torch.long, device=self.device),
                 position_ids=torch.tensor([flat_positions], dtype=torch.long, device=self.device),
                 output_positions=torch.tensor(endpoints, dtype=torch.long, device=self.device),
-                request_ids=request_ids,
+                request_ids=request_ids, runtime=self.streaming_runtime,
             )
         finally:
             executor.kv_cache = cache
@@ -121,7 +123,8 @@ def wait_for_command(store, step, *, lease_seconds=30, clock=monotonic,
 
 def serve_gloo_pp_batch_rank(transport, control_edge, forward_edge, return_edge,
                              rank, plan, executor, weights, kv_runtime,
-                             control_store=None, idle_lease_seconds=30):
+                             control_store=None, idle_lease_seconds=30,
+                             streaming_runtime=None):
     """Process coordinator commands on CPU rank 1 until stop."""
     if rank.rank != 1 or kv_runtime.device != transport.device:
         raise ValueError("PP batch worker requires rank 1 and matching KV device")
@@ -168,6 +171,7 @@ def serve_gloo_pp_batch_rank(transport, control_edge, forward_edge, return_edge,
                 run_two_rank_gloo_ragged_work_item(
                     transport, forward_edge, return_edge, rank, plan,
                     executor, weights, step=step,
+                    runtime=streaming_runtime,
                 )
             else:
                 raise ValueError("unknown PP batch command")

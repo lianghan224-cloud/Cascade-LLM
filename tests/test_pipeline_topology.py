@@ -10,8 +10,9 @@ from safetensors.torch import save_file
 
 from layer_streaming import (
     ExecutionPolicy, Llama31DecodeExecutor, LlamaModelAdapter, adapter_for_config,
-    PagedKVRuntime, RequestKVCacheV1,
+    PagedKVRuntime, PlacementMode, RequestKVCacheV1,
 )
+from layer_streaming.engine import plan_dense_rank_budget
 from layer_streaming.parallel_topology import (
     LocalLayerKVCache, PipelineStepCoordinator, load_rank_weight_tensors,
     pack_pipeline_handoff, plan_pipeline_ranks, run_rank_cpu_stage,
@@ -99,6 +100,27 @@ class PipelineTopologyTest(unittest.TestCase):
         self.assertEqual(tuple(len(part.units) for part in local), (8, 4))
         self.assertIn("lm_head.weight", local[-1].weights)
         self.assertNotIn("lm_head.weight", local[0].weights)
+
+    def test_streaming_rank_budget_rejects_before_allocator(self):
+        config = SimpleNamespace(**tiny_config(num_hidden_layers=8))
+        plan = LlamaModelAdapter().build_execution_plan(
+            config, ExecutionPolicy(vocab_chunk_bytes=4096,
+                                    embedding_mode=PlacementMode.STREAMED,
+                                    lm_head_mode=PlacementMode.STREAMED),
+        )
+        rank = plan_pipeline_ranks(plan, ("cuda:7",))[0]
+        options = dict(slots=2, page_count=32, page_size=16,
+                       max_batch_tokens=128, gpu_weight_budget_bytes=1 << 20,
+                       pinned_budget_bytes=1 << 20)
+        local, budget = plan_dense_rank_budget(plan, rank, config, **options)
+        self.assertLess(budget.gpu_weight_bytes, local.host_arena_bytes)
+        self.assertGreater(budget.host_pinned_bytes, 0)
+        with self.assertRaisesRegex(ValueError, "GPU weight slots"):
+            plan_dense_rank_budget(plan, rank, config,
+                                   **{**options, "gpu_weight_budget_bytes": 1})
+        with self.assertRaisesRegex(ValueError, "pinned staging"):
+            plan_dense_rank_budget(plan, rank, config,
+                                   **{**options, "pinned_budget_bytes": 1})
 
     def test_rank_loads_only_owned_tensors_after_metadata_validation(self):
         plan = LlamaModelAdapter().build_execution_plan(

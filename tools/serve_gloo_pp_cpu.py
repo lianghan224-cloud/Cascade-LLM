@@ -22,6 +22,10 @@ from transformers import AutoTokenizer, LlamaConfig  # noqa: E402
 from layer_streaming import (  # noqa: E402
     ContinuousBatchScheduler, ExecutionPolicy, Llama31DecodeExecutor,
     LlamaModelAdapter,
+    PlacementMode,
+)
+from layer_streaming.engine import (  # noqa: E402
+    DenseRankStreamingEngine, plan_dense_rank_budget,
 )
 from layer_streaming.cross_node import (  # noqa: E402
     CrossNodeEdge, GlooActivationTransport, NCCLActivationTransport,
@@ -76,13 +80,21 @@ def main(argv=None):
     parser.add_argument("--max-active", type=int, default=8)
     parser.add_argument("--prefill-chunk-tokens", type=int, default=128)
     parser.add_argument("--max-batch-size", type=int, default=8)
+    parser.add_argument("--slots", type=int, default=2)
+    parser.add_argument("--prefetch-depth", type=int, default=2)
+    parser.add_argument("--vocab-chunk-mib", type=int, default=4)
+    parser.add_argument("--gpu-weight-budget-mib", type=int, default=1024)
+    parser.add_argument("--pinned-budget-mib", type=int, default=512)
     parser.add_argument("--work-timeout-seconds", type=int, default=10)
     parser.add_argument("--idle-lease-seconds", type=int, default=30)
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args(argv)
     if (min(args.page_count, args.page_size, args.top_k, args.max_queued,
             args.max_active, args.prefill_chunk_tokens, args.max_batch_size,
-            args.work_timeout_seconds, args.idle_lease_seconds) < 1
+            args.work_timeout_seconds, args.idle_lease_seconds,
+            args.slots, args.vocab_chunk_mib, args.gpu_weight_budget_mib,
+            args.pinned_budget_mib) < 1
+            or args.prefetch_depth < 0
             or (args.safety_margin_mib is not None and args.safety_margin_mib < 0)
             or not 0 <= args.port <= 65535):
         parser.error("page sizes, top-k and port are invalid")
@@ -106,7 +118,15 @@ def main(argv=None):
             or config.tie_word_embeddings or args.top_k > config.vocab_size):
         parser.error("CPU Gloo PP requires untied BF16 Llama with at least two layers")
     plan = LlamaModelAdapter().build_execution_plan(
-        config, ExecutionPolicy(vocab_chunk_bytes=4096),
+        config, ExecutionPolicy(
+            vocab_chunk_bytes=(args.vocab_chunk_mib * 1024 ** 2
+                               if args.device == "cuda" else 4096),
+            embedding_mode=(PlacementMode.STREAMED if args.device == "cuda"
+                            else PlacementMode.RESIDENT),
+            lm_head_mode=(PlacementMode.STREAMED if args.device == "cuda"
+                          else PlacementMode.RESIDENT),
+            slot_count=args.slots,
+        ),
     )
     CheckpointManifest.from_path(args.checkpoint, aliases=plan.aliases).validate(
         plan.weights.values(), allow_extra=True,
@@ -122,6 +142,18 @@ def main(argv=None):
     if args.device == "cpu" and any(rank.host_weight_bytes + kv > 128 * 1024 * 1024
                                     for rank, kv in zip(ranks, kv_bytes)):
         parser.error("CPU service weight and KV capacity exceeds 128 MiB per rank")
+    rank_budgets = []
+    if args.device == "cuda":
+        for rank in ranks:
+            _, budget = plan_dense_rank_budget(
+                plan, rank, config, slots=args.slots,
+                page_count=args.page_count, page_size=args.page_size,
+                max_batch_tokens=args.max_batch_size * args.prefill_chunk_tokens,
+                gpu_weight_budget_bytes=args.gpu_weight_budget_mib * 1024 ** 2,
+                pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
+                safety_margin_bytes=safety_margin_mib * 1024 ** 2,
+            )
+            rank_budgets.append(budget)
     if args.plan_only:
         print(json.dumps({
             "mode": args.mode, "device": args.device,
@@ -129,6 +161,8 @@ def main(argv=None):
                            else "cuda_nccl_pending_device_validation"),
             "checkpoint": str(args.checkpoint.resolve()),
             "host_arena": args.host_arena,
+            "weight_mode": "pinned_staging" if args.device == "cuda" else "cpu_resident_reference",
+            "slots": args.slots, "prefetch_depth": args.prefetch_depth,
             "safety_margin_mib": safety_margin_mib if args.device == "cuda" else None,
             "topology": {"dp": args.dp, "pp": world_size, "ep": args.ep, "tp": args.tp},
             "scheduler": {"max_queued": args.max_queued, "max_active": args.max_active,
@@ -142,7 +176,9 @@ def main(argv=None):
                        "resident_weight_bytes": rank.resident_weight_bytes,
                        "kv_capacity_bytes": kv,
                        "total_planned_bytes": rank.host_weight_bytes + kv,
-                       "kv_layers": list(rank.kv_layer_ids)}
+                       "kv_layers": list(rank.kv_layer_ids),
+                       "streaming_budget": (rank_budgets[rank.rank].as_dict()
+                                            if args.device == "cuda" else None)}
                       for rank, kv in zip(ranks, kv_bytes)],
         }, indent=2), flush=True)
         return
@@ -159,7 +195,7 @@ def main(argv=None):
     if args.device == "cuda":
         torch.cuda.set_device(device)
         free_bytes, _ = torch.cuda.mem_get_info(device)
-        required = rank.host_weight_bytes + kv_bytes[rank_id] + safety_margin_mib * 1024**2
+        required = rank_budgets[rank_id].gpu_total_bytes
         if free_bytes < required:
             raise RuntimeError("rank {} CUDA free bytes {} below planned minimum {}".format(
                 rank_id, free_bytes, required,
@@ -194,20 +230,6 @@ def main(argv=None):
             edges = (control, forward, backward)
             transport = (NCCLActivationTransport(edges, device) if args.device == "cuda"
                          else GlooActivationTransport(edges))
-        arena, host, arena_seconds, fill_seconds = load_rank_host_arena(
-            args.checkpoint, plan, rank,
-            pinned=args.device == "cuda" and args.host_arena == "pinned",
-        )
-        resident_started = perf_counter()
-        if args.device == "cuda":
-            resident = Resident({name: tensor.to(
-                device, non_blocking=args.host_arena == "pinned",
-            ) for name, tensor in host.items()}, device)
-            torch.cuda.synchronize(device)
-        else:
-            resident = Resident(host, device)
-        resident_seconds = perf_counter() - resident_started
-
         def report_startup():
             print(json.dumps({"event": "service_startup", "rank": rank_id,
                               "device": args.device, "timings_seconds": {
@@ -225,26 +247,60 @@ def main(argv=None):
             page_count=args.page_count, page_size=args.page_size,
             dtype=torch.bfloat16, device=device, allow_reference=True,
         ) as manager:
-            executor = Llama31DecodeExecutor(
-                config, resident, kv_cache=SimpleNamespace(sequence_length=lambda: 0),
-                top_k=args.top_k,
-            )
+            engine = None
+            if args.device == "cuda":
+                engine = DenseRankStreamingEngine(
+                    config, args.checkpoint, plan, rank, device, manager,
+                    slots=args.slots, prefetch_depth=args.prefetch_depth,
+                    top_k=args.top_k,
+                    max_batch_tokens=args.max_batch_size * args.prefill_chunk_tokens,
+                    page_count=args.page_count, page_size=args.page_size,
+                    gpu_weight_budget_bytes=args.gpu_weight_budget_mib * 1024 ** 2,
+                    pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
+                    gpu_free_bytes=free_bytes,
+                    safety_margin_bytes=safety_margin_mib * 1024 ** 2,
+                )
+                resident = engine.resident
+                executor = engine.executor
+                execution_plan = engine.local_plan
+                streaming_runtime = engine.runtime
+                arena_seconds = engine.timings_seconds["arena_allocation"]
+                fill_seconds = engine.timings_seconds["checkpoint_fill"]
+                resident_seconds = engine.timings_seconds["resident_load"]
+            else:
+                arena, host, arena_seconds, fill_seconds = load_rank_host_arena(
+                    args.checkpoint, plan, rank, pinned=False,
+                )
+                resident_started = perf_counter()
+                resident = Resident(host, device)
+                resident_seconds = perf_counter() - resident_started
+                executor = Llama31DecodeExecutor(
+                    config, resident,
+                    kv_cache=SimpleNamespace(sequence_length=lambda: 0),
+                    top_k=args.top_k,
+                )
+                execution_plan = plan
+                streaming_runtime = None
             try:
                 with torch.inference_mode():
                     if rank_id == 1:
                         report_startup()
                         serve_gloo_pp_batch_rank(
                             transport, control, forward, backward,
-                            rank, plan, executor, resident, manager,
+                            rank, execution_plan, executor, resident, manager,
                             control_store=control_store,
                             idle_lease_seconds=args.idle_lease_seconds,
+                            streaming_runtime=streaming_runtime,
                         )
                     else:
                         runtime = (GlooPPBatchRuntime(
                             transport, control, forward, backward,
-                            rank, plan, executor, resident, manager,
+                            rank, execution_plan, executor, resident, manager,
                             control_store=control_store,
-                        ) if args.mode == "pp2" else LocalBatchRuntime(plan, resident))
+                            streaming_runtime=streaming_runtime,
+                        ) if args.mode == "pp2" else
+                            streaming_runtime if streaming_runtime is not None
+                            else LocalBatchRuntime(plan, resident))
                         scheduler = ContinuousBatchScheduler(
                             manager, executor, runtime, max_queued=args.max_queued,
                             max_active=args.max_active,
@@ -274,7 +330,10 @@ def main(argv=None):
                                 server.server_close()
                             service.close()
             finally:
-                executor.close()
+                if engine is not None:
+                    engine.close()
+                else:
+                    executor.close()
                 print(json.dumps({"event": "service_shutdown", "rank": rank_id,
                                   "kv_allocated_pages": manager.page_pool.allocated_pages}),
                       flush=True)
@@ -282,7 +341,7 @@ def main(argv=None):
         if heartbeat_stop is not None:
             heartbeat_stop.set()
             heartbeat_thread.join(timeout=2)
-        if "resident" in locals():
+        if args.device == "cpu" and "resident" in locals():
             resident.clear()
         if "arena" in locals():
             del arena
