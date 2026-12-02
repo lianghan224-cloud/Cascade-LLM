@@ -32,6 +32,13 @@ class GlooPPBatchRuntime:
         self.weights = weights
         self.kv_runtime = kv_runtime
         self.device = transport.device
+        self.max_work_item_tokens = transport.max_payload_bytes // max(
+            plan.geometry.hidden_size * 4, 8,
+        )
+        self.max_work_item_requests = min(transport.max_request_ids,
+                                          transport.max_payload_bytes // 8)
+        if min(self.max_work_item_tokens, self.max_work_item_requests) < 1:
+            raise ValueError("PP activation budget cannot fit one token and request ID")
         self.control_cache = LocalLayerKVCache(
             SimpleNamespace(runtime=kv_runtime, states=()), rank,
         )

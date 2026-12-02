@@ -193,6 +193,41 @@ class BatchSchedulerTest(unittest.TestCase):
         self.assertIn(2, kv.released)
         self.assertIn(3, [call[0][0] for call in calls])
 
+    def test_pp_token_budget_splits_legal_batch_without_cancelling_requests(self):
+        kv = FakeKVRuntime(pages=16)
+        calls = []
+
+        class BudgetedRuntime:
+            device = torch.device("cpu")
+            max_work_item_tokens = 3
+            max_work_item_requests = 2
+
+            def run_batch_work_item(self, executor, request_ids, tokens, positions):
+                calls.append((tuple(request_ids), tuple(map(len, tokens))))
+                assert sum(map(len, tokens)) <= self.max_work_item_tokens
+                assert len(request_ids) <= self.max_work_item_requests
+                return BatchSchedulerTest.fake_work(
+                    executor, self, request_ids, tokens, positions,
+                )
+
+        scheduler = ContinuousBatchScheduler(
+            kv, SimpleNamespace(top_k=2, kv_cache=None), BudgetedRuntime(),
+            max_active=3, max_batch_size=3, prefill_chunk_tokens=8,
+        )
+        config = SamplingConfig(top_k=1, max_new_tokens=1)
+        scheduler.submit(1, [1, 2, 3, 4, 5], config)
+        scheduler.submit(2, [6, 7], config)
+        scheduler.submit(3, [8], config)
+        for _ in range(8):
+            scheduler.step()
+            if all(item.status == "finished" for item in scheduler.requests.values()):
+                break
+        self.assertTrue(all(item.status == "finished"
+                            for item in scheduler.requests.values()))
+        self.assertEqual(set(kv.released), {1, 2, 3})
+        self.assertGreater(len(calls), 2)
+        self.assertTrue(any(lengths == (2, 1) for _ids, lengths in calls))
+
     def test_cancel_queued_and_active_requests(self):
         scheduler, kv = self.scheduler()
         config = SamplingConfig(top_k=1, max_new_tokens=2)

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import torch
 
 from layer_streaming.pipeline_n_runtime import (
-    pipeline_edges, serve_pipeline_batch_rank,
+    PipelineBatchRuntime, pipeline_edges, serve_pipeline_batch_rank,
 )
 
 
@@ -55,6 +55,20 @@ class FakeTransport:
 
 
 class PipelineNFailureTest(unittest.TestCase):
+    def test_coordinator_exposes_transport_token_budget(self):
+        controls, acks, forwards, result = pipeline_edges(3)
+        transport = SimpleNamespace(device=torch.device("cpu"),
+                                    max_payload_bytes=96, max_request_ids=4)
+        runtime = PipelineBatchRuntime(
+            transport, controls, acks, forwards, result,
+            SimpleNamespace(rank=0), SimpleNamespace(
+                geometry=SimpleNamespace(hidden_size=4)),
+            executor=None, weights=None,
+            kv_runtime=SimpleNamespace(device=torch.device("cpu")),
+        )
+        self.assertEqual(runtime.max_work_item_tokens, 6)
+        self.assertEqual(runtime.max_work_item_requests, 4)
+
     def test_middle_rank_sends_failure_and_releases_kv(self):
         controls, acks, forwards, result = pipeline_edges(3)
         transport = FakeTransport(controls[0], [

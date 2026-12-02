@@ -58,6 +58,13 @@ class PipelineBatchRuntime:
         self.streaming_runtime = streaming_runtime
         self.control_store = control_store
         self.device = transport.device
+        self.max_work_item_tokens = transport.max_payload_bytes // max(
+            plan.geometry.hidden_size * 4, 8,
+        )
+        self.max_work_item_requests = min(transport.max_request_ids,
+                                          transport.max_payload_bytes // 8)
+        if min(self.max_work_item_tokens, self.max_work_item_requests) < 1:
+            raise ValueError("PP activation budget cannot fit one token and request ID")
         self.step_number = 0
         self.closed = False
 

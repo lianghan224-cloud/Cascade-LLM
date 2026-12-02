@@ -42,8 +42,13 @@ class ContinuousBatchScheduler:
         self.max_active = int(max_active)
         self.prefill_chunk_tokens = int(prefill_chunk_tokens)
         self.max_batch_size = int(max_batch_size)
+        self.max_work_item_tokens = getattr(model_runtime, "max_work_item_tokens", None)
+        self.max_work_item_requests = getattr(model_runtime, "max_work_item_requests", None)
         if min(self.max_queued, self.max_active, self.prefill_chunk_tokens, self.max_batch_size) < 1:
             raise ValueError("batch queue limits must be positive")
+        if ((self.max_work_item_tokens is not None and self.max_work_item_tokens < 1)
+                or (self.max_work_item_requests is not None and self.max_work_item_requests < 1)):
+            raise ValueError("model work item cannot fit one token and request")
         if kv_runtime.active_tier_enabled or kv_runtime.selection.name != "dense":
             raise ValueError("continuous batching currently requires dense GPU KV")
         self.queued = deque()
@@ -204,19 +209,29 @@ class ContinuousBatchScheduler:
             if not self.active:
                 return {}
             count = min(self.max_batch_size, len(self.active))
+            if self.max_work_item_requests is not None:
+                count = min(count, self.max_work_item_requests)
+            if self.max_work_item_tokens is not None:
+                count = min(count, self.max_work_item_tokens)
             chosen = [self.active[index] for index in range(count)]
             self.active.rotate(-count)
             tokens = []
             positions = []
-            for item in chosen:
+            remaining = self.max_work_item_tokens
+            for index, item in enumerate(chosen):
                 if item.prefill_cursor < len(item.prompt):
                     start = item.prefill_cursor
-                    end = min(len(item.prompt), start + self.prefill_chunk_tokens)
+                    allowance = (self.prefill_chunk_tokens if remaining is None else
+                                 min(self.prefill_chunk_tokens,
+                                     remaining - (len(chosen) - index - 1)))
+                    end = min(len(item.prompt), start + allowance)
                     tokens.append(item.prompt[start:end])
                     positions.append(tuple(range(start, end)))
                 else:
                     tokens.append((item.pending_token,))
                     positions.append((item.state.sequence_length,))
+                if remaining is not None:
+                    remaining -= len(tokens[-1])
             cache = RaggedBatchKVCache(self.kv_runtime, [item.state for item in chosen])
             old_cache = self.executor.kv_cache
             self.executor.kv_cache = cache
