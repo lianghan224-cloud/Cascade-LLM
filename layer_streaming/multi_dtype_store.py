@@ -159,7 +159,7 @@ class MultiDtypeWeightStore:
         end = start + spec.storage_numel
         return region.base_tensor[start:end].view(spec.storage_shape)
 
-    def load_checkpoint(self, checkpoint):
+    def load_checkpoint(self, checkpoint, *, allow_extra=False):
         config_path = Path(checkpoint) / "config.json"
         if config_path.is_file():
             with config_path.open(encoding="utf-8") as source:
@@ -175,7 +175,8 @@ class MultiDtypeWeightStore:
                 )
         aliases = dict(self.plan.aliases)
         manifest = CheckpointManifest.from_path(checkpoint, aliases=aliases)
-        manifest.validate(tuple(self.plan.weights.values())).raise_for_error()
+        manifest.validate(tuple(self.plan.weights.values()),
+                          allow_extra=allow_extra).raise_for_error()
         by_file = {}
         for name, tensor_manifest in manifest.tensors.items():
             if name in self.plan.weights and self.plan.weights[name].alias_of is None:

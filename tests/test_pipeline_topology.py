@@ -15,7 +15,7 @@ from layer_streaming import (
 from layer_streaming.parallel_topology import (
     LocalLayerKVCache, PipelineStepCoordinator, load_rank_weight_tensors,
     pack_pipeline_handoff, plan_pipeline_ranks, run_rank_cpu_stage,
-    unpack_pipeline_handoff,
+    slice_pipeline_execution_plan, unpack_pipeline_handoff,
 )
 from test_checkpoint_manifest import expected_tensors
 from test_plan import tiny_config
@@ -77,6 +77,28 @@ class PipelineTopologyTest(unittest.TestCase):
         ranks = plan_pipeline_ranks(plan, range(2))
         self.assertIn("model.embed_tokens.weight", ranks[-1].weight_names)
         self.assertIn("lm_head.weight", ranks[-1].weight_names)
+
+    def test_rank_plan_rebases_only_owned_weight_arenas(self):
+        plan = LlamaModelAdapter().build_execution_plan(
+            tiny_config(num_hidden_layers=3), ExecutionPolicy(vocab_chunk_bytes=4096)
+        )
+        ranks = plan_pipeline_ranks(plan, ("cuda:3", "cuda:7"))
+        local = [slice_pipeline_execution_plan(plan, rank) for rank in ranks]
+        for rank, part in zip(ranks, local):
+            self.assertEqual(set(part.weights), set(rank.weight_names))
+            self.assertLess(part.host_arena_bytes, plan.host_arena_bytes)
+            self.assertTrue(all(rank.layer_start <= unit.layer_id < rank.layer_stop
+                                for unit in part.units))
+            for item in part.units:
+                for tensor in item.tensors:
+                    self.assertEqual(tensor.host_offset,
+                                     part.host_offsets[tensor.weight_name])
+            for item in part.resident:
+                self.assertLess(item.device_offset + item.storage_bytes,
+                                part.resident_bytes + 1)
+        self.assertEqual(tuple(len(part.units) for part in local), (8, 4))
+        self.assertIn("lm_head.weight", local[-1].weights)
+        self.assertNotIn("lm_head.weight", local[0].weights)
 
     def test_rank_loads_only_owned_tensors_after_metadata_validation(self):
         plan = LlamaModelAdapter().build_execution_plan(

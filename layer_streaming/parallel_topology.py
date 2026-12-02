@@ -1,6 +1,6 @@
 """CPU-only pipeline ownership and rank budgets for a full execution plan."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from threading import Condition
 from time import monotonic, perf_counter
@@ -9,6 +9,8 @@ from safetensors import safe_open
 import torch
 
 from .checkpoint import CheckpointManifest
+from .execution_plan import _build_region_layout
+from .specs import align_up
 
 
 _LAYER_NAME = re.compile(r"^model\.layers\.(\d+)\.")
@@ -78,6 +80,40 @@ def plan_pipeline_ranks(plan, devices):
                                          if first <= unit.layer_id < last),
         ))
     return tuple(result)
+
+
+def slice_pipeline_execution_plan(plan, rank):
+    """Rebase a rank's host and resident arenas without changing global layer IDs."""
+    names = set(rank.weight_names)
+    specs = tuple(spec for name, spec in plan.weights.items() if name in names)
+    if not specs:
+        raise ValueError("pipeline rank has no weights")
+    offsets, regions = _build_region_layout(specs)
+    aliases = {name: target for name, target in plan.aliases.items() if name in names}
+    if any(target not in names for target in aliases.values()):
+        raise ValueError("pipeline rank is missing an aliased weight source")
+    units = tuple(replace(unit, tensors=tuple(
+        replace(tensor, host_offset=offsets[tensor.weight_name])
+        for tensor in unit.tensors
+    )) for unit in plan.units if rank.layer_start <= unit.layer_id < rank.layer_stop)
+    resident = []
+    cursor = 0
+    for tensor in plan.resident:
+        if tensor.weight_name in names:
+            cursor = align_up(cursor, plan.weights[tensor.weight_name].alignment)
+            resident.append(replace(tensor, host_offset=offsets[tensor.weight_name],
+                                    device_offset=cursor))
+            cursor += tensor.storage_bytes
+    return replace(
+        plan, weights={spec.name: spec for spec in specs}, regions=regions,
+        host_offsets=offsets, units=units, resident=tuple(resident), aliases=aliases,
+        slot_bytes=max(
+            max((unit.transfer_bytes for unit in units), default=0),
+            plan.vocab.chunk_bytes if (plan.vocab.stream_lm_head
+                                       and plan.vocab.lm_head_name in names) else 0,
+        ),
+        workspace_bytes=max((unit.workspace_bytes for unit in units), default=0),
+    )
 
 
 def load_rank_weight_tensors(checkpoint, plan, rank):
@@ -321,9 +357,8 @@ def receive_pipeline_handoff(transport, edge, *, step, microbatch):
 
 
 def run_rank_cpu_stage(rank, plan, executor, weights, *, state=None, input_ids=None,
-                       position_ids=None, output_positions=None):
-    """Exercise a rank's global layer units with an existing model executor."""
-    # shortcut: direct CPU weight map only; use rank-local runtime slots for GPU transport.
+                       position_ids=None, output_positions=None, runtime=None):
+    """Run a rank's global layer units through CPU reference or rank-local slots."""
     if rank.rank == 0:
         if state is not None or input_ids is None:
             raise ValueError("first pipeline rank requires input IDs")
@@ -336,9 +371,12 @@ def run_rank_cpu_stage(rank, plan, executor, weights, *, state=None, input_ids=N
         raise ValueError("pipeline handoff cannot contain partial layer state")
     if state.hidden_states.shape[-1] != plan.geometry.hidden_size:
         raise ValueError("pipeline activation hidden width mismatch")
-    for unit in plan.units:
-        if rank.layer_start <= unit.layer_id < rank.layer_stop:
-            state = executor(unit, weights, state)
+    if runtime is not None:
+        state = runtime.run(executor, state)
+    else:
+        for unit in plan.units:
+            if rank.layer_start <= unit.layer_id < rank.layer_stop:
+                state = executor(unit, weights, state)
     if state.layer_values:
         raise ValueError("pipeline rank ended within a layer")
     return executor.finish(state) if rank.layer_stop == plan.geometry.num_hidden_layers else state

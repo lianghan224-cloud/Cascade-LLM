@@ -40,13 +40,16 @@ class MixedVocabStreamingRuntime:
         self.embedding_staging_rows = int(embedding_staging_rows)
         if self.embedding_staging_rows < 1:
             raise ValueError("embedding_staging_rows must be positive")
-        self.stream_embedding = self.vocab.embedding_mode == "streamed"
-        self.stream_lm_head = self.vocab.lm_head_mode == "streamed"
-        embedding_spec = plan.weights[self.vocab.embedding_name]
-        lm_spec = plan.weights[self.vocab.lm_head_name]
-        if lm_spec.alias_of is not None:
+        self.stream_embedding = (self.vocab.embedding_mode == "streamed"
+                                 and self.vocab.embedding_name in plan.weights)
+        self.stream_lm_head = (self.vocab.lm_head_mode == "streamed"
+                               and self.vocab.lm_head_name in plan.weights)
+        embedding_spec = plan.weights.get(self.vocab.embedding_name)
+        lm_spec = plan.weights.get(self.vocab.lm_head_name)
+        if lm_spec is not None and lm_spec.alias_of is not None:
             lm_spec = plan.weights[lm_spec.alias_of]
-        if embedding_spec.quantization is not None or lm_spec.quantization is not None:
+        if ((embedding_spec is not None and embedding_spec.quantization is not None)
+                or (lm_spec is not None and lm_spec.quantization is not None)):
             raise ValueError("quantized vocabulary weights are not supported")
         self.embedding_spec = embedding_spec
         self.lm_spec = lm_spec
