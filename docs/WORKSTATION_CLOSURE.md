@@ -75,7 +75,9 @@ experiment option.
 
 For compressed weights, the storage codec and H2D bytes are distinct. Existing
 AWQ/GPTQ fallback decodes to BF16/FP16 in the host arena, then transfers the
-expanded bytes; INT8 per-channel fallback similarly transfers compute dtype.
+expanded bytes. INT8 per-channel fallback transfers INT8 weights and BF16/FP16
+scales, then dequantizes each matrix in a reusable GPU workspace. Its H2D
+budget uses quantized storage bytes; GPU workspace is budgeted separately.
 Metadata acceptance does not qualify real checkpoint numerics.
 
 ## Capability boundary

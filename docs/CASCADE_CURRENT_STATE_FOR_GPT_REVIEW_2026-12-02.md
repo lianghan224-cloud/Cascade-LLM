@@ -84,9 +84,11 @@ Pinned 是 Host 总量的子集。GPU 预算区分 resident、slots、workspace�
 `layer_streaming/engine.py:83`、`layer_streaming/moe/olmoe_engine.py:39`、
 `layer_streaming/reporting.py:146`。
 
-INT8/INT4 存储格式与实际 H2D 格式不能混写。现有 AWQ/GPTQ 限定布局及
-70B INT8 fallback 会在 Host 解码/反量化后搬 BF16/FP16，预算和统计应使用
-扩展后的真实字节。70B compressed-tensors 仅有元数据和同布局小 fixture
+INT8/INT4 存储格式与实际 H2D 格式不能混写。限定布局的 AWQ/GPTQ
+在 Host 解码为 BF16/FP16 dense 权重，H2D 按扩展后的字节计；70B
+INT8 per-channel fallback 则传 INT8 权重及 BF16/FP16 scale，在 GPU
+可复用 workspace 中逐矩阵反量化，H2D 按量化存储字节计，另计 GPU
+反量化 workspace。70B compressed-tensors 仅有元数据和同布局小 fixture
 证据；真实 shard、逐步 logits 与性能仍未核验。
 
 ## 6. 检查命令、结果与可重复性
