@@ -54,6 +54,10 @@ The service accepts `POST /v1/generate` with
 `{"request_id":1,"prompt_tokens":[1,2],"sampling":{"top_k":2,"max_new_tokens":2}}`.
 It returns SSE `token` and `done` events. CPU/Gloo tiny PP=2/3/4 and single-rank
 tests use this same public request path.
+`serve --host-arena pinned` is rejected: the service always uses a pageable
+weight arena and bounded pinned staging. Set `--pinned-budget-mib` to bound
+the latter. The standalone NCCL qualifier retains its separate host-arena
+experiment option.
 
 ## Call and parameter trace
 

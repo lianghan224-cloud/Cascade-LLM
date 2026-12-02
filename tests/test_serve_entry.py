@@ -50,6 +50,10 @@ class ServeEntryTest(unittest.TestCase):
                       "--page-count", "300000"])
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 main(["--checkpoint", str(checkpoint), "--plan-only", "--ep", "2"])
+            with (redirect_stderr(StringIO()),
+                  self.assertRaises(SystemExit)):
+                main(["--checkpoint", str(checkpoint), "--plan-only",
+                      "--device", "cuda", "--host-arena", "pinned"])
             with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 main(["--checkpoint", str(checkpoint), "--plan-only",
                       "--safety-margin-mib", "64"])

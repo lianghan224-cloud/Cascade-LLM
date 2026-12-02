@@ -77,7 +77,8 @@ def main(argv=None):
     parser.add_argument("--devices", help="Comma-separated physical devices in rank order")
     parser.add_argument("--layer-counts", help="Comma-separated layer counts in rank order")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    parser.add_argument("--host-arena", choices=("pageable", "pinned"), default="pageable")
+    parser.add_argument("--host-arena", choices=("pageable", "pinned"), default="pageable",
+                        help="legacy option; pinned is unsupported in serve, use pinned staging budgets")
     parser.add_argument("--safety-margin-mib", type=int)
     parser.add_argument("--dp", type=int, default=1)
     parser.add_argument("--ep", type=int, default=1)
@@ -105,8 +106,8 @@ def main(argv=None):
             or (args.safety_margin_mib is not None and args.safety_margin_mib < 0)
             or not 0 <= args.port <= 65535):
         parser.error("page sizes, top-k and port are invalid")
-    if args.device == "cpu" and args.host_arena == "pinned":
-        parser.error("pinned host arena requires CUDA")
+    if args.host_arena == "pinned":
+        parser.error("--host-arena pinned is unsupported in serve; use --pinned-budget-mib for staging")
     if args.device == "cpu" and args.safety_margin_mib is not None:
         parser.error("safety margin applies only to CUDA")
     safety_margin_mib = 1024 if args.safety_margin_mib is None else args.safety_margin_mib
