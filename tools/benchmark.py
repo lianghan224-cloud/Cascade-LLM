@@ -41,6 +41,7 @@ from layer_streaming import (  # noqa: E402
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
 from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
+from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 from layer_streaming.model_config import (  # noqa: E402
     load_local_model_config, require_dense_executor,
 )
@@ -531,6 +532,13 @@ def benchmark_case(case, config, adapter, args):
     samples = []
     actual_backends = set()
     fallback_backends = set()
+    timing = GenerationTiming(resource_config(
+        case.checkpoint, config, policy, args.device,
+        gpu_resident_weight_budget_bytes=case.gpu_resident_weight_budget_bytes,
+        kv_block_size=args.kv_block_size,
+        kv_capacity_tokens=args.prefill_tokens + args.decode_tokens,
+        topology={"pp": 1, "ep": 1, "tp": 1}),
+        synchronize=lambda: torch.cuda.synchronize(args.device))
     try:
         with ExitStack() as resources:
             opened = open_dense_streaming_resources(
@@ -563,6 +571,7 @@ def benchmark_case(case, config, adapter, args):
                     device=args.device,
                 )
             )
+            timing.ready()
             for _ in range(args.warmup):
                 execute_request(
                     runtime,
@@ -613,6 +622,7 @@ def benchmark_case(case, config, adapter, args):
             fallback_backends=tuple(sorted(fallback_backends)),
             samples=tuple(samples),
             median=median_metrics(samples),
+            initialization=timing.initialization(),
         )
     variability = metric_variability(samples)
     latency_cv = max(
@@ -627,6 +637,7 @@ def benchmark_case(case, config, adapter, args):
         fallback_backends=tuple(sorted(fallback_backends)),
         samples=tuple(samples),
         median=median_metrics(samples),
+        initialization=timing.initialization(),
         variability={
             "metrics": variability,
             "latency_cv_threshold": 0.05,

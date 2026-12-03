@@ -209,6 +209,7 @@ class OlmoeServiceBatchTest(unittest.TestCase):
                   patch.object(torch.cuda, "set_device"),
                   patch.object(torch.cuda, "mem_get_info", return_value=(1 << 30, 1 << 30)),
                   patch.object(torch.cuda, "empty_cache"),
+                  patch.object(torch.cuda, "synchronize"),
                   patch.object(torch.cuda, "current_stream", return_value=stream),
                   patch.object(torch.cuda, "stream", side_effect=use_stream),
                   patch.object(torch.cuda, "Event", side_effect=FakeEvent),

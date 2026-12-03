@@ -31,6 +31,7 @@ from layer_streaming import (  # noqa: E402
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
 from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
+from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
     resolve_execution_policy,
@@ -364,6 +365,8 @@ class ChatSession:
         user_text = user_text.strip()
         if not user_text:
             raise ValueError("user message must not be empty")
+        timing = (self.report_context or {}).get("c6_timing")
+        request_timing = timing.request() if timing is not None else None
         previous_messages = [dict(item) for item in self.messages]
         candidate = previous_messages + [{"role": "user", "content": user_text}]
         rendered = render_chat_prompt(
@@ -406,6 +409,9 @@ class ChatSession:
                         generation.prefill(current)
                     next_token = generation.decode_one()
                     torch.cuda.synchronize(self.device)
+                    if request_timing is not None:
+                        (request_timing.first_token if index == 0
+                         else request_timing.next_token)()
                     elapsed_ms = (time.perf_counter() - started) * 1000.0
                     token_id = int(next_token.item())
                     token_latencies_ms.append(elapsed_ms)
@@ -443,6 +449,8 @@ class ChatSession:
 
         if renderer is not None:
             renderer.finish(decoded)
+        c6_request = (request_timing.end(len(token_latencies_ms))
+                      if request_timing is not None else None)
         wall_seconds = time.perf_counter() - turn_started
         self.messages.append({"role": "assistant", "content": decoded})
         self.last_stats = {
@@ -463,6 +471,8 @@ class ChatSession:
             ),
             "token_latency_ms": token_latencies_ms,
         }
+        if c6_request is not None:
+            self.last_stats["c6"] = c6_request
         self._build_turn_report(
             prompt_tokens=int(rendered.input_ids.numel()),
             generated_tokens=len(generated),
@@ -518,6 +528,12 @@ class ChatSession:
             device=self.device,
         )
         payload = report.as_dict()
+        if context.get("c6_timing") is not None:
+            payload["timings"]["c6"] = {
+                "initialization": context["c6_timing"].initialization(),
+                "request": self.last_stats["c6"],
+                "legacy_time_to_first_token_ms_scope": "first_model_step",
+            }
         payload["generation"] = {
             "user_text": user_text,
             "assistant_text": assistant_text,
@@ -810,6 +826,13 @@ def initialize(args):
     sampling = sampling_from_args(args)
     stop_token_ids = collect_stop_token_ids(config, tokenizer)
     profile_enabled = args.profile or args.run_report is not None
+    c6_timing = GenerationTiming(resource_config(
+        args.checkpoint, config, policy, device,
+        pinned_budget_bytes=None, gpu_budget_bytes=None,
+        max_context_tokens=args.max_context_tokens,
+        kv_block_size=args.kv_block_size,
+        topology={"pp": 1, "ep": 1, "tp": 1}),
+        synchronize=lambda: torch.cuda.synchronize(device))
     (
         resource_stack,
         store,
@@ -832,6 +855,7 @@ def initialize(args):
 
     generator = torch.Generator(device=device)
     generator.manual_seed(args.seed)
+    c6_timing.ready()
     vocab_pinned_bytes = (
         vocab_runtime.extra_pinned_cpu_bytes
         if vocab_runtime is not None
@@ -848,6 +872,7 @@ def initialize(args):
         "startup_breakdown_seconds": startup_breakdown_seconds,
         "cpu_resident_bytes": plan.host_arena_bytes,
         "pinned_bytes": store.pinned_bytes + vocab_pinned_bytes,
+        "c6_timing": c6_timing,
     }
     session = ChatSession(
         tokenizer=tokenizer,

@@ -46,6 +46,7 @@ from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.model_config import (  # noqa: E402
     load_local_model_config, require_dense_executor,
 )
+from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 
 
 BACKEND_CHOICES = (
@@ -505,6 +506,14 @@ def main():
         device = torch.device(args.device)
         torch.cuda.set_device(device)
         free_bytes, _ = torch.cuda.mem_get_info(device)
+        timing = GenerationTiming(resource_config(
+            args.checkpoint, config, policy, device,
+            expert_cache_bytes=args.expert_cache_mib * 1024 ** 2,
+            pinned_budget_bytes=(args.pinned_budget_mib or 512) * 1024 ** 2,
+            gpu_budget_bytes=(free_bytes if args.gpu_memory_budget_mib is None
+                              else min(free_bytes, args.gpu_memory_budget_mib * 1024 ** 2)),
+            max_context_tokens=context, topology={"pp": 1, "ep": 1, "tp": 1}),
+            synchronize=lambda: torch.cuda.synchronize(device))
         with OlmoeStreamingEngine(
             args.checkpoint, config, policy, device,
             max_batch_tokens=int(encoded.input_ids.numel()),
@@ -517,6 +526,8 @@ def main():
                                args.host_budget_mib * 1024 ** 2),
             safety_margin_bytes=args.cuda_safety_margin_mib * 1024 ** 2,
         ) as engine:
+            timing.ready()
+            request_timing = timing.request()
             session = GenerationSession(
                 engine.executor, engine,
                 SamplingConfig(top_k=args.top_k, max_new_tokens=args.max_new_tokens),
@@ -527,9 +538,14 @@ def main():
                 session.prefill(encoded.input_ids.to(device))
                 for _ in range(args.max_new_tokens):
                     generated.append(session.decode_one())
+                    if len(generated) == 1:
+                        request_timing.first_token()
+                    else:
+                        request_timing.next_token()
                 generated_ids = torch.cat(generated, dim=-1).cpu()[0].tolist()
             finally:
                 session.close()
+            c6_request = request_timing.end(len(generated_ids))
             result = {
                 "backend": "olmoe_cuda_streaming_unqualified",
                 "prompt": args.prompt,
@@ -538,6 +554,8 @@ def main():
                                                    skip_special_tokens=True),
                 "memory_budget": engine.budget.as_dict(),
                 "expert_transfer": engine.expert_transfer.profile_stats(),
+                "timings": {"c6": {"initialization": timing.initialization(),
+                                    "request": c6_request}},
             }
         rendered = json.dumps(result, indent=2, ensure_ascii=False)
         if args.output is not None:
@@ -836,6 +854,13 @@ def main():
     preflight.raise_for_error()
     print(preflight.format_text(), file=sys.stderr)
 
+    timing = GenerationTiming(resource_config(
+        args.checkpoint, config, policy, device,
+        pinned_budget_bytes=getattr(args, "pinned_budget_mib", None),
+        gpu_budget_bytes=args.gpu_resident_weight_budget,
+        kv_policy=kv_policy.as_rgkv_dict(), kv_block_size=args.kv_block_size,
+        topology={"pp": 1, "ep": 1, "tp": 1}),
+        synchronize=lambda: torch.cuda.synchronize(device))
     with ExitStack() as resources:
         opened = open_dense_streaming_resources(
             resources, plan, args.checkpoint, device,
@@ -876,6 +901,7 @@ def main():
             opened.timings_seconds["runtime_components_ready"]
             + time.perf_counter() - executor_started
         )
+        timing.ready()
         generated = []
         token_latencies = []
         runtime_profiles = []
@@ -924,7 +950,8 @@ def main():
                 finish_profiles.append(item)
                 pending_finish_profile = None
 
-        generation_started = time.perf_counter()
+        request_timing = timing.request()
+        generation_started = request_timing.start_at
         session = GenerationSession(
             executor,
             runtime,
@@ -943,6 +970,7 @@ def main():
             capture_profiles("prefill")
             next_token = session.decode_one()
             torch.cuda.synchronize(device)
+            request_timing.first_token()
             first_token_seconds = time.perf_counter() - prefill_started
             generated.append(next_token)
 
@@ -951,11 +979,13 @@ def main():
                 current_phase = "decode"
                 next_token = session.decode_one()
                 torch.cuda.synchronize(device)
+                request_timing.next_token()
                 token_latencies.append(
                     (time.perf_counter() - started) * 1000.0
                 )
                 capture_profiles("decode")
                 generated.append(next_token)
+        c6_request = request_timing.end(len(generated))
         generation_wall_seconds = time.perf_counter() - generation_started
 
         generated_ids = torch.cat(generated, dim=-1).cpu()
@@ -998,6 +1028,10 @@ def main():
             device=device,
         )
         result = report.as_dict()
+        result["timings"]["c6"] = {
+            "initialization": timing.initialization(), "request": c6_request,
+            "legacy_time_to_first_token_ms_scope": "prefill_return_only",
+        }
         result["runtime_config"]["effective_policy"] = effective_policy
         result["runtime_config"]["kv_active_tier"] = (
             active_tier_cli_config

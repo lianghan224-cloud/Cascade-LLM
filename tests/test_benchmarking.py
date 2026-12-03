@@ -61,6 +61,11 @@ class BenchmarkingTest(unittest.TestCase):
             software={"torch": "test"},
             results=(result,),
         )
+        self.assertEqual(report.as_dict()["measurement_kind"],
+                         "preset_token_forward_microbenchmark")
+        self.assertEqual(report.as_dict()["ttft_ms_scope"],
+                         "prefill_forward_return_without_sampling")
+        self.assertIsNone(report.as_dict()["complete_generation_seconds"])
         restored = BenchmarkSuiteReport.from_dict(
             json.loads(report.to_json())
         )

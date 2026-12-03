@@ -121,6 +121,7 @@ class BenchmarkResult:
     samples: Tuple[BenchmarkMetrics, ...]
     median: Optional[BenchmarkMetrics]
     variability: dict = field(default_factory=dict)
+    initialization: dict = field(default_factory=dict)
 
     def as_dict(self):
         return {
@@ -134,6 +135,7 @@ class BenchmarkResult:
                 None if self.median is None else self.median.as_dict()
             ),
             "variability": dict(self.variability),
+            "initialization": dict(self.initialization),
         }
 
     @classmethod
@@ -154,6 +156,7 @@ class BenchmarkResult:
                 else BenchmarkMetrics.from_dict(value["median"])
             ),
             variability=dict(value.get("variability", {})),
+            initialization=dict(value.get("initialization", {})),
         )
 
 
@@ -170,6 +173,9 @@ class BenchmarkSuiteReport:
         return {
             "schema_version": self.schema_version,
             "synthetic_only": self.synthetic_only,
+            "measurement_kind": "preset_token_forward_microbenchmark",
+            "ttft_ms_scope": "prefill_forward_return_without_sampling",
+            "complete_generation_seconds": None,
             "hardware": dict(self.hardware),
             "software": dict(self.software),
             "results": [item.as_dict() for item in self.results],

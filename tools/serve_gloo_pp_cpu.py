@@ -47,6 +47,7 @@ from layer_streaming.moe.adapters import OlmoeModelAdapter  # noqa: E402
 from layer_streaming.moe.olmoe_engine import (  # noqa: E402
     OlmoeStreamingEngine, plan_olmoe_streaming,
 )
+from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 
 
 class Resident(dict):
@@ -140,7 +141,15 @@ def serve_olmoe(args, config, parser, safety_margin_mib):
             "streaming_budget": budget.as_dict(),
         }, indent=2), flush=True)
         return
-    started = perf_counter()
+    timing = GenerationTiming(resource_config(
+        args.checkpoint, config, policy, device,
+        gpu_budget_bytes=gpu_budget_bytes,
+        pinned_budget_bytes=limits["pinned_budget_bytes"],
+        expert_cache_bytes=limits["expert_cache_bytes"],
+        kv_page_count=args.page_count, kv_page_size=args.page_size,
+        topology={"pp": 1, "ep": 1, "tp": 1}),
+        synchronize=lambda: torch.cuda.synchronize(device), scope="service_queue")
+    started = timing.init_start
     with PagedKVRuntime(
         layer_count=config.num_hidden_layers,
         num_query_heads=config.num_attention_heads,
@@ -166,14 +175,20 @@ def serve_olmoe(args, config, parser, safety_margin_mib):
                 prefill_chunk_tokens=args.prefill_chunk_tokens,
                 max_batch_size=args.max_batch_size,
             )
-            service = StreamingBatchService(scheduler)
+            service = StreamingBatchService(
+                scheduler, timing=timing,
+                timing_sink=lambda request_id, record: print(json.dumps({
+                    "event": "request_timing", "request_id": request_id,
+                    "timing": record}), flush=True))
             server = None
             try:
                 service.tokenizer = AutoTokenizer.from_pretrained(
                     args.checkpoint, local_files_only=True)
                 server = make_http_server(service, host=args.host, port=args.port)
+                timing.ready()
                 print(json.dumps({"event": "service_startup", "model_type": "olmoe",
                                   "runtime_ready_seconds": perf_counter() - started,
+                                  "c6_initialization": timing.initialization(),
                                   "max_work_item_tokens": token_limit}), flush=True)
                 print("cuda single OLMoE SSE listening on {}:{}".format(
                     args.host, server.server_port), flush=True)
@@ -264,8 +279,7 @@ def main(argv=None):
     if (config.num_hidden_layers < world_size or config.torch_dtype != torch.bfloat16
             or config.tie_word_embeddings or args.top_k > config.vocab_size):
         parser.error("service requires untied BF16 Llama with at least one layer per rank")
-    plan = LlamaModelAdapter().build_execution_plan(
-        config, ExecutionPolicy(
+    policy = ExecutionPolicy(
             vocab_chunk_bytes=(args.vocab_chunk_mib * 1024 ** 2
                                if args.device == "cuda" else 4096),
             embedding_mode=(PlacementMode.STREAMED if args.device == "cuda"
@@ -273,8 +287,8 @@ def main(argv=None):
             lm_head_mode=(PlacementMode.STREAMED if args.device == "cuda"
                           else PlacementMode.RESIDENT),
             slot_count=args.slots,
-        ),
-    )
+        )
+    plan = LlamaModelAdapter().build_execution_plan(config, policy)
     CheckpointManifest.from_path(args.checkpoint, aliases=plan.aliases).validate(
         plan.weights.values(), allow_extra=True,
     ).raise_for_error()
@@ -345,10 +359,19 @@ def main(argv=None):
         parser.error("PP requires torchrun with one local process per rank")
     if args.mode != "single" and os.environ.get("RANK") != os.environ["LOCAL_RANK"]:
         parser.error("PP service requires all ranks on one node")
-    started = perf_counter()
     rank_id = int(os.environ["LOCAL_RANK"]) if args.mode != "single" else 0
     rank = ranks[rank_id]
     device = torch.device(rank.device) if args.device == "cuda" else torch.device("cpu")
+    timing = GenerationTiming(resource_config(
+        args.checkpoint, config, policy, device,
+        gpu_weight_budget_bytes=args.gpu_weight_budget_mib * 1024 ** 2,
+        pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
+        kv_page_count=args.page_count, kv_page_size=args.page_size,
+        topology={"pp": world_size, "ep": 1, "tp": 1,
+                  "devices": devices, "layer_counts": layer_counts}),
+        synchronize=(lambda: torch.cuda.synchronize(device)
+                     if args.device == "cuda" else None), scope="service_queue")
+    started = timing.init_start
     if args.device == "cuda":
         torch.cuda.set_device(device)
         free_bytes, _ = torch.cuda.mem_get_info(device)
@@ -387,13 +410,14 @@ def main(argv=None):
             transport = (NCCLActivationTransport(edges, device) if args.device == "cuda"
                          else GlooActivationTransport(edges))
         def report_startup():
+            timing.ready()
             print(json.dumps({"event": "service_startup", "rank": rank_id,
                               "device": args.device, "timings_seconds": {
                                   "arena_allocation": arena_seconds,
                                   "checkpoint_fill": fill_seconds,
                                   "resident_load": resident_seconds,
                                   "runtime_ready": perf_counter() - started,
-                              }}), flush=True)
+                              }, "c6_initialization": timing.initialization()}), flush=True)
 
         with PagedKVRuntime(
             layer_count=rank.layer_stop - rank.layer_start,
@@ -469,7 +493,11 @@ def main(argv=None):
                             max_batch_size=args.max_batch_size,
                         )
                         server = None
-                        service = StreamingBatchService(scheduler)
+                        service = StreamingBatchService(
+                            scheduler, timing=timing,
+                            timing_sink=lambda request_id, record: print(json.dumps({
+                                "event": "request_timing", "request_id": request_id,
+                                "timing": record}), flush=True))
                         try:
                             tokenizer = AutoTokenizer.from_pretrained(
                                 args.checkpoint, local_files_only=True,
