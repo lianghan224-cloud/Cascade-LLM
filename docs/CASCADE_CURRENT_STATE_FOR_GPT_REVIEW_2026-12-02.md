@@ -231,3 +231,47 @@ KV page pool 共同约束。合法大批分工作项推进；最小一个 token 
 初版已推送到 `origin/work/cascade-maintenance` 的
 `3cec528ce41b194b270e28010994034dcee9e531`；远端可按该 SHA
 检查源码和本轮 CPU 证据。
+
+## 11. C6 计时收尾（2026-12-03）
+
+历史结果仍绑定第 10 节各自的 SHA。以
+`f4c787a4ac069c40316ed688dde650d2c0b52e1a` 为本轮审计基线，
+开工时本地 HEAD 正好位于该提交，工作树干净，无基线后提交。
+本轮代码提交 `bf19821332e33633b8cb904c1eeccc004a9cc623` 增加
+`GenerationTiming`、请求计时和完整生成对比检查，接入流式 run/chat/serve；
+benchmark 明确标为 `preset_token_forward_microbenchmark`，不能与
+AirLLM 完整生成直接比较。旧 run prefill TTFT 和 checkpoint fill
+`load_time_seconds` 保留原义，新增 `timings.c6` 独立记录。
+
+计时边界：初始化从元数据预检后、Arena/Pinned/权重加载前开始，资源
+与设备同步后标记 ready。首 token 只在 `decode_one` 采样后或服务将
+采样 token 放入 SSE 队列后标记。请求结束时同步设备；新 token 数量
+排除 prompt/padding。服务的观测层始于 HTTP server 收到请求，止于
+服务 SSE 队列，客户端网络传输另测。配置记录含 checkpoint 路径与
+可用 revision、权重/Host/Pinned 策略、预算、slots/prefetch、KV 与
+拓扑；不同配置得到不同指纹和初始化记录。未提供不可变 checkpoint
+revision 时报告 null，真实对照必须另行固定 revision。在线 Pinned
+模式热切换不支持，切换耗时 unavailable；full Pinned 与 staging
+分别初始化。当前服务仍只放行 bounded staging。
+
+AirLLM 对照口径：双方用相同输入 IDs、checkpoint revision、精度、
+设备/预算、采样/EOS 与实际新增 token 数，统一完整 `generate` 外层
+墙钟并在起止同步设备；输出 token/s = 实际新增数 / 完整生成秒数；
+加速比 = AirLLM 秒数 / Cascade 秒数。`tools/compare_generation_reports.py`
+拒绝 preset-token 微基准、不同观测层、不同 workload 和不同输出数。
+实际 AirLLM 对照、GPU 时钟/同步以及冷/热/稳态数据仍待 V-W5。
+
+本轮聚焦：计时/SSE/OLMoE 构造/benchmark/PP=2/3/4 共 22 项通过；
+run/chat/入口兼容共 14 项通过。最终完整 CPU：
+`CUDA_VISIBLE_DEVICES='' HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py' -q`，
+651 项、633 通过、18 跳过、0 失败，57.979 秒。
+`git diff --check`、`compileall -q layer_streaming tools`、
+`.venv/bin/python -m pip check` 通过，公开 run/chat/benchmark/serve
+`--help` 退出 0。18 项按原有设备/环境跳过；本轮未重建 Wheel。
+
+C0–C5 Dense/MoE continuous batching、共享 KV 和 PP 修复保留。能力
+边界仍见第 10 节：CUDA/NCCL/真实权重数值与峰值 V-W1–V-W4 待设备
+签署，V-W5 生命周期/性能/长跑及 AirLLM 对照延期。F1/F2 模型和
+MoE×PP 未新增。C6 后冻结当前候选功能范围；本轮仅本地提交，未推送。

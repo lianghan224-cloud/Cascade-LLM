@@ -120,3 +120,32 @@ tests do not qualify this CUDA path.
 curl -N -H 'Content-Type: application/json' -d '{"request_id":1,"prompt_tokens":[1,2],"sampling":{"top_k":2,"max_new_tokens":4},"seed":1}' http://127.0.0.1:8000/v1/generate
 ```
 | V-W5 lifecycle/timelines | Repeat V-W1/2/3/4 in fresh processes and concurrent instances under a declared memory budget; then run the V01 pinned/staging comparison. | Startup breakdown, CPU copy, H2D and compute timelines locate the critical path; outputs stay correct and memory returns to a declared post-close tolerance. Performance and long-run decisions follow measured timelines. |
+
+### V-W5 C6 timing and AirLLM protocol (deferred device work)
+
+Use each engine's same complete sampled generation boundary: synchronize the
+participating device, start an outer monotonic clock, run full generation,
+synchronize, then stop. Record initial configuration fingerprint and
+`initialization_seconds` separately. For cold first token, use one process
+clock from that initialization start through first sampled, deliverable token.
+For ready TTFT, include request queue, staging, transfer and sampling. Service
+logs stop at SSE queue insertion; use client-side timing separately if network
+delivery matters. Current online Pinned mode switching is unsupported; run
+full Pinned and staging in separate processes with independent initialization
+records. No switch time can be inferred from those runs.
+
+Run V01 with the same immutable checkpoint revision, raw input IDs, EOS and
+sampling rule, slot/prefetch, batch size and GPU budget in both modes. Record
+cold start, warmed request and steady batches separately. Then compare
+Cascade and AirLLM with the same hardware, GPU count, precision, inputs and
+actual added token counts using the C6 wrapper and
+`tools/compare_generation_reports.py` (example in
+[workstation closure](WORKSTATION_CLOSURE.md#c6-timing-contract)). Its ratio is
+AirLLM complete generation seconds divided by Cascade seconds. The existing
+`cascade benchmark` preset-token forward result is a microbenchmark, excluded
+from that ratio. Record profiler/logging settings and file cache state for both.
+Pass the measurement gate only when both full-generation records have matched
+workload fields, equal positive actual token counts, device synchronization,
+and complete timestamps. Numerical/capacity gates V-W1–V-W4 precede any
+performance ranking. All V-W5 GPU, real-weight and long-run results remain
+unverified in this CPU-only round.

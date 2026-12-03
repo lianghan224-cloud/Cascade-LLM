@@ -110,3 +110,50 @@ Metadata acceptance does not qualify real checkpoint numerics.
 F3 starts after numerical and capacity qualification. It measures bytes,
 latency and throughput under the same memory budget before changing buffer
 count, NUMA placement or overlap.
+
+## C6 timing contract
+
+The streaming `run`, `chat`, and `serve` paths now emit `c6` timing records.
+The CPU reference run has its separate reference report. Initialization starts
+after checkpoint metadata preflight, before Arena/Pinned allocation and weight
+loading; `ready` follows resource construction and device synchronization.
+The record includes the effective resource policy, budgets, topology and a
+configuration fingerprint. A local checkpoint without an immutable revision
+has `checkpoint_revision: null`; record its revision externally before any
+cross-engine comparison. Full Pinned and Pinned staging require separate
+initialization records. Online mode switching is unsupported; switch latency
+is unavailable, not zero.
+
+`request_ttft_seconds` ends only when the first sampled token can be handed to
+the observed layer. `warm_ttft_seconds` is present only for requests started
+after `ready`; `cold_first_token_seconds` uses the same process clock from
+initialization to the first delivered token. `generation_seconds` runs from
+request submission to completion with device synchronization. Offline run/chat
+start at the engine call. Service records begin when the HTTP server receives
+the request and end when the terminal event enters its bounded SSE queue;
+network transit and client consumption are outside that scope. Queue and
+staging wait are inside service TTFT. The legacy run `time_to_first_token_ms`
+retains its prefill-return boundary and `load_time_seconds` retains checkpoint
+fill only. Do not compare either legacy field with the new complete-generation
+metrics.
+
+`benchmark` reports `measurement_kind: preset_token_forward_microbenchmark`:
+it uses preset continuation tokens and has no sampled first token or complete
+generation time. For AirLLM, wrap each engine's full sampled `generate` call
+with `layer_streaming.timing.measure_complete_generation`, synchronizing the
+participating device before and after. Count only actual added tokens, per
+request for ragged batches, excluding prompt and padding. Supply matching
+`checkpoint_revision`, raw `input_ids`, `max_new_tokens`, `sampling`/EOS,
+`batch`, `dtype`, `gpu_budget_bytes`, and `devices` in both workload records.
+Save the two records as JSON and run:
+
+```bash
+.venv/bin/python tools/compare_generation_reports.py \
+  --cascade "$RESULTS/cascade-complete.json" \
+  --airllm "$RESULTS/airllm-complete.json"
+```
+
+The comparator requires identical workload and positive equal actual output
+token counts. It reports `AirLLM generation_seconds / Cascade
+generation_seconds`; TTFT and decode comparisons require matching boundaries
+and recorded token timestamps. No AirLLM or GPU result is claimed here.

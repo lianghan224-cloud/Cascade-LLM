@@ -28,6 +28,10 @@ not production qualified and is not yet a general-purpose serving system.
   engine with one shared paged KV pool and bounded batch token budget. A tiny
   CPU dependency-injection test covers the public service and Expert scheduler;
   actual CUDA serving remains unqualified.
+- Streaming run/chat/serve report configuration-bound initialization, sampled
+  first-token latency and complete-generation wall time. The preset-token
+  benchmark is marked as a microbenchmark; AirLLM comparison requires matched
+  full-generation records. CPU fake-clock tests pass; device timing is pending.
 
 ## Not qualified or incomplete
 
