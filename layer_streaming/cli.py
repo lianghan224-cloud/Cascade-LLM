@@ -210,7 +210,7 @@ Stable commands:
   run         run Llama-family prefill/decode
   chat        interactive or single-prompt chat
   benchmark   execute the unified benchmark suite
-  serve       run single or two-rank Llama batch SSE service
+  serve       run Llama single/N-rank PP or OLMoE single-card batch SSE service
   qualify     create a hardware qualification worksheet
   quantize    convert a checkpoint with a quantization plugin
   shell       open an interactive container shell

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run BF16 Llama batch SSE on CPU/Gloo or unqualified CUDA/NCCL."""
+"""Run Llama batch SSE on CPU/Gloo or CUDA/NCCL; OLMoE on single CUDA."""
 
 import argparse
 from datetime import timedelta
@@ -42,6 +42,11 @@ from layer_streaming.pipeline_n_runtime import (  # noqa: E402
     PipelineBatchRuntime, pipeline_edges, serve_pipeline_batch_rank,
 )
 from layer_streaming.service import StreamingBatchService, make_http_server  # noqa: E402
+from layer_streaming.model_config import load_local_model_config  # noqa: E402
+from layer_streaming.moe.adapters import OlmoeModelAdapter  # noqa: E402
+from layer_streaming.moe.olmoe_engine import (  # noqa: E402
+    OlmoeStreamingEngine, plan_olmoe_streaming,
+)
 
 
 class Resident(dict):
@@ -62,6 +67,126 @@ class LocalBatchRuntime:
         for unit in self.plan.units:
             state = executor(unit, self.weights, state)
         return state
+
+
+def serve_olmoe(args, config, parser, safety_margin_mib):
+    if args.mode != "single" or args.device != "cuda":
+        parser.error("OLMoE continuous batching supports single CUDA device only")
+    if args.devices or args.layer_counts:
+        parser.error("OLMoE single-device service does not use PP device or layer lists")
+    if (config.torch_dtype != torch.bfloat16 or config.tie_word_embeddings
+            or args.top_k > config.vocab_size):
+        parser.error("OLMoE service requires untied BF16 weights and valid top-k")
+    if args.expert_cache_mib < 0:
+        parser.error("OLMoE expert cache budget must be nonnegative")
+    if args.gpu_weight_budget_mib is not None:
+        parser.error("OLMoE uses --gpu-memory-budget-mib, not --gpu-weight-budget-mib")
+    if args.plan_only and args.gpu_memory_budget_mib is None:
+        parser.error("OLMoE --plan-only requires --gpu-memory-budget-mib")
+    if not args.plan_only and "WORLD_SIZE" in os.environ:
+        parser.error("OLMoE single mode requires a plain Python process")
+    device = torch.device("cuda:0")
+    free_bytes = None
+    if not args.plan_only:
+        torch.cuda.set_device(device)
+        free_bytes, _ = torch.cuda.mem_get_info(device)
+    policy = ExecutionPolicy(
+        vocab_chunk_bytes=args.vocab_chunk_mib * 1024 ** 2,
+        slot_count=args.slots, prefetch_depth=args.prefetch_depth,
+    )
+    OlmoeModelAdapter().validate_checkpoint(args.checkpoint, config, policy).raise_for_error()
+    gpu_budget_bytes = (args.gpu_memory_budget_mib * 1024 ** 2
+                        if args.gpu_memory_budget_mib is not None else free_bytes)
+    if free_bytes is not None:
+        gpu_budget_bytes = min(gpu_budget_bytes, free_bytes)
+    limits = dict(max_context_tokens=min(config.max_position_embeddings,
+                                         args.page_count * args.page_size),
+                  expert_cache_bytes=args.expert_cache_mib * 1024 ** 2,
+                  gpu_budget_bytes=gpu_budget_bytes,
+                  pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
+                  host_budget_bytes=args.host_budget_mib * 1024 ** 2,
+                  safety_margin_bytes=safety_margin_mib * 1024 ** 2,
+                  kv_page_count=args.page_count, kv_page_size=args.page_size)
+    maximum = min(args.max_batch_size * args.prefill_chunk_tokens,
+                  args.page_count * args.page_size)
+    low, high, selected = 1, maximum, None
+    while low <= high:
+        candidate = (low + high) // 2
+        try:
+            _, _, budget = plan_olmoe_streaming(
+                config, policy, max_batch_tokens=candidate, **limits)
+        except ValueError as error:
+            if candidate == 1:
+                parser.error(str(error))
+            high = candidate - 1
+        else:
+            selected = candidate, budget
+            low = candidate + 1
+    if selected is None:
+        parser.error("OLMoE budget cannot fit one work-item token")
+    token_limit, budget = selected
+    if args.plan_only:
+        print(json.dumps({
+            "mode": "single", "device": "cuda", "model_type": "olmoe",
+            "capability": "cuda_streaming_pending_device_validation",
+            "weight_mode": "pinned_staging", "topology": {"dp": 1, "pp": 1, "ep": 1, "tp": 1},
+            "scheduler": {"max_queued": args.max_queued, "max_active": args.max_active,
+                          "max_batch_size": args.max_batch_size,
+                          "prefill_chunk_tokens": args.prefill_chunk_tokens,
+                          "max_work_item_tokens": token_limit, "top_k": args.top_k},
+            "kv": {"page_count": args.page_count, "page_size": args.page_size,
+                   "pool_bytes": budget.gpu_kv_bytes},
+            "gpu_memory_budget_bytes": gpu_budget_bytes,
+            "streaming_budget": budget.as_dict(),
+        }, indent=2), flush=True)
+        return
+    started = perf_counter()
+    with PagedKVRuntime(
+        layer_count=config.num_hidden_layers,
+        num_query_heads=config.num_attention_heads,
+        num_kv_heads=config.num_key_value_heads,
+        head_dim=config.hidden_size // config.num_attention_heads,
+        page_count=args.page_count, page_size=args.page_size,
+        dtype=torch.bfloat16, device=device,
+    ) as manager:
+        with OlmoeStreamingEngine(
+            args.checkpoint, config, policy, device,
+            max_batch_tokens=token_limit,
+            max_context_tokens=limits["max_context_tokens"], top_k=args.top_k,
+            expert_cache_bytes=limits["expert_cache_bytes"],
+            gpu_budget_bytes=gpu_budget_bytes,
+            pinned_budget_bytes=limits["pinned_budget_bytes"],
+            host_budget_bytes=limits["host_budget_bytes"],
+            safety_margin_bytes=limits["safety_margin_bytes"],
+            kv_runtime=manager,
+        ) as engine:
+            scheduler = ContinuousBatchScheduler(
+                manager, engine.executor, engine, max_queued=args.max_queued,
+                max_active=args.max_active,
+                prefill_chunk_tokens=args.prefill_chunk_tokens,
+                max_batch_size=args.max_batch_size,
+            )
+            service = StreamingBatchService(scheduler)
+            server = None
+            try:
+                service.tokenizer = AutoTokenizer.from_pretrained(
+                    args.checkpoint, local_files_only=True)
+                server = make_http_server(service, host=args.host, port=args.port)
+                print(json.dumps({"event": "service_startup", "model_type": "olmoe",
+                                  "runtime_ready_seconds": perf_counter() - started,
+                                  "max_work_item_tokens": token_limit}), flush=True)
+                print("cuda single OLMoE SSE listening on {}:{}".format(
+                    args.host, server.server_port), flush=True)
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                if server is not None:
+                    server.server_close()
+                service.close()
+        print(json.dumps({"event": "service_shutdown", "model_type": "olmoe",
+                          "kv_allocated_pages": manager.page_pool.allocated_pages}), flush=True)
+    torch.cuda.empty_cache()
 
 
 def main(argv=None):
@@ -90,7 +215,10 @@ def main(argv=None):
     parser.add_argument("--slots", type=int, default=2)
     parser.add_argument("--prefetch-depth", type=int, default=2)
     parser.add_argument("--vocab-chunk-mib", type=int, default=4)
-    parser.add_argument("--gpu-weight-budget-mib", type=int, default=1024)
+    parser.add_argument("--gpu-weight-budget-mib", type=int)
+    parser.add_argument("--gpu-memory-budget-mib", type=int,
+                        help="OLMoE total GPU memory budget; defaults to free CUDA memory at startup")
+    parser.add_argument("--expert-cache-mib", type=int, default=0)
     parser.add_argument("--pinned-budget-mib", type=int, default=512)
     parser.add_argument("--host-budget-mib", type=int, default=1048576)
     parser.add_argument("--work-timeout-seconds", type=int, default=10)
@@ -100,8 +228,10 @@ def main(argv=None):
     if (min(args.page_count, args.page_size, args.top_k, args.max_queued,
             args.max_active, args.prefill_chunk_tokens, args.max_batch_size,
             args.work_timeout_seconds, args.idle_lease_seconds,
-            args.slots, args.vocab_chunk_mib, args.gpu_weight_budget_mib,
+            args.slots, args.vocab_chunk_mib,
             args.pinned_budget_mib, args.host_budget_mib) < 1
+            or (args.gpu_weight_budget_mib is not None and args.gpu_weight_budget_mib < 1)
+            or (args.gpu_memory_budget_mib is not None and args.gpu_memory_budget_mib < 1)
             or args.prefetch_depth < 0
             or (args.safety_margin_mib is not None and args.safety_margin_mib < 0)
             or not 0 <= args.port <= 65535):
@@ -121,8 +251,15 @@ def main(argv=None):
     if not args.plan_only and int(os.environ.get("WORLD_SIZE", "1")) != world_size:
         parser.error("{} requires {} process(es)".format(args.mode, world_size))
     metadata = json.loads((args.checkpoint / "config.json").read_text(encoding="utf-8"))
+    if metadata.get("model_type") == "olmoe":
+        return serve_olmoe(args, load_local_model_config(args.checkpoint),
+                           parser, safety_margin_mib)
+    if args.expert_cache_mib != 0 or args.gpu_memory_budget_mib is not None:
+        parser.error("MoE memory options require an OLMoE checkpoint")
     if metadata.get("model_type") != "llama":
         parser.error("CPU Gloo PP requires a Llama checkpoint")
+    if args.gpu_weight_budget_mib is None:
+        args.gpu_weight_budget_mib = 1024
     config = LlamaConfig.from_pretrained(args.checkpoint, local_files_only=True)
     if (config.num_hidden_layers < world_size or config.torch_dtype != torch.bfloat16
             or config.tie_word_embeddings or args.top_k > config.vocab_size):
