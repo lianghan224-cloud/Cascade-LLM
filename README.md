@@ -32,6 +32,9 @@ NCCL N-rank streaming paths require device qualification. `cascade run
 --device cpu` exposes a local HF reference for Llama and OLMoE. OLMoE CUDA
 streaming is wired for one card and remains unqualified on real devices. See
 [workstation configurations and capability matrix](docs/WORKSTATION_CLOSURE.md).
+OLMoE single-card continuous batching also has a public `cascade serve` entry;
+its CPU-injected service contract passes, while CUDA service numerics and
+resource peaks await device validation.
 
 ## Quick start
 

@@ -18,7 +18,7 @@ Qwen3 Dense 有公开 tiny CPU 执行证据。**这些是代码和 CPU 阶段结
 
 | 维度 | 当前结论 |
 | --- | --- |
-| Git | `framework-v0` 祖先为 `2f8ed329fda4af2db324921b8bd359e91e5f3837`；工作树在报告起草前干净；本地 HEAD 比本地跟踪引用 `origin/work/cascade-maintenance` 的 `bcdb70132a6b72da75121d73908117fde3538844` 多 22 个提交。此处未重新查询远端服务器，不能据此断言服务器即时状态。 |
+| Git | `framework-v0` 祖先为 `2f8ed329fda4af2db324921b8bd359e91e5f3837`。原始 `821eb91` 报告起草时，本地比跟踪引用 `bcdb70132a6b72da75121d73908117fde3538844` 多 22 个提交；这是历史快照。后续已推送至 `1c0df79`，本轮状态见第 10 节。 |
 | CPU 全套 | 离线、禁 CUDA 条件下 639 项：621 通过、18 跳过、0 失败；耗时 56.956 秒。18 项没有计入通过，包含需要 CUDA/特定硬件的测试。 |
 | Wheel | `cascade_llm-0.1.0-py3-none-any.whl` 构建成功；安装后 `run/chat/validate/benchmark/serve --help`、tiny BF16 metadata 和 Llama CPU 两 token 生成通过。隔离 Wheel 环境从项目 `.venv` 借用第三方依赖；没有独立重装全部依赖。 |
 | 实机 | 本次 C0–C5 开发未下载真实权重、未运行 GPU/NCCL、性能或长跑。V-W1–V-W5 均为待执行。 |
@@ -149,8 +149,9 @@ Wheel 构建使用 `pip wheel --no-build-isolation --no-deps`；生成包 SHA-25
    一致有效策略，并找出静默忽略或 fallback。
 5. **故障与取消**：已有 PP=2 真 Gloo worker 退出回归；PP=3 中间 rank
    失败目前为假传输。需做真实 Gloo/NCCL 故障注入和有界关闭。
-6. **文档/版本**：历史阶段报告依据旧 SHA；本地 22 个代码提交未推送。
-   使用者拿不到该本地分支时，单独复制本报告无法复现源码结论。
+6. **文档/版本**：历史阶段报告依据旧 SHA；原始 `821eb91` 报告起草时
+   22 个代码提交尚未推送，后来已推送至 `1c0df79`。评估时仍须绑定
+   第 10 节的新代码基线，不能把旧 CPU 数量归给新代码。
 
 ## 9. 待实测队列与给 GPT 的评估问题
 
@@ -171,5 +172,60 @@ N=8 八进程 CPU HTTP 短验也是剩余轻量验证，尚未执行。
 4. 当前最优先的三个风险是什么？请按“可能性、影响、可用证据、
    下一条最短验证命令”排序。明确区分已证实缺陷与推断。
 
-本文没有推送、发布或运行真实模型/GPU；后续结论应绑定新 Git SHA、
-模型不可变 revision、设备和完整命令。
+原始 `821eb91` 快照没有推送、发布或运行真实模型/GPU；随后工作分支
+已推送到 `1c0df79`。后续结论应绑定新 Git SHA、模型不可变 revision、
+设备和完整命令。
+
+## 10. 2026-12-03 工作站收尾增量
+
+原始报告的代码基线仍为完整 SHA
+`821eb910281009bb765caf39d68ca56bccb00ca2`，原始 639 项 CPU 结果
+仍只归于该 SHA。`1c0df796a1f0a5fe4fb6c378e6f470fe872dfd96`
+已推送到 `origin/work/cascade-maintenance`。本轮从该 SHA 审计，开工时
+本地与远端一致、无后续提交或用户改动。本轮代码基线为
+`7a7340da463cbc89bda814646c36c4835a088923`，三个代码提交为：
+
+| 提交 | 已接通的行为 | CPU 证据 |
+| --- | --- | --- |
+| `dac09a8bc05921c98e0c0d04bf01621631978c5f` | OLMoE engine 可使用外部共享 KV manager；按整池页数预算，不再额外分配单请求 KV。 | 4 项 planner 回归通过，整池字节与不足预算拒绝明确。 |
+| `6dba1b09f0e5e5b17269c787ee69baf4f8949ed7` | PP 集成无论进程是否已退出都检查 launcher 返回码；超时强杀和清理异常判失败。 | PP=2/3/4 Gloo HTTP 与模拟预退出、超时共 2 项通过。 |
+| `7a7340da463cbc89bda814646c36c4835a088923` | `cascade serve --mode single --device cuda` 按 OLMoE 配置创建共享 KV、`OlmoeStreamingEngine`、`ContinuousBatchScheduler` 和 `StreamingBatchService`；预算推出工作项 token 上限并分步执行。 | 真实构造入口注入 CPU 设备/传输，经过 `engine.run` 和真实 ExpertScheduler；B=1/4、ragged、chunked prefill、迟到请求、逐请求采样/EOS、部分取消、断连、异常、专家并集去重和 KV/临时槽回收通过。 |
+
+CPU 契约测试使用真实的构造、请求调度和专家调用链，但用 CPU 权重
+和假 CUDA event/stream 代替设备传输。独立的 `run --device cpu` OLMoE
+仍是 HF reference。CUDA 入口代码接通，**没有真实 GPU 推理证据**。
+服务仅放行单卡、未绑词表 BF16 OLMoE；MoE×PP、Mixtral、Qwen3-MoE、
+DP/EP/TP 组合及 CPU MoE 服务仍明确拒绝。
+
+最终 CPU 命令：
+
+```bash
+CUDA_VISIBLE_DEVICES='' HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py' -q
+```
+
+结果为 `Ran 646 tests in 57.080s`，628 通过、18 跳过、0 失败。
+OLMoE 聚焦 7 项、batch scheduler 12 项、serve entry 1 项、
+PP 集成 2 项均通过。`git diff --check`、`compileall -q layer_streaming tools`
+和项目 `.venv` 的 `pip check` 通过；`cascade serve --help` 可见新的
+专家 cache 和 GPU 总预算参数。没有重建 Wheel；原始 Wheel 证据只归于
+`821eb91`。
+
+直接使用的 OLMoE 单卡批服务命令、请求 JSON 与实机通过条件见
+[V-W4 验证队列](VALIDATION_QUEUE.md)。`--plan-only` 需明确传入
+`--gpu-memory-budget-mib`；正式启动未指定时使用 CUDA 可用显存作总预算。
+一次工作的 token 上限受 GPU 激活、Top-k、专家缓存/临时槽和整个
+KV page pool 共同约束。合法大批分工作项推进；最小一个 token 也放不下
+则在创建 KV manager 前拒绝。
+
+| 能力 | 当前状态 | 剩余验证 |
+| --- | --- | --- |
+| Llama Dense CPU reference / CPU Gloo PP | CPU 契约与 PP=2/3/4 HTTP 通过 | 真实 Llama 权重、CUDA/NCCL 数值及峰值，V-W1/3。 |
+| OLMoE CPU reference | HF tiny reference；非工作站 GPU 路径 | 与新服务结果逐请求对照，V-W4。 |
+| OLMoE 单卡 continuous batching | 实际公共构造和 CPU 注入契约通过；GPU 代码接通 | 真实 CUDA event、精确路由/输出、H2D 去重、峰值、取消/断连/异常后的回收，V-W4/5。 |
+| Mixtral、Qwen3-MoE、MoE×PP | 继续拒绝；分别属 F1/F2 | 后续独立实现，不计入本轮。 |
+| 性能和长跑 | 未执行 | 先完成 V-W1–V-W4 数值/容量，再执行 V-W5。 |
+
+本轮没有下载真实权重、运行 GPU、性能或长跑。三个代码提交和本报告
+更新目前保留在本地维护分支，尚未推送；不能把它们算作远端已可见。

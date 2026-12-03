@@ -24,6 +24,10 @@ not production qualified and is not yet a general-purpose serving system.
   Llama and OLMoE, and a Cascade executor reference for tiny Qwen3 Dense.
   OLMoE CUDA single-card code uses streamed attention and
   exact routed Expert transfers; its numerical/device qualification is pending.
+- `cascade serve --mode single --device cuda` now constructs the OLMoE streaming
+  engine with one shared paged KV pool and bounded batch token budget. A tiny
+  CPU dependency-injection test covers the public service and Expert scheduler;
+  actual CUDA serving remains unqualified.
 
 ## Not qualified or incomplete
 

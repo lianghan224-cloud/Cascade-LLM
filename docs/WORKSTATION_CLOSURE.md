@@ -36,6 +36,16 @@ CUDA_VISIBLE_DEVICES=0,2,3 .venv/bin/torchrun --standalone --nproc_per_node=3 \
   --embedding-mode streamed --lm-head-mode streamed --slots 2 \
   --expert-cache-mib 0 --pinned-budget-mib 512 \
   --gpu-memory-budget-mib 8192
+
+# OLMoE continuous batch on one card; inspect the budget first with --plan-only.
+.venv/bin/cascade serve --checkpoint "$CHECKPOINT" --device cuda \
+  --mode single --max-active 4 --max-batch-size 4 --page-count 256 \
+  --prefill-chunk-tokens 128 --expert-cache-mib 0 \
+  --gpu-memory-budget-mib 8192 --pinned-budget-mib 512 --plan-only
+.venv/bin/cascade serve --checkpoint "$CHECKPOINT" --device cuda \
+  --mode single --max-active 4 --max-batch-size 4 --page-count 256 \
+  --prefill-chunk-tokens 128 --expert-cache-mib 0 \
+  --gpu-memory-budget-mib 8192 --pinned-budget-mib 512
 ```
 
 The three-card example assumes an 80-layer **Llama** checkpoint. Adjust
@@ -54,6 +64,10 @@ The service accepts `POST /v1/generate` with
 `{"request_id":1,"prompt_tokens":[1,2],"sampling":{"top_k":2,"max_new_tokens":2}}`.
 It returns SSE `token` and `done` events. CPU/Gloo tiny PP=2/3/4 and single-rank
 tests use this same public request path.
+OLMoE service currently accepts untied BF16 checkpoints on one CUDA device only;
+`--gpu-memory-budget-mib` limits its complete GPU plan and is required for
+`--plan-only`. The work-item token cap is derived from that budget. MoE×PP and
+the Dense-only `--gpu-weight-budget-mib` option are rejected on this path.
 `serve --host-arena pinned` is rejected: the service always uses a pageable
 weight arena and bounded pinned staging. Set `--pinned-budget-mib` to bound
 the latter. The standalone NCCL qualifier retains its separate host-arena
@@ -67,6 +81,7 @@ experiment option.
 | `serve --mode single` CUDA | `plan_dense_rank_budget` → `DenseRankStreamingEngine` | `ContinuousBatchScheduler` → `run_batch_work_item`; CPU spy and B=16 work item test |
 | `serve --mode pp --pp N` | `plan_pipeline_ranks`/`slice_pipeline_execution_plan` → per-rank `DenseRankStreamingEngine` | `PipelineBatchRuntime` → Gloo/NCCL activation transport → local KV; CPU/Gloo PP=2/3/4 HTTP tests |
 | `run --device cuda:*` OLMoE | `plan_olmoe_streaming` → host store, pinned staging, Dense slots, Expert cache and temporary slot | `OlmoeAttentionExecutor` + `ExpertScheduler`/`ExpertTransferEngine`; B=1/4 CPU equation and public-entry spy |
+| `serve --mode single --device cuda` OLMoE | full KV page pool and MoE activation/Expert budget → `OlmoeStreamingEngine` with shared KV manager | `ContinuousBatchScheduler` → `StreamingBatchService` → engine/ExpertScheduler; B=1/4 ragged CPU-injected service test, CUDA pending |
 | `--weight-store`, `--slots`, `--prefetch-depth` | `ExecutionPolicy` and plan slot bytes | Host staging queue and `MixedDtypeRuntime`; synchronous depth 0 retained |
 | `--embedding-mode`, `--lm-head-mode`, `--vocab-chunk-mib` | Vocabulary placement and chunk plan | `MixedVocabStreamingRuntime`; resident/streamed conflict rejected |
 | `--max-batch-size`, `--prefill-chunk-tokens`, `--page-count` | Service queue and KV page budget | Scheduler admission, packed work items, request KV; B=16 and over-budget CPU tests |
@@ -86,7 +101,7 @@ Metadata acceptance does not qualify real checkpoint numerics.
 | --- | --- | --- |
 | Llama BF16 Dense single, batch and N-rank PP streaming | tiny CPU and PP=2/3/4 Gloo pass | CUDA/NCCL and real weights pending |
 | Qwen3 Dense | public tiny CPU Cascade executor to tokens; direct operator equation checks | real CUDA execution not yet qualified |
-| OLMoE BF16/FP16 single-card | public CPU reference and B=1/4 equation pass; GPU call wired | CUDA/real model pending |
+| OLMoE BF16/FP16 single-card | public CPU reference, actual service construction with injected CPU dependencies, B=1/4 ragged and request lifecycle pass | CUDA/real model pending |
 | Mixtral, Qwen3-MoE | adapter and Expert fixture only | public execution blocked; F1 |
 | MoE × N-rank PP | interface reuse planned | blocked; F2 |
 | EP/TP/DP service and cross-node | topology/protocol fixtures only | public service rejects; later work |
