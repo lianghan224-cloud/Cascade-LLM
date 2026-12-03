@@ -16,6 +16,23 @@ from test_moe_adapter import tiny_olmoe_config
 
 
 class OlmoeEnginePlanTest(unittest.TestCase):
+    def test_shared_batch_kv_budget_counts_entire_pool(self):
+        config = tiny_olmoe_config()
+        policy = ExecutionPolicy(vocab_chunk_bytes=4096)
+        options = dict(max_batch_tokens=4, max_context_tokens=16,
+                       expert_cache_bytes=0, gpu_budget_bytes=1 << 30,
+                       pinned_budget_bytes=1 << 30)
+        _, _, single = plan_olmoe_streaming(config, policy, **options)
+        _, _, shared = plan_olmoe_streaming(
+            config, policy, kv_page_count=8, kv_page_size=16, **options)
+        self.assertEqual(shared.gpu_kv_bytes, single.gpu_kv_bytes * 8)
+        self.assertEqual(shared.gpu_total_bytes - single.gpu_total_bytes,
+                         shared.gpu_kv_bytes - single.gpu_kv_bytes)
+        with self.assertRaisesRegex(ValueError, "GPU slots"):
+            plan_olmoe_streaming(
+                config, policy, kv_page_count=8, kv_page_size=16,
+                **dict(options, gpu_budget_bytes=shared.gpu_total_bytes - 1))
+
     def test_b1_b4_complete_cpu_equation_matches_hf(self):
         config = tiny_olmoe_config()
         reference = OlmoeForCausalLM(config).to(torch.bfloat16).eval()

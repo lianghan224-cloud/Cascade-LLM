@@ -43,7 +43,8 @@ class OlmoeStreamingBudget:
 def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens,
                          expert_cache_bytes, gpu_budget_bytes,
                          pinned_budget_bytes, host_budget_bytes=None,
-                         safety_margin_bytes=0):
+                         safety_margin_bytes=0, kv_page_count=None,
+                         kv_page_size=16):
     """Reserve one temporary Expert even when persistent cache is zero."""
     if getattr(config, "model_type", None) != "olmoe":
         raise ValueError("OLMoE streaming plan requires an OLMoE config")
@@ -56,6 +57,8 @@ def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens
         raise ValueError("OLMoE streaming budgets and token limits are invalid")
     if max_context_tokens > config.max_position_embeddings:
         raise ValueError("OLMoE request exceeds model context")
+    if kv_page_count is not None and (kv_page_count < 1 or kv_page_size < 1):
+        raise ValueError("OLMoE KV page pool dimensions are invalid")
     sidecar = OlmoeModelAdapter().build_moe_plan(config, policy)
     plan = sidecar.execution_plan
     attention = tuple(unit for unit in plan.units if unit.operation != "expert")
@@ -81,7 +84,9 @@ def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens
                      if spec.alias_of is None), default=0)
     host_total = pageable + pinned + load_temp
     dense_slots = policy.slot_count * (runtime_plan.slot_bytes + plan.workspace_bytes)
-    kv = (plan.geometry.num_hidden_layers * math.ceil(max_context_tokens / 16) * 16
+    kv_tokens = (math.ceil(max_context_tokens / 16) * 16 if kv_page_count is None
+                 else kv_page_count * kv_page_size)
+    kv = (plan.geometry.num_hidden_layers * kv_tokens
           * plan.geometry.num_key_value_heads * plan.geometry.head_dim * 2 * 2)
     element_bytes = DTYPE_BYTES[plan.weights[plan.vocab.embedding_name].compute_dtype]
     hidden = plan.geometry.hidden_size
@@ -144,7 +149,17 @@ class OlmoeStreamingEngine:
     def __init__(self, checkpoint, config, policy, device, *,
                  max_batch_tokens, max_context_tokens, top_k,
                  expert_cache_bytes, gpu_budget_bytes, pinned_budget_bytes,
-                 host_budget_bytes=None, safety_margin_bytes=0):
+                 host_budget_bytes=None, safety_margin_bytes=0, kv_runtime=None):
+        if kv_runtime is not None and (
+            kv_runtime.layer_count != config.num_hidden_layers
+            or kv_runtime.num_query_heads != config.num_attention_heads
+            or kv_runtime.num_kv_heads != config.num_key_value_heads
+            or kv_runtime.head_dim != config.hidden_size // config.num_attention_heads
+            or kv_runtime.dtype != torch.bfloat16
+            or kv_runtime.page_size < 1
+            or kv_runtime.device != torch.device(device)
+        ):
+            raise ValueError("OLMoE shared KV manager does not match model and device")
         self.sidecar, self.plan, self.budget = plan_olmoe_streaming(
             config, policy, max_batch_tokens=max_batch_tokens,
             max_context_tokens=max_context_tokens,
@@ -153,7 +168,10 @@ class OlmoeStreamingEngine:
             pinned_budget_bytes=pinned_budget_bytes,
             host_budget_bytes=host_budget_bytes,
             safety_margin_bytes=safety_margin_bytes,
+            kv_page_count=(kv_runtime.page_count if kv_runtime is not None else None),
+            kv_page_size=(kv_runtime.page_size if kv_runtime is not None else 16),
         )
+        self.max_work_item_tokens = max_batch_tokens
         self.device = torch.device(device)
         if self.device.type != "cuda":
             raise ValueError("OLMoE streaming engine requires CUDA")
@@ -177,6 +195,8 @@ class OlmoeStreamingEngine:
             self.executor = self.stack.enter_context(OlmoeAttentionExecutor(
                 config, self.resident, vocab_runtime=self.vocab_runtime,
                 top_k=top_k, max_cache_length=max_context_tokens,
+                kv_cache=(SimpleNamespace(sequence_length=lambda: 0)
+                          if kv_runtime is not None else None),
             ))
             residency = ExpertResidencyManager()
             for layer in range(config.num_hidden_layers):
