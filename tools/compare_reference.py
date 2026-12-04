@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 
 import torch
+import torch.nn.functional as F
 from safetensors import safe_open
 from transformers import AutoConfig, LlamaForCausalLM
 
@@ -156,7 +157,7 @@ def parse_args():
 
 
 def cpu_trace(tensor):
-    return tensor.detach().float().cpu()
+    return tensor.detach().cpu().clone()
 
 
 def load_checkpoint_tensors(checkpoint):
@@ -272,6 +273,25 @@ def reference_outputs(
         hooks.append(layer.self_attn.register_forward_hook(capture("attention", index)))
         hooks.append(layer.mlp.register_forward_hook(capture("mlp", index)))
         hooks.append(layer.register_forward_hook(capture("hidden", index)))
+        if index == 0:
+            hooks.append(layer.input_layernorm.register_forward_hook(capture("input_norm", index)))
+            for operation in ("q_proj", "k_proj", "v_proj", "o_proj"):
+                hooks.append(getattr(layer.self_attn, operation).register_forward_hook(
+                    capture(operation, index)))
+            def capture_o_input(module, inputs):
+                del module
+                traces["{}/o_proj_input/0".format(phase[0])] = cpu_trace(inputs[0])
+            hooks.append(layer.self_attn.o_proj.register_forward_pre_hook(capture_o_input))
+        if index == len(model.model.layers) - 1:
+            hooks.append(layer.post_attention_layernorm.register_forward_hook(
+                capture("post_attention_norm", index)))
+            for operation in ("gate_proj", "up_proj", "down_proj"):
+                hooks.append(getattr(layer.mlp, operation).register_forward_hook(
+                    capture(operation, index)))
+            def capture_down_input(module, inputs, layer_index=index):
+                del module
+                traces["{}/down_proj_input/{}".format(phase[0], layer_index)] = cpu_trace(inputs[0])
+            hooks.append(layer.mlp.down_proj.register_forward_pre_hook(capture_down_input))
     hooks.append(model.model.norm.register_forward_hook(capture("final_norm")))
     with torch.inference_mode():
         output = model(prefill_ids, use_cache=True)
@@ -359,11 +379,49 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
     adapter.validate_checkpoint(args.checkpoint, config, policy).raise_for_error()
     traces = {}
     phase = ["prefill"]
+    args.linear_checks = []
+    down_weight = [None]
 
     def capture(stage, layer, tensor):
         name = stage if layer is None else "{}/{}".format(stage, layer)
         if stage in {"embedding", "attention", "mlp", "hidden", "final_norm", "logits"}:
             traces["{}/{}".format(phase[0], name)] = cpu_trace(tensor)
+
+    def capture_linear(key, hidden, weight, output):
+        layer = int(key.split(".")[2])
+        operation = key.split(".")[-2]
+        if layer == 0 and operation in {"q_proj", "k_proj", "v_proj", "o_proj"}:
+            traces["{}/{}/{}".format(phase[0], operation, layer)] = cpu_trace(output)
+            if operation == "q_proj":
+                traces["{}/input_norm/{}".format(phase[0], layer)] = cpu_trace(hidden)
+            elif operation == "o_proj":
+                traces["{}/o_proj_input/{}".format(phase[0], layer)] = cpu_trace(hidden)
+        if layer == config.num_hidden_layers - 1 and operation in {
+            "gate_proj", "up_proj", "down_proj"
+        }:
+            traces["{}/{}/{}".format(phase[0], operation, layer)] = cpu_trace(output)
+            if operation == "gate_proj":
+                traces["{}/post_attention_norm/{}".format(phase[0], layer)] = cpu_trace(hidden)
+            elif operation == "down_proj":
+                traces["{}/down_proj_input/{}".format(phase[0], layer)] = cpu_trace(hidden)
+                if policy.quantization is not None:
+                    return
+                if down_weight[0] is None:
+                    index_path = args.checkpoint / "model.safetensors.index.json"
+                    shard_name = (json.loads(index_path.read_text())["weight_map"][key]
+                                  if index_path.is_file() else "model.safetensors")
+                    shard = args.checkpoint / shard_name
+                    with safe_open(str(shard), framework="pt", device="cpu") as source:
+                        down_weight[0] = source.get_tensor(key).to(device)
+                view = getattr(weight, "weight_view", weight)
+                replay = F.linear(hidden, down_weight[0])
+                args.linear_checks.append({
+                    "phase": phase[0], "operation": key,
+                    "weight_shape": list(view.shape),
+                    "source_weight_equal": bool(torch.equal(view, down_weight[0])),
+                    "same_input_replay_max_abs_error": float(
+                        (output.float() - replay.float()).abs().max().item()),
+                })
 
     max_length = prefill_ids.shape[1] + len(decode_ids)
     with ExitStack() as resources:
@@ -430,7 +488,7 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
             trace_callback=capture,
             linear_trace_callback=getattr(
                 args, "linear_trace_callback", None
-            ),
+            ) or capture_linear,
             kv_dtype=(
                 torch.bfloat16
                 if next(
@@ -462,20 +520,39 @@ def compare(reference, candidate, atol, rtol, top_k):
             results[key] = {"ok": False, "reason": "missing output"}
             all_ok = False
             continue
-        difference = (expected - actual).abs()
-        relative = difference / expected.abs().clamp_min(1.0e-8)
-        elementwise_ok = bool(
-            torch.allclose(expected, actual, atol=atol, rtol=rtol)
-        )
+        if expected.shape != actual.shape:
+            results[key] = {"ok": False, "reason": "shape mismatch",
+                            "reference_shape": list(expected.shape),
+                            "candidate_shape": list(actual.shape)}
+            all_ok = False
+            continue
+        finite = bool(torch.isfinite(expected).all() and torch.isfinite(actual).all())
+        expected_float, actual_float = expected.float(), actual.float()
+        difference = (expected_float - actual_float).abs()
+        relative = difference / expected_float.abs().clamp_min(1.0e-8)
+        failures = difference > atol + rtol * expected_float.abs()
+        elementwise_ok = finite and not bool(failures.any())
         item = {
             "ok": elementwise_ok,
             "elementwise_ok": elementwise_ok,
             "shape": list(expected.shape),
-            "max_abs_error": float(difference.max().item()),
-            "mean_abs_error": float(difference.mean().item()),
-            "max_relative_error": float(relative.max().item()),
-            "mean_relative_error": float(relative.mean().item()),
+            "reference_dtype": str(expected.dtype),
+            "candidate_dtype": str(actual.dtype),
+            "finite": finite,
+            "failed_elements": int(failures.sum().item()) if finite else None,
+            "max_abs_error": float(difference.max().item()) if finite else None,
+            "mean_abs_error": float(difference.mean().item()) if finite else None,
+            "max_relative_error": float(relative.max().item()) if finite else None,
+            "mean_relative_error": float(relative.mean().item()) if finite else None,
         }
+        if finite and bool(failures.any()):
+            first = failures.nonzero()[0].tolist()
+            item["first_failure_index"] = first
+            index = tuple(first)
+            item["first_failure_values"] = {
+                "reference": float(expected_float[index]),
+                "candidate": float(actual_float[index]),
+            }
         if key.endswith("/logits"):
             count = min(int(top_k), expected.shape[-1])
             expected_topk = torch.topk(expected[:, -1:, :], count, dim=-1).indices
@@ -574,6 +651,7 @@ def main():
             ),
         },
         "comparisons": comparisons,
+        "linear_checks": args.linear_checks,
     }
     rendered = json.dumps(report, indent=2, ensure_ascii=False)
     if args.output is not None:

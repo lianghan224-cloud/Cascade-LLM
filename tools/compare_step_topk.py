@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 
@@ -26,12 +27,22 @@ def compare(cascade, reference, atol):
         if (len(actual["values"]) != len(wanted["values"])
                 or len(actual["indices"]) != len(wanted["indices"])):
             raise ValueError("Top-k width differs at step {}".format(index))
-        errors = [abs(a - b) for a, b in zip(actual["values"], wanted["values"])]
+        if (len(set(actual["indices"])) != len(actual["indices"])
+                or len(set(wanted["indices"])) != len(wanted["indices"])):
+            raise ValueError("duplicate Top-k token ID at step {}".format(index))
+        if not all(math.isfinite(value) for value in actual["values"] + wanted["values"]):
+            raise ValueError("non-finite Top-k logit at step {}".format(index))
+        actual_by_id = dict(zip(actual["indices"], actual["values"]))
+        wanted_by_id = dict(zip(wanted["indices"], wanted["values"]))
+        shared = sorted(actual_by_id.keys() & wanted_by_id.keys())
+        errors = [abs(actual_by_id[token] - wanted_by_id[token]) for token in shared]
         records.append({"step": index,
                         "top1_equal": actual["indices"][0] == wanted["indices"][0],
                         "ordered_topk_equal": actual["indices"] == wanted["indices"],
-                        "max_topk_abs_error": max(errors),
-                        "within_atol": max(errors) <= atol})
+                        "shared_token_ids": shared,
+                        "max_topk_abs_error": max(errors) if errors else None,
+                        "within_atol": len(shared) == len(actual["indices"])
+                        and max(errors) <= atol})
     return {"checkpoint": checkpoint, "input_ids": input_ids,
             "compared_steps": len(records), "topk_width": len(steps[0]["values"]),
             "atol": atol, "ok": all(item["ordered_topk_equal"] and item["within_atol"]
