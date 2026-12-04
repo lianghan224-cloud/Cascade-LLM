@@ -124,7 +124,8 @@ class ExpertDispatcher:
         return hidden.index_select(0, plan.assignment_token_ids)
 
     @staticmethod
-    def combine(assignment_outputs, plan: ExpertExecutionPlan, output_dtype=None):
+    def combine(assignment_outputs, plan: ExpertExecutionPlan, output_dtype=None,
+                diagnostic_callback=None):
         if assignment_outputs.ndim != 2:
             raise ValueError("assignment_outputs must be [assignments, hidden]")
         if assignment_outputs.shape[0] != plan.assignment_count:
@@ -132,10 +133,47 @@ class ExpertDispatcher:
         weighted = assignment_outputs * plan.assignment_weights[:, None].to(
             assignment_outputs.dtype
         )
+        if diagnostic_callback is not None:
+            diagnostic_callback("weighted_outputs", weighted)
         output = torch.zeros(
             (plan.token_count, assignment_outputs.shape[-1]),
             dtype=output_dtype or assignment_outputs.dtype,
             device=assignment_outputs.device,
         )
         output.index_add_(0, plan.assignment_token_ids, weighted.to(output.dtype))
+        if diagnostic_callback is not None:
+            diagnostic_callback("aggregate_flat", output)
+        return output
+
+    @staticmethod
+    def combine_olmoe_ordered(assignment_outputs, plan: ExpertExecutionPlan,
+                              selected_expert_ids, output_dtype=None,
+                              diagnostic_callback=None):
+        """Match HF OLMoE's expert order and per-expert BF16 accumulation."""
+        if assignment_outputs.ndim != 2 or assignment_outputs.shape[0] != plan.assignment_count:
+            raise ValueError("assignment output count or shape mismatch")
+        if diagnostic_callback is not None:
+            diagnostic_callback(
+                "weighted_outputs",
+                assignment_outputs * plan.assignment_weights[:, None].to(assignment_outputs.dtype),
+            )
+        output = torch.zeros(
+            (plan.token_count, assignment_outputs.shape[-1]),
+            dtype=output_dtype or assignment_outputs.dtype,
+            device=assignment_outputs.device,
+        )
+        for expert_id in sorted(set(int(item) for item in selected_expert_ids)):
+            rows = torch.nonzero(plan.assignment_expert_ids == expert_id).flatten()
+            order = torch.argsort(
+                plan.assignment_routing_slots[rows] * plan.token_count
+                + plan.assignment_token_ids[rows], stable=True,
+            )
+            rows = rows.index_select(0, order)
+            weighted = assignment_outputs.index_select(0, rows) * (
+                plan.assignment_weights.index_select(0, rows)[:, None].to(assignment_outputs.dtype)
+            )
+            output.index_add_(0, plan.assignment_token_ids.index_select(0, rows),
+                              weighted.to(output.dtype))
+        if diagnostic_callback is not None:
+            diagnostic_callback("aggregate_flat", output)
         return output

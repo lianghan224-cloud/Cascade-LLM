@@ -148,6 +148,10 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
                 self.diagnostic_callback(self.layer_id, "expert_ids", routing.expert_ids)
                 self.diagnostic_callback(self.layer_id, "routing_weights", routing.expert_weights)
             plan = self._recorded("dispatch", lambda: self.dispatcher(routing))
+            if self.diagnostic_callback is not None:
+                for name in ("assignment_expert_ids", "assignment_token_ids",
+                             "assignment_routing_slots", "assignment_weights"):
+                    self.diagnostic_callback(self.layer_id, name, getattr(plan, name))
             dispatched = self.dispatcher.dispatch_hidden(hidden, plan)
             assignment_outputs = torch.empty_like(dispatched)
         selected_ids = self.host_bridge.copy(routing.expert_ids)
@@ -170,13 +174,20 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
 
         before = len(self.transfer_engine._compute_timing_pairs)
         self.scheduler.execute(schedule, compute)
+        if self.diagnostic_callback is not None:
+            self.diagnostic_callback(self.layer_id, "assignment_outputs", assignment_outputs)
         for _key, pair in self.transfer_engine._compute_timing_pairs[before:]:
             self.metrics.record_pair("expert_compute", pair[0], pair[1])
         with torch.cuda.stream(self.compute_stream):
             output = self._recorded(
                 "combine",
-                lambda: self.dispatcher.combine(
-                    assignment_outputs, plan, output_dtype=hidden.dtype
+                lambda: self.dispatcher.combine_olmoe_ordered(
+                    assignment_outputs, plan, selected_ids, output_dtype=hidden.dtype,
+                    diagnostic_callback=(
+                        None if self.diagnostic_callback is None else
+                        lambda stage, tensor: self.diagnostic_callback(
+                            self.layer_id, stage, tensor)
+                    ),
                 ).reshape(shape),
             )
             if self.diagnostic_callback is not None:
