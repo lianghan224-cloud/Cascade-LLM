@@ -156,6 +156,7 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
             assignment_outputs = torch.empty_like(dispatched)
         selected_ids = self.host_bridge.copy(routing.expert_ids)
         schedule = self.scheduler.build_schedule(self.layer_id, selected_ids)
+        expert_assignment_ids = {}
 
         def compute(key, views):
             unit = self.scheduler.unit_lookup(key)
@@ -163,6 +164,7 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
             assignment_ids = torch.nonzero(
                 plan.assignment_expert_ids == key.expert_id, as_tuple=False
             ).flatten()
+            expert_assignment_ids[key.expert_id] = assignment_ids
             current = dispatched.index_select(0, assignment_ids)
             gate = F.silu(_linear(current, views[names["mlp_gate"]]))
             up = _linear(current, views[names["mlp_up"]])
@@ -183,6 +185,7 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
                 "combine",
                 lambda: self.dispatcher.combine_olmoe_ordered(
                     assignment_outputs, plan, selected_ids, output_dtype=hidden.dtype,
+                    expert_assignment_ids=expert_assignment_ids,
                     diagnostic_callback=(
                         None if self.diagnostic_callback is None else
                         lambda stage, tensor: self.diagnostic_callback(

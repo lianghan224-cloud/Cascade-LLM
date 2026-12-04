@@ -148,7 +148,8 @@ class ExpertDispatcher:
     @staticmethod
     def combine_olmoe_ordered(assignment_outputs, plan: ExpertExecutionPlan,
                               selected_expert_ids, output_dtype=None,
-                              diagnostic_callback=None):
+                              diagnostic_callback=None,
+                              expert_assignment_ids=None):
         """Match HF OLMoE's expert order and per-expert BF16 accumulation."""
         if assignment_outputs.ndim != 2 or assignment_outputs.shape[0] != plan.assignment_count:
             raise ValueError("assignment output count or shape mismatch")
@@ -163,7 +164,11 @@ class ExpertDispatcher:
             device=assignment_outputs.device,
         )
         for expert_id in sorted(set(int(item) for item in selected_expert_ids)):
-            rows = torch.nonzero(plan.assignment_expert_ids == expert_id).flatten()
+            rows = (
+                expert_assignment_ids[expert_id]
+                if expert_assignment_ids is not None else
+                torch.nonzero(plan.assignment_expert_ids == expert_id).flatten()
+            )
             order = torch.argsort(
                 plan.assignment_routing_slots[rows] * plan.token_count
                 + plan.assignment_token_ids[rows], stable=True,

@@ -61,8 +61,9 @@ class OlmoeStreamHandoffTest(unittest.TestCase):
 
             def combine_olmoe_ordered(self, assignment_outputs, plan,
                                       selected_expert_ids, output_dtype,
-                                      diagnostic_callback=None):
-                del selected_expert_ids, diagnostic_callback
+                                      diagnostic_callback=None,
+                                      expert_assignment_ids=None):
+                del selected_expert_ids, diagnostic_callback, expert_assignment_ids
                 self.combine_stream = active[0]
                 return torch.zeros((plan.token_count, assignment_outputs.shape[-1]),
                                    dtype=output_dtype)
