@@ -87,7 +87,7 @@ for name in ShareGPT LongBench HumanEval MMLU-Pro; do
     --dataset-root "$DATA" --dataset "$name" --checkpoint "$MODEL" \
     --max-input-tokens 4096 --output-dir "$OUT/$slug"
 done
-# GSM8K 同命令会因 test.jsonl 缺失而明确失败；不要触发下载。
+# GSM8K 读取器扫描 JSONL 与 main/data Parquet；本机无实际样本，不触发下载。
 ```
 
 数值复现先用 `cascade validate --metadata-only`，再单卡短验。Dense
@@ -154,6 +154,56 @@ PP=2、3、4、8 依序执行，32 层 Llama 的层数分配分别为
 正确性、回收和容量门槛之后。
 
 ## 本轮检查
+
+### 2026-12-04 数值续查补充（实际基线 `5bf4652`）
+
+OLMoE 第 0 层聚合顺序已按本机 HF 4.45.2 的 BF16 逐专家语义修复，
+16 层原 prefill 逐层输入/router/aggregate 对齐。原 `[12092]`、decode
+`[13]` 的**生产路径两步仍未通过**：首步完整词表绝对误差最大 `0.03125`，
+Top-k 并列值顺序不同；第二步完整词表最大 `0.21875`，9034 个值超
+绝对 `0.05`，Top-k 集合和同 ID 值仍有差异。诊断性页内 SDPA 可将
+第二步 Top-k 对齐，但完整词表仍有 1 个值超原绝对阈值；不能据此
+签署数值门槛。原 `olmoe-step-topk-comparison.json` 保留不覆盖。
+最终小步提交后又从公共 `cascade run` 重放相同 `[12092]`，生成
+`[13,309]`，退出 0；对原独立 HF Top-k 参考仍为严格 FAIL：首步
+同 ID 最大差 0、排序不同，第二步同 ID 最大差 `0.0625`、集合不同。
+
+Llama 原配置仍是 `8/198` 失败，原 logits prefill/decode 最大差
+各 `0.125`。页内 SDPA 实验 provider 在完整模型下仍有 12 个失败点；
+第 0 层参考 attention 回灌后，第 0 层输出对齐，第 1 层 attention
+重新产生差异，最终 logits 仍失败。回灌不是生产验收结果。已有
+`llama8b-reference-repeat.json` 及本轮独立的页内/回灌报告。
+进一步逐层回灌后，282/282 诊断比较点通过；32 层 hidden 逐元素
+相等。相同 final-norm 输入下 resident 与 streamed LM Head 及 500 个
+词表块边界逐元素相等；与 HF 同输入的 GEMM 舍入差最大为
+`0.03125`/`0.001953125`，均低于原门槛。全层回灌报告单列为诊断，
+**不代表生产通过**。
+
+最小重放命令（只读取本地权重；诊断输出不用于正式计时）：
+
+```bash
+CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+.venv/bin/python tools/replay_llama_layer0_attention.py \
+  --checkpoint /node2/home/liangh/models/Llama-3.1-8B-Instruct \
+  --output reports/validation-2026-12-04/llama-layer0-attention-replay.json \
+  --tensors reports/validation-2026-12-04/llama-layer0-attention-capture.safetensors
+CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+.venv/bin/python tools/compare_olmoe_stages.py \
+  --checkpoint /node2/home/liangh/models/OLMoE-1B-7B-0924 \
+  --token-id 12092 --capture-layer0 \
+  reports/validation-2026-12-04/olmoe-layer0-capture.safetensors \
+  --output reports/validation-2026-12-04/olmoe-layer0-capture.json
+CUDA_VISIBLE_DEVICES=0 .venv/bin/python tools/replay_olmoe_combine.py \
+  --capture reports/validation-2026-12-04/olmoe-layer0-capture.safetensors \
+  --output reports/validation-2026-12-04/olmoe-layer0-replay.json
+```
+
+完整 CPU 回归 `667` 项、`20` 跳过、0 失败；CUDA 聚焦 13 项通过。
+没有启动正式质量、性能、真实 PP 或 70B，也没有重跑已通过的 tiny
+NCCL 全矩阵。GSM8K 已扫描本地 JSONL/Parquet 路径；当前无实际样本，
+阻塞原因是样本文件缺失，而不是单独缺 `test.jsonl`。
+
+### 原轮检查
 
 项目 `.venv` 的 8 项新增聚焦测试通过；最终完整 CPU 命令
 `CUDA_VISIBLE_DEVICES='' HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
