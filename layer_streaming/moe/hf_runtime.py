@@ -78,6 +78,8 @@ class MoEStageMetrics:
 class StreamingOlmoeSparseMoeBlock(nn.Module):
     """Drop-in HF OLMoE block backed by exact Cascade Expert streaming."""
 
+    diagnostic_callback = None
+
     def __init__(
         self,
         gate,
@@ -87,6 +89,7 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
         max_iteration_tokens=32,
         metrics=None,
         host_bridge=None,
+        diagnostic_callback=None,
     ):
         super().__init__()
         self.gate = gate
@@ -102,6 +105,7 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
             self.compute_stream,
         )
         self.metrics = metrics or MoEStageMetrics()
+        self.diagnostic_callback = diagnostic_callback
 
     @staticmethod
     def _events():
@@ -128,6 +132,8 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
     def forward(self, hidden_states):
         shape = hidden_states.shape
         hidden = hidden_states.reshape(-1, shape[-1])
+        if self.diagnostic_callback is not None:
+            self.diagnostic_callback(self.layer_id, "input", hidden)
         caller_stream = torch.cuda.current_stream(hidden.device)
         if caller_stream != self.compute_stream:
             input_ready = torch.cuda.Event(enable_timing=False)
@@ -137,6 +143,10 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
                 hidden.record_stream(self.compute_stream)
         with torch.cuda.stream(self.compute_stream):
             routing = self._recorded("router", lambda: self.router(hidden))
+            if self.diagnostic_callback is not None:
+                self.diagnostic_callback(self.layer_id, "router_logits", routing.router_logits)
+                self.diagnostic_callback(self.layer_id, "expert_ids", routing.expert_ids)
+                self.diagnostic_callback(self.layer_id, "routing_weights", routing.expert_weights)
             plan = self._recorded("dispatch", lambda: self.dispatcher(routing))
             dispatched = self.dispatcher.dispatch_hidden(hidden, plan)
             assignment_outputs = torch.empty_like(dispatched)
@@ -153,6 +163,8 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
             gate = F.silu(_linear(current, views[names["mlp_gate"]]))
             up = _linear(current, views[names["mlp_up"]])
             output = _linear(gate * up, views[names["mlp_down"]])
+            if self.diagnostic_callback is not None:
+                self.diagnostic_callback(self.layer_id, "expert_{}".format(key.expert_id), output)
             assignment_outputs.index_copy_(0, assignment_ids, output)
             return output
 
@@ -167,6 +179,8 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
                     assignment_outputs, plan, output_dtype=hidden.dtype
                 ).reshape(shape),
             )
+            if self.diagnostic_callback is not None:
+                self.diagnostic_callback(self.layer_id, "aggregate", output)
         self.metrics.tokens += int(hidden.shape[0])
         self.metrics.steps += 1
         self.metrics.selected_experts_per_step.append(len(set(selected_ids)))

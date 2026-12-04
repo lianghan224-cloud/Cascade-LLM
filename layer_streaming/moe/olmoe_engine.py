@@ -149,7 +149,8 @@ class OlmoeStreamingEngine:
     def __init__(self, checkpoint, config, policy, device, *,
                  max_batch_tokens, max_context_tokens, top_k,
                  expert_cache_bytes, gpu_budget_bytes, pinned_budget_bytes,
-                 host_budget_bytes=None, safety_margin_bytes=0, kv_runtime=None):
+                 host_budget_bytes=None, safety_margin_bytes=0, kv_runtime=None,
+                 diagnostic_callback=None):
         if kv_runtime is not None and (
             kv_runtime.layer_count != config.num_hidden_layers
             or kv_runtime.num_query_heads != config.num_attention_heads
@@ -222,6 +223,7 @@ class OlmoeStreamingEngine:
                 self.sidecar.moe_config, layer, self.scheduler,
                 max_iteration_tokens=max_batch_tokens,
                 host_bridge=host_bridge,
+                diagnostic_callback=diagnostic_callback,
             ) for layer in range(config.num_hidden_layers))
             self.attention_units = tuple(
                 tuple(unit for unit in self.plan.units if unit.layer_id == layer)
