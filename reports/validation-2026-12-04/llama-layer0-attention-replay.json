@@ -1,0 +1,331 @@
+{
+  "input_ids": [
+    128000,
+    9906
+  ],
+  "decode_ids": [
+    11
+  ],
+  "torch": "2.4.1+cu121",
+  "cuda": "12.1",
+  "hf_attention": "LlamaSdpaAttention/torch.scaled_dot_product_attention",
+  "tf32_matmul": false,
+  "reduced_bf16": true,
+  "flash_sdpa_enabled": true,
+  "mem_efficient_sdpa_enabled": true,
+  "math_sdpa_enabled": true,
+  "phases": {
+    "prefill": {
+      "position_ids": [
+        0,
+        1
+      ],
+      "past_length": 0,
+      "effective_kv_length": 2,
+      "page_id": 0,
+      "gqa_groups": 4,
+      "scale": 0.08838834764831843,
+      "mask": "causal",
+      "q_layout": {
+        "shape": [
+          1,
+          32,
+          2,
+          128
+        ],
+        "stride": [
+          8192,
+          128,
+          4096,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "k_layout": {
+        "shape": [
+          1,
+          8,
+          2,
+          128
+        ],
+        "stride": [
+          2048,
+          128,
+          1024,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "v_layout": {
+        "shape": [
+          1,
+          8,
+          2,
+          128
+        ],
+        "stride": [
+          2048,
+          128,
+          1024,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "read_k_layout": {
+        "shape": [
+          1,
+          8,
+          2,
+          128
+        ],
+        "stride": [
+          16384,
+          2048,
+          128,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "read_v_layout": {
+        "shape": [
+          1,
+          8,
+          2,
+          128
+        ],
+        "stride": [
+          16384,
+          2048,
+          128,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "write_read_k": {
+        "max_abs_error": 0.0,
+        "unequal_elements": 0
+      },
+      "write_read_v": {
+        "max_abs_error": 0.0,
+        "unequal_elements": 0
+      },
+      "cascade_vs_hf_same_input": {
+        "max_abs_error": 0.000244140625,
+        "unequal_elements": 935
+      },
+      "fp32_vs_hf_same_input": {
+        "max_abs_error": 0.000244140625,
+        "unequal_elements": 935
+      },
+      "cascade_vs_fp32_same_input": {
+        "max_abs_error": 1.862645149230957e-09,
+        "unequal_elements": 1
+      }
+    },
+    "decode_0": {
+      "position_ids": [
+        2
+      ],
+      "past_length": 2,
+      "effective_kv_length": 3,
+      "page_id": 0,
+      "gqa_groups": 4,
+      "scale": 0.08838834764831843,
+      "mask": "all history visible",
+      "q_layout": {
+        "shape": [
+          1,
+          32,
+          1,
+          128
+        ],
+        "stride": [
+          4096,
+          128,
+          128,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "k_layout": {
+        "shape": [
+          1,
+          8,
+          1,
+          128
+        ],
+        "stride": [
+          1024,
+          128,
+          128,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "v_layout": {
+        "shape": [
+          1,
+          8,
+          1,
+          128
+        ],
+        "stride": [
+          1024,
+          128,
+          1024,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "read_k_layout": {
+        "shape": [
+          1,
+          8,
+          3,
+          128
+        ],
+        "stride": [
+          16384,
+          2048,
+          128,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "read_v_layout": {
+        "shape": [
+          1,
+          8,
+          3,
+          128
+        ],
+        "stride": [
+          16384,
+          2048,
+          128,
+          1
+        ],
+        "dtype": "torch.bfloat16"
+      },
+      "write_read_k": {
+        "max_abs_error": 0.0,
+        "unequal_elements": 0
+      },
+      "write_read_v": {
+        "max_abs_error": 0.0,
+        "unequal_elements": 0
+      },
+      "cascade_vs_hf_same_input": {
+        "max_abs_error": 0.000244140625,
+        "unequal_elements": 958
+      },
+      "fp32_vs_hf_same_input": {
+        "max_abs_error": 0.000244140625,
+        "unequal_elements": 957
+      },
+      "cascade_vs_fp32_same_input": {
+        "max_abs_error": 1.9073486328125e-06,
+        "unequal_elements": 1
+      }
+    }
+  },
+  "kv_capability": {
+    "schema_version": 1,
+    "provider_abi": 1,
+    "qualification_status": "compiled",
+    "policy": {
+      "schema_version": 1,
+      "provider_abi": 1,
+      "qualification_status": "declared",
+      "accuracy": [
+        "exact",
+        "quantized",
+        "sparse"
+      ],
+      "storage": [
+        "gpu",
+        "gpu_cpu",
+        "gpu_cpu_nvme"
+      ],
+      "dtype": [
+        "bf16",
+        "fp16",
+        "int8",
+        "fp8",
+        "int4"
+      ],
+      "selection": [
+        "none",
+        "rgkv",
+        "hierarchical_quest",
+        "centroid_only"
+      ],
+      "reuse": [
+        "request_only",
+        "session",
+        "prefix_memory",
+        "prefix_persistent"
+      ],
+      "rgkv_scorer": [
+        "cpu_reference",
+        "torch_tensorized"
+      ]
+    },
+    "attention": {
+      "provider_name": "generic_cuda",
+      "provider_version": "1",
+      "provider_abi": 1,
+      "architectures": [
+        "sm80",
+        "sm86",
+        "sm89",
+        "sm90"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16"
+      ],
+      "page_sizes": [
+        16,
+        32
+      ],
+      "head_dims": [],
+      "supports_mha": true,
+      "supports_gqa": true,
+      "supports_mqa": true,
+      "supports_decode": true,
+      "supports_prefill": true,
+      "supports_ragged_batch": true,
+      "supports_partial_tail": true,
+      "supports_cuda_graph": false,
+      "numerical_contract_version": 2,
+      "requires_full_kv_workspace": false,
+      "requires_full_score_matrix": false,
+      "qualification_status": "compiled"
+    },
+    "page_kernel": {
+      "backend_name": "generic_cuda_kv_kernel",
+      "backend_version": "1",
+      "backend_abi": 1,
+      "architectures": [
+        "sm80",
+        "sm86",
+        "sm89",
+        "sm90"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16"
+      ],
+      "page_sizes": [
+        16,
+        32
+      ],
+      "head_dims": [],
+      "supports_append": true,
+      "supports_copy": true,
+      "qualification_status": "compiled"
+    }
+  },
+  "tensors": "reports/validation-2026-12-04/llama-layer0-attention-capture.safetensors"
+}

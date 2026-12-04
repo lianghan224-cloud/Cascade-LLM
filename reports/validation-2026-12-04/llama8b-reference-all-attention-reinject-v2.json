@@ -1,0 +1,4851 @@
+{
+  "ok": true,
+  "checkpoint": "/node2/home/liangh/models/Llama-3.1-8B-Instruct",
+  "weight_format": "bf16",
+  "backend_requested": "checkpoint",
+  "kv_attention_backend": "generic_cuda",
+  "diagnostic_reinject_layer0_attention": false,
+  "diagnostic_reinject_all_attention": true,
+  "lm_head_backend": "deterministic_cuda_fp32_accum_native_output",
+  "reference_device_map": "single",
+  "gpu_resident_weight_budget_bytes": 0,
+  "input_ids": [
+    128000,
+    9906
+  ],
+  "decode_ids": [
+    11
+  ],
+  "atol": 0.05,
+  "rtol": 0.05,
+  "acceptance": {
+    "strict_hf_elementwise_and_ordered_topk": true,
+    "greedy_token_all_equal": true,
+    "minimum_topk_set_consistency": 1.0,
+    "note": "HF elementwise gate remains diagnostic for alternative paged-attention reduction paths; it is not rewritten when the architecture-specific kernel contract passes."
+  },
+  "comparisons": {
+    "decode_0/attention/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/1": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/10": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/11": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/12": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/13": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/14": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/15": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/16": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/17": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/18": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/19": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/2": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/20": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/21": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/22": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/23": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/24": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/25": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/26": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/27": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/28": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/29": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/3": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/30": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/4": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/5": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/6": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/7": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/8": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/attention/9": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/down_proj/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/down_proj_input/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        14336
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/embedding": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/final_norm": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/gate_proj/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        14336
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/1": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/10": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/11": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/12": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/13": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/14": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/15": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/16": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/17": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/18": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/19": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/2": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/20": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/21": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/22": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/23": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/24": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/25": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/26": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/27": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/28": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/29": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/3": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/30": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/4": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/5": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/6": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/7": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/8": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/hidden/9": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/input_norm/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/k_proj/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        1024
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/logits": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        128256
+      ],
+      "reference_dtype": "torch.float32",
+      "candidate_dtype": "torch.float32",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.001953125,
+      "mean_abs_error": 1.7284305542375478e-08,
+      "max_relative_error": 0.005524862091988325,
+      "mean_relative_error": 1.9240818005528126e-07,
+      "topk_consistency": 1.0,
+      "topk_equal": true,
+      "top1_equal": true
+    },
+    "decode_0/mlp/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/1": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/10": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/11": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/12": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/13": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/14": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/15": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/16": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/17": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/18": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/19": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/2": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/20": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/21": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/22": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/23": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/24": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/25": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/26": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/27": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/28": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/29": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/3": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/30": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/4": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/5": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/6": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/7": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/8": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/mlp/9": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/1": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/10": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/11": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/12": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/13": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/14": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/15": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/16": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/17": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/18": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/19": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/2": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/20": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/21": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/22": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/23": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/24": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/25": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/26": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/27": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/28": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/29": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/3": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/30": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/4": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/5": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/6": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/7": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/8": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/o_proj_input/9": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/post_attention_norm/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/q_proj/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/up_proj/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        14336
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "decode_0/v_proj/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        1,
+        1024
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/1": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/10": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/11": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/12": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/13": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/14": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/15": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/16": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/17": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/18": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/19": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/2": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/20": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/21": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/22": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/23": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/24": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/25": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/26": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/27": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/28": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/29": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/3": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/30": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/4": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/5": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/6": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/7": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/8": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/attention/9": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/down_proj/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/down_proj_input/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        14336
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/embedding": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/final_norm": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/gate_proj/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        14336
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/1": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/10": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/11": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/12": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/13": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/14": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/15": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/16": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/17": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/18": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/19": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/2": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/20": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/21": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/22": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/23": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/24": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/25": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/26": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/27": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/28": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/29": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/3": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/30": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/4": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/5": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/6": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/7": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/8": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/hidden/9": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/input_norm/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/k_proj/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        1024
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/logits": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        128256
+      ],
+      "reference_dtype": "torch.float32",
+      "candidate_dtype": "torch.float32",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.03125,
+      "mean_abs_error": 1.4016538443684112e-05,
+      "max_relative_error": 0.5961538553237915,
+      "mean_relative_error": 2.362065606575925e-05,
+      "topk_consistency": 1.0,
+      "topk_equal": true,
+      "top1_equal": true
+    },
+    "prefill/mlp/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/1": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/10": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/11": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/12": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/13": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/14": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/15": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/16": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/17": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/18": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/19": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/2": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/20": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/21": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/22": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/23": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/24": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/25": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/26": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/27": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/28": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/29": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/3": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/30": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/4": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/5": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/6": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/7": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/8": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/mlp/9": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/1": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/10": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/11": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/12": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/13": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/14": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/15": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/16": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/17": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/18": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/19": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/2": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/20": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/21": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/22": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/23": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/24": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/25": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/26": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/27": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/28": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/29": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/3": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/30": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/4": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/5": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/6": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/7": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/8": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/o_proj_input/9": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/post_attention_norm/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/q_proj/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        4096
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/up_proj/31": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        14336
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    },
+    "prefill/v_proj/0": {
+      "ok": true,
+      "elementwise_ok": true,
+      "shape": [
+        1,
+        2,
+        1024
+      ],
+      "reference_dtype": "torch.bfloat16",
+      "candidate_dtype": "torch.bfloat16",
+      "finite": true,
+      "failed_elements": 0,
+      "max_abs_error": 0.0,
+      "mean_abs_error": 0.0,
+      "max_relative_error": 0.0,
+      "mean_relative_error": 0.0
+    }
+  },
+  "linear_checks": [
+    {
+      "phase": "prefill",
+      "operation": "model.layers.31.mlp.down_proj.weight",
+      "weight_shape": [
+        4096,
+        14336
+      ],
+      "source_weight_equal": true,
+      "same_input_replay_max_abs_error": 0.0
+    },
+    {
+      "phase": "decode_0",
+      "operation": "model.layers.31.mlp.down_proj.weight",
+      "weight_shape": [
+        4096,
+        14336
+      ],
+      "source_weight_equal": true,
+      "same_input_replay_max_abs_error": 0.0
+    }
+  ]
+}

@@ -1,0 +1,157 @@
+{
+  "backend": "olmoe_cuda_streaming_unqualified",
+  "checkpoint": "/node2/home/liangh/models/OLMoE-1B-7B-0924",
+  "input_ids": [
+    12092
+  ],
+  "prompt": "Hello",
+  "generated_token_ids": [
+    13,
+    309
+  ],
+  "generated_text": ", I",
+  "memory_budget": {
+    "host_pageable_bytes": 13838323712,
+    "host_pinned_bytes": 58724416,
+    "host_load_temp_bytes": 206045184,
+    "host_total_bytes": 14103093312,
+    "gpu_resident_bytes": 4460544,
+    "gpu_dense_slot_bytes": 50331648,
+    "gpu_expert_cache_bytes": 0,
+    "gpu_expert_temporary_bytes": 12582912,
+    "gpu_kv_bytes": 2097152,
+    "gpu_router_bytes": 384,
+    "gpu_dispatch_bytes": 2376,
+    "gpu_expert_work_bytes": 233472,
+    "gpu_activation_bytes": 264904,
+    "host_bridge_bytes": 64,
+    "gpu_total_bytes": 606608072
+  },
+  "expert_transfer": {
+    "expert_h2d_bytes": 3221225472,
+    "expert_h2d_submissions": 256,
+    "expert_h2d_time_ms": null,
+    "host_stage_wait_ms": 350.7533334195614,
+    "inflight": 0,
+    "arena_used_bytes": 0,
+    "temporary_arena_used_bytes": 0
+  },
+  "timings": {
+    "c6": {
+      "initialization": {
+        "config_fingerprint": "0a30b728ddc3b11481018c3053a7b89effcde3f94081d1261d17fc6638ebfb5f",
+        "resource_config": {
+          "checkpoint": "/node2/home/liangh/models/OLMoE-1B-7B-0924",
+          "checkpoint_revision": null,
+          "model_type": "olmoe",
+          "device": "cuda:0",
+          "policy": {
+            "granularity": "matrix_group",
+            "weight_format": "bf16",
+            "cpu_weight_mode": "pinned_staging",
+            "embedding_mode": "streamed",
+            "lm_head_mode": "streamed",
+            "slot_count": 2,
+            "prefetch_depth": 2,
+            "vocab_chunk_bytes": 4194304,
+            "embedding_dtype": "bfloat16",
+            "lm_head_dtype": "bfloat16",
+            "norm_dtype": "bfloat16",
+            "quantization": null,
+            "linear_backend": null
+          },
+          "expert_cache_bytes": 0,
+          "pinned_budget_bytes": 536870912,
+          "gpu_budget_bytes": 8589934592,
+          "max_context_tokens": 3,
+          "topology": {
+            "pp": 1,
+            "ep": 1,
+            "tp": 1
+          }
+        },
+        "initialization_scope": "resources_after_preflight",
+        "clock_domain": "process_monotonic_perf_counter",
+        "timestamps_seconds": {
+          "init_start": 2858680.370294769,
+          "ready": 2858687.340751273
+        },
+        "initialization_seconds": 6.970456504262984,
+        "reconfiguration": "unsupported"
+      },
+      "request": {
+        "measurement_kind": "complete_generate",
+        "scope": "engine",
+        "config_fingerprint": "0a30b728ddc3b11481018c3053a7b89effcde3f94081d1261d17fc6638ebfb5f",
+        "clock_domain": "process_monotonic_perf_counter",
+        "timestamps_seconds": {
+          "request_start": 2858687.340768983,
+          "first_token": 2858688.908417708,
+          "last_token": 2858689.48423313,
+          "request_end": 2858689.484963194
+        },
+        "request_ttft_seconds": 1.5676487246528268,
+        "warm_ttft_seconds": 1.5676487246528268,
+        "cold_first_token_seconds": 8.53812293894589,
+        "generation_seconds": 2.1441942108795047,
+        "actual_new_tokens": 2,
+        "output_tokens_per_second": 0.9327513290783678,
+        "decode_tokens_per_second": 1.7366676226484832
+      }
+    }
+  },
+  "diagnostic_step_topk": [
+    {
+      "indices": [
+        13,
+        2,
+        3645,
+        15,
+        4130,
+        627,
+        3,
+        1533,
+        512,
+        619
+      ],
+      "values": [
+        10.1875,
+        8.5,
+        8.5,
+        8.3125,
+        8.25,
+        8.125,
+        7.875,
+        7.8125,
+        7.3125,
+        7.21875
+      ]
+    },
+    {
+      "indices": [
+        309,
+        619,
+        4130,
+        436,
+        627,
+        285,
+        2305,
+        1533,
+        849,
+        310
+      ],
+      "values": [
+        9.6875,
+        9.0,
+        8.5,
+        7.875,
+        7.84375,
+        7.71875,
+        7.625,
+        7.3125,
+        7.15625,
+        7.125
+      ]
+    }
+  ]
+}

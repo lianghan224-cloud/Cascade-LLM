@@ -1,0 +1,134 @@
+{
+  "capture": "reports/validation-2026-12-04/olmoe-layer0-capture.safetensors",
+  "device": "cuda:0",
+  "mapping": [
+    {
+      "row": 0,
+      "token": 0,
+      "slot": 0,
+      "expert": 57,
+      "weight": 0.2001953125
+    },
+    {
+      "row": 1,
+      "token": 0,
+      "slot": 1,
+      "expert": 24,
+      "weight": 0.060302734375
+    },
+    {
+      "row": 2,
+      "token": 0,
+      "slot": 2,
+      "expert": 29,
+      "weight": 0.058837890625
+    },
+    {
+      "row": 3,
+      "token": 0,
+      "slot": 3,
+      "expert": 61,
+      "weight": 0.035888671875
+    },
+    {
+      "row": 4,
+      "token": 0,
+      "slot": 4,
+      "expert": 21,
+      "weight": 0.03125
+    },
+    {
+      "row": 5,
+      "token": 0,
+      "slot": 5,
+      "expert": 17,
+      "weight": 0.028564453125
+    },
+    {
+      "row": 6,
+      "token": 0,
+      "slot": 6,
+      "expert": 20,
+      "weight": 0.0250244140625
+    },
+    {
+      "row": 7,
+      "token": 0,
+      "slot": 7,
+      "expert": 22,
+      "weight": 0.020263671875
+    }
+  ],
+  "captured_weighted_vs_replay": {
+    "max_abs_error": 0.0,
+    "unequal_elements": 0,
+    "shape": [
+      8,
+      2048
+    ],
+    "dtype": "torch.bfloat16"
+  },
+  "captured_current_vs_replay": {
+    "max_abs_error": 0.0,
+    "unequal_elements": 0,
+    "shape": [
+      1,
+      2048
+    ],
+    "dtype": "torch.bfloat16"
+  },
+  "current_vs_hf": {
+    "max_abs_error": 0.00048828125,
+    "unequal_elements": 1189,
+    "shape": [
+      1,
+      2048
+    ],
+    "dtype": "torch.bfloat16"
+  },
+  "production_ordered_vs_hf": {
+    "max_abs_error": 0.0,
+    "unequal_elements": 0,
+    "shape": [
+      1,
+      2048
+    ],
+    "dtype": "torch.bfloat16"
+  },
+  "production_ordered_vs_independent": {
+    "max_abs_error": 0.0,
+    "unequal_elements": 0,
+    "shape": [
+      1,
+      2048
+    ],
+    "dtype": "torch.bfloat16"
+  },
+  "ordered_vs_hf": {
+    "max_abs_error": 0.0,
+    "unequal_elements": 0,
+    "shape": [
+      1,
+      2048
+    ],
+    "dtype": "torch.bfloat16"
+  },
+  "fp32_vs_hf": {
+    "max_abs_error": 0.000244140625,
+    "unequal_elements": 933,
+    "shape": [
+      1,
+      2048
+    ],
+    "dtype": "torch.bfloat16"
+  },
+  "current_vs_ordered": {
+    "max_abs_error": 0.00048828125,
+    "unequal_elements": 1189,
+    "shape": [
+      1,
+      2048
+    ],
+    "dtype": "torch.bfloat16"
+  }
+}

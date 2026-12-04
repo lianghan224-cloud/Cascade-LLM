@@ -1,0 +1,50 @@
+{
+  "checkpoint": "/node2/home/liangh/models/OLMoE-1B-7B-0924",
+  "input_ids": [
+    12092
+  ],
+  "compared_steps": 2,
+  "topk_width": 10,
+  "atol": 0.05,
+  "ok": false,
+  "steps": [
+    {
+      "step": 0,
+      "top1_equal": true,
+      "ordered_topk_equal": false,
+      "shared_token_ids": [
+        2,
+        3,
+        13,
+        15,
+        512,
+        619,
+        627,
+        1533,
+        3645,
+        4130
+      ],
+      "max_topk_abs_error": 0.0,
+      "within_atol": true
+    },
+    {
+      "step": 1,
+      "top1_equal": true,
+      "ordered_topk_equal": false,
+      "shared_token_ids": [
+        285,
+        309,
+        436,
+        619,
+        627,
+        849,
+        1533,
+        2305,
+        4130
+      ],
+      "max_topk_abs_error": 0.0625,
+      "within_atol": false
+    }
+  ],
+  "scope": "sampled_topk_logits_only_not_full_vocabulary"
+}

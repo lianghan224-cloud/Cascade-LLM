@@ -1,0 +1,31 @@
+{
+  "checkpoint": "/node2/home/liangh/models/Llama-3.1-8B-Instruct",
+  "capture": "reports/validation-2026-12-04/llama8b-all-attention-final-logits.safetensors",
+  "reference_logits_dtype": "torch.float32",
+  "streamed_logits_dtype": "torch.float32",
+  "resident_output_dtype": "torch.bfloat16",
+  "weight_dtype": "torch.bfloat16",
+  "chunk_rows": 512,
+  "chunk_boundary_count": 500,
+  "chunk_boundary_max_abs_error": 0.0,
+  "resident_vs_streamed_same_input": {
+    "max_abs_error": 0.0,
+    "unequal_elements": 0,
+    "over_0_05": 0
+  },
+  "resident_vs_hf_same_input": {
+    "max_abs_error": 0.03125,
+    "unequal_elements": 734,
+    "over_0_05": 0
+  },
+  "hf_linear_vs_reference_same_input": {
+    "max_abs_error": 0.0,
+    "unequal_elements": 0,
+    "over_0_05": 0
+  },
+  "final_norm_input_difference": {
+    "max_abs_error": 0.0,
+    "unequal_elements": 0,
+    "over_0_05": 0
+  }
+}
