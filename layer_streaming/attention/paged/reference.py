@@ -299,6 +299,110 @@ class ReferencePagedExactBackend(PagedAttentionBackend):
         return self._execute(request, "prefill")
 
 
+class PageLocalSDPABackend(ReferencePagedExactBackend):
+    """Use native SDPA within one resident page; retain paged FP32 beyond it."""
+
+    name = "page_local_sdpa"
+    is_reference = False
+
+    def capability(self):
+        base = super().capability()
+        return PagedAttentionCapability(
+            provider_name=self.name,
+            provider_version="1",
+            provider_abi=base.provider_abi,
+            architectures=base.architectures,
+            dtypes=base.dtypes,
+            page_sizes=base.page_sizes,
+            head_dims=base.head_dims,
+            supports_mha=True,
+            supports_gqa=True,
+            supports_mqa=True,
+            supports_decode=True,
+            supports_prefill=True,
+            supports_ragged_batch=True,
+            supports_partial_tail=True,
+            supports_cuda_graph=False,
+            numerical_contract_version=3,
+            requires_full_kv_workspace=False,
+            requires_full_score_matrix=False,
+            qualification_status="experimental",
+        )
+
+    def estimate_workspace(self, request):
+        request.validate()
+        # GQA expansion and opaque SDPA scratch are bounded by one page.
+        expanded = (2 * request.page_size * request.num_query_heads
+                    * request.head_dim * request.key_pool_view.element_size())
+        return PagedWorkspaceEstimate(
+            expanded + SDPA_ALLOCATOR_GUARD_MIN_BYTES,
+            "one_page_sdpa_guarded", False, False, False,
+        )
+
+    def estimate_workspace_shape(self, shape):
+        self.validate_shape(shape)
+        expanded = (2 * shape.page_size * shape.num_query_heads
+                    * shape.head_dim * shape.dtype_bytes)
+        return PagedWorkspaceEstimate(
+            expanded + SDPA_ALLOCATOR_GUARD_MIN_BYTES,
+            "one_page_sdpa_guarded", False, False, False,
+        )
+
+    def _execute(self, request, phase):
+        request.validate()
+        batch = request.batch_view
+        counts = request.block_table_indptr[1:] - request.block_table_indptr[:-1]
+        if request.return_logsumexp or bool(torch.any(counts != 1)):
+            result = ReferencePagedExactBackend()._execute(request, phase)
+            result.provider_metrics["page_local_fallback"] = "multi_page_or_logsumexp"
+            return result
+        groups = request.num_query_heads // request.num_kv_heads
+        outputs = []
+        for index in range(batch.batch_size):
+            start = int(batch.query_indptr[index].item())
+            end = int(batch.query_indptr[index + 1].item())
+            block = int(request.block_table_indptr[index].item())
+            page_id = int(request.flat_block_table[block].item())
+            logical = int(request.logical_block_ids[block].item())
+            valid = int(request.page_valid_tokens[block].item())
+            key = request.key_pool_view[page_id, :, :valid, :]
+            value = request.value_pool_view[page_id, :, :valid, :]
+            key = key.unsqueeze(0).repeat_interleave(groups, dim=1)
+            value = value.unsqueeze(0).repeat_interleave(groups, dim=1)
+            query = request.query[start:end].transpose(0, 1).unsqueeze(0)
+            positions = batch.query_positions[start:end]
+            full_prefill = (
+                end - start == valid
+                and logical == 0
+                and bool(torch.equal(positions, torch.arange(valid, device=positions.device)))
+            )
+            simple_decode = (
+                end - start == 1 and not full_prefill
+                and int(positions[0].item()) >= logical * request.page_size + valid - 1
+            )
+            mask = None
+            if request.causal and not (full_prefill or simple_decode):
+                key_positions = logical * request.page_size + torch.arange(
+                    valid, device=query.device)
+                mask = _build_explicit_causal_mask(key_positions, positions)
+            output = F.scaled_dot_product_attention(
+                query, key, value, attn_mask=mask, dropout_p=0.0,
+                is_causal=bool(request.causal and full_prefill and valid > 1),
+                scale=float(request.softmax_scale),
+            )
+            outputs.append(output.squeeze(0).transpose(0, 1))
+        return PagedAttentionOutput(
+            output=torch.cat(outputs, dim=0).to(
+                _output_dtype(request.output_dtype, request.query.dtype)),
+            logsumexp=None,
+            provider_metrics={
+                "provider": self.name, "phase": phase,
+                "workspace_bytes": self.estimate_workspace(request).bytes,
+                "full_kv_workspace": False, "full_score_matrix": False,
+            },
+        )
+
+
 class LegacyGatherSDPAReferenceBackend(PagedAttentionBackend):
     name = "legacy_gather_sdpa_reference"
     is_reference = True

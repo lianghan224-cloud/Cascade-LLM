@@ -11,6 +11,7 @@ from ...providers.base import PagedProviderBundle
 from .reference import (
     GatherSDPAPrefillBackend,
     LegacyGatherSDPAReferenceBackend,
+    PageLocalSDPABackend,
     ReferencePagedExactBackend,
 )
 from .routing import PagedWorkload, classify_paged_workload
@@ -279,6 +280,13 @@ class PagedAttentionDispatcher:
 
 def default_paged_registry(load_cuda=True):
     registry = PagedAttentionRegistry()
+    registry.register(
+        PagedProviderBundle(
+            name="page_local_sdpa",
+            attention_backend=PageLocalSDPABackend(),
+            kv_kernel_backend=TorchPagedKVKernelBackend(),
+        )
+    )
     registry.register(
         PagedProviderBundle(
             name="reference_paged_exact",
