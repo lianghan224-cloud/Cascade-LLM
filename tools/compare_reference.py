@@ -11,6 +11,7 @@ import sys
 import torch
 import torch.nn.functional as F
 from safetensors import safe_open
+from safetensors.torch import save_file
 from transformers import AutoConfig, LlamaForCausalLM
 
 
@@ -146,6 +147,8 @@ def parse_args():
     )
     parser.add_argument("--kv-prefill-backend", default="reference_paged_exact")
     parser.add_argument("--diagnostic-reinject-layer0-attention", action="store_true")
+    parser.add_argument("--diagnostic-reinject-all-attention", action="store_true")
+    parser.add_argument("--capture-final-logits", type=Path)
     parser.add_argument("--atol", type=float, default=5e-2)
     parser.add_argument("--rtol", type=float, default=5e-2)
     parser.add_argument("--top-k", type=int, default=10)
@@ -223,6 +226,7 @@ def reference_outputs(
     policy,
     device_map="single",
     attn_implementation=None,
+    capture_all_attention_inputs=False,
 ):
     if attn_implementation is not None:
         config._attn_implementation = str(attn_implementation)
@@ -285,6 +289,11 @@ def reference_outputs(
                 del module
                 traces["{}/o_proj_input/0".format(phase[0])] = cpu_trace(inputs[0])
             hooks.append(layer.self_attn.o_proj.register_forward_pre_hook(capture_o_input))
+        elif capture_all_attention_inputs:
+            def capture_other_o_input(module, inputs, layer_index=index):
+                del module
+                traces["{}/o_proj_input/{}".format(phase[0], layer_index)] = cpu_trace(inputs[0])
+            hooks.append(layer.self_attn.o_proj.register_forward_pre_hook(capture_other_o_input))
         if index == len(model.model.layers) - 1:
             hooks.append(layer.post_attention_layernorm.register_forward_hook(
                 capture("post_attention_norm", index)))
@@ -393,6 +402,8 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
     def capture_linear(key, hidden, weight, output):
         layer = int(key.split(".")[2])
         operation = key.split(".")[-2]
+        if args.diagnostic_reinject_all_attention and operation == "o_proj":
+            traces["{}/o_proj_input/{}".format(phase[0], layer)] = cpu_trace(hidden)
         if layer == 0 and operation in {"q_proj", "k_proj", "v_proj", "o_proj"}:
             traces["{}/{}/{}".format(phase[0], operation, layer)] = cpu_trace(output)
             if operation == "q_proj":
@@ -504,14 +515,16 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
                 else torch.float16
             ),
         ))
-        if args.diagnostic_reinject_layer0_attention:
+        if args.diagnostic_reinject_layer0_attention or args.diagnostic_reinject_all_attention:
             original_attend = executor.kv_cache.attend
             reference_trace = args.reinjection_reference
             def reinject(layer_index, query, **kwargs):
                 result = original_attend(layer_index, query, **kwargs)
-                if layer_index != 0:
+                if layer_index != 0 and not args.diagnostic_reinject_all_attention:
                     return result
-                source = reference_trace[phase[0] + "/o_proj_input/0"].to(query.device)
+                source = reference_trace[
+                    phase[0] + "/o_proj_input/{}".format(layer_index)
+                ].to(query.device)
                 batch, query_length, width = source.shape
                 return source.view(batch, query_length, executor.config.num_attention_heads,
                                    executor.head_dim).transpose(1, 2).contiguous()
@@ -630,10 +643,18 @@ def main():
         decode,
         inferred_policy,
         device_map=args.reference_device_map,
+        capture_all_attention_inputs=args.diagnostic_reinject_all_attention,
     )
-    if args.diagnostic_reinject_layer0_attention:
+    if args.diagnostic_reinject_layer0_attention or args.diagnostic_reinject_all_attention:
         args.reinjection_reference = reference
     candidate = streaming_outputs(args, config, device, prefill, decode)
+    if args.capture_final_logits is not None:
+        args.capture_final_logits.parent.mkdir(parents=True, exist_ok=True)
+        save_file({source + "/" + phase + "/" + stage: values[
+            phase + "/" + stage].contiguous().clone()
+            for source, values in (("reference", reference), ("candidate", candidate))
+            for phase in ("prefill",) + tuple("decode_{}".format(i) for i in range(len(decode)))
+            for stage in ("final_norm", "logits")}, str(args.capture_final_logits))
     ok, comparisons = compare(
         reference, candidate, args.atol, args.rtol, args.top_k
     )
@@ -649,6 +670,7 @@ def main():
         "backend_requested": args.backend,
         "kv_attention_backend": args.kv_attention_backend,
         "diagnostic_reinject_layer0_attention": args.diagnostic_reinject_layer0_attention,
+        "diagnostic_reinject_all_attention": args.diagnostic_reinject_all_attention,
         "lm_head_backend": "deterministic_cuda_fp32_accum_native_output",
         "reference_device_map": args.reference_device_map,
         "gpu_resident_weight_budget_bytes": (

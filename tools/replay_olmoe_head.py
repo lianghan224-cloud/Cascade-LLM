@@ -18,17 +18,20 @@ def main():
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--capture", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--phase", default="prefill")
     args = parser.parse_args()
     captured = load_file(str(args.capture), device="cpu")
+    prefix = "" if "candidate/final_norm" in captured else args.phase + "/"
     index = json.loads((args.checkpoint / "model.safetensors.index.json").read_text())
     name = "lm_head.weight"
     with safe_open(str(args.checkpoint / index["weight_map"][name]),
                    framework="pt", device="cpu") as source:
         weight = source.get_tensor(name).to("cuda:0")
-    reference_input = captured["reference/final_norm"].to("cuda:0")
-    candidate_input = captured["candidate/final_norm"].to("cuda:0")
-    reference_logits = captured["reference/full_logits"].to("cuda:0")
-    streamed_logits = captured["candidate/full_logits"].to("cuda:0")
+    logits_name = "full_logits" if not prefix else "logits"
+    reference_input = captured["reference/" + prefix + "final_norm"].to("cuda:0")
+    candidate_input = captured["candidate/" + prefix + "final_norm"].to("cuda:0")
+    reference_logits = captured["reference/" + prefix + logits_name].to("cuda:0")
+    streamed_logits = captured["candidate/" + prefix + logits_name].to("cuda:0")
     with torch.inference_mode():
         resident = deterministic_lm_head(candidate_input, weight)
         hf_same_input = F.linear(reference_input, weight)
@@ -51,6 +54,7 @@ def main():
               "chunk_boundary_count": len(boundaries),
               "chunk_boundary_max_abs_error": float(boundary_error.max()),
               "resident_vs_streamed_same_input": stats(resident, streamed_logits),
+              "resident_vs_hf_same_input": stats(resident, hf_same_input),
               "hf_linear_vs_reference_same_input": stats(hf_same_input, reference_logits),
               "final_norm_input_difference": stats(candidate_input, reference_input)}
     args.output.parent.mkdir(parents=True, exist_ok=True)
