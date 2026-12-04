@@ -30,6 +30,13 @@ class ReferenceComparisonDiagnosticsTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertFalse(results["prefill/hidden/0"]["finite"])
 
+    def test_integer_ids_never_use_float_tolerance(self):
+        ok, results = compare({"expert_ids": torch.tensor([[1, 2]])},
+                              {"expert_ids": torch.tensor([[1, 3]])},
+                              10, 10, 1)
+        self.assertFalse(ok)
+        self.assertEqual(results["expert_ids"]["failed_elements"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

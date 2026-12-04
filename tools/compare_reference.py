@@ -135,6 +135,7 @@ def parse_args():
             "sm90",
             "reference_paged_exact",
             "legacy_gather_sdpa_reference",
+            "page_local_sdpa",
         ),
         default="generic_cuda",
     )
@@ -143,6 +144,8 @@ def parse_args():
         action="store_true",
         help="Explicitly permit a diagnostic reference paged provider.",
     )
+    parser.add_argument("--kv-prefill-backend", default="reference_paged_exact")
+    parser.add_argument("--diagnostic-reinject-layer0-attention", action="store_true")
     parser.add_argument("--atol", type=float, default=5e-2)
     parser.add_argument("--rtol", type=float, default=5e-2)
     parser.add_argument("--top-k", type=int, default=10)
@@ -470,6 +473,7 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
             return_full_logits=True,
             max_cache_length=max_length,
             kv_block_size=args.block_size,
+            kv_prefill_backend=args.kv_prefill_backend,
             kv_policy=KVPolicy(
                 attention_backend=args.kv_attention_backend,
                 page_size=args.block_size,
@@ -500,6 +504,18 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
                 else torch.float16
             ),
         ))
+        if args.diagnostic_reinject_layer0_attention:
+            original_attend = executor.kv_cache.attend
+            reference_trace = args.reinjection_reference
+            def reinject(layer_index, query, **kwargs):
+                result = original_attend(layer_index, query, **kwargs)
+                if layer_index != 0:
+                    return result
+                source = reference_trace[phase[0] + "/o_proj_input/0"].to(query.device)
+                batch, query_length, width = source.shape
+                return source.view(batch, query_length, executor.config.num_attention_heads,
+                                   executor.head_dim).transpose(1, 2).contiguous()
+            executor.kv_cache.attend = reinject
         with torch.inference_mode():
             state = executor.finish(runtime.run(executor, executor.begin(prefill_ids)))
             traces["prefill/logits"] = cpu_trace(state.logits)
@@ -530,7 +546,12 @@ def compare(reference, candidate, atol, rtol, top_k):
         expected_float, actual_float = expected.float(), actual.float()
         difference = (expected_float - actual_float).abs()
         relative = difference / expected_float.abs().clamp_min(1.0e-8)
-        failures = difference > atol + rtol * expected_float.abs()
+        integer_ids = expected.dtype in {torch.int8, torch.int16, torch.int32, torch.int64,
+                                         torch.uint8} or actual.dtype in {
+                                             torch.int8, torch.int16, torch.int32, torch.int64,
+                                             torch.uint8}
+        failures = ((expected != actual) if integer_ids else
+                    difference > atol + rtol * expected_float.abs())
         elementwise_ok = finite and not bool(failures.any())
         item = {
             "ok": elementwise_ok,
@@ -610,6 +631,8 @@ def main():
         inferred_policy,
         device_map=args.reference_device_map,
     )
+    if args.diagnostic_reinject_layer0_attention:
+        args.reinjection_reference = reference
     candidate = streaming_outputs(args, config, device, prefill, decode)
     ok, comparisons = compare(
         reference, candidate, args.atol, args.rtol, args.top_k
@@ -625,6 +648,7 @@ def main():
         "weight_format": inferred_policy.weight_format.value,
         "backend_requested": args.backend,
         "kv_attention_backend": args.kv_attention_backend,
+        "diagnostic_reinject_layer0_attention": args.diagnostic_reinject_layer0_attention,
         "lm_head_backend": "deterministic_cuda_fp32_accum_native_output",
         "reference_device_map": args.reference_device_map,
         "gpu_resident_weight_budget_bytes": (
