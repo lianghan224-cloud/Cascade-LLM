@@ -865,7 +865,7 @@ def main():
         opened = open_dense_streaming_resources(
             resources, plan, args.checkpoint, device,
             weight_store=args.weight_store, slots=args.slots,
-            prefetch_depth=prefetch_depth,
+            prefetch_depth=policy.prefetch_depth,
             embedding_staging_rows=max(1, int(encoded.input_ids.numel())),
             transformer_placement=transformer_placement,
             profile=args.profile, backend_phase_plan=backend_phase_plan,
