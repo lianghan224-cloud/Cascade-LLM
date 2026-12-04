@@ -20,6 +20,9 @@ dependencies = [
   "sentencepiece",
 ]
 
+[project.optional-dependencies]
+evaluation = ["pyarrow>=12,<20"]
+
 [project.scripts]
 cascade = "layer_streaming.cli:main"
 
