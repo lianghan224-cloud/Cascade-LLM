@@ -149,3 +149,13 @@ workload fields, equal positive actual token counts, device synchronization,
 and complete timestamps. Numerical/capacity gates V-W1–V-W4 precede any
 performance ranking. All V-W5 GPU, real-weight and long-run results remain
 unverified in this CPU-only round.
+
+### 2026-12-04 real data and model checkpoint
+
+The next session starts from [the validation handoff](VALIDATION_HANDOFF_2026-12-04.md).
+Local ShareGPT/LongBench 32-sample and HumanEval/MMLU-Pro 16-sample manifests,
+single-card Llama/OLMoE raw reports, strict numerical failures and the
+remaining gates are indexed there. GSM8K test data and an isolated HumanEval
+execution runtime are absent locally. Continuous batching, PP=2/3/4/8,
+70B and formal quality/performance runs remain blocked behind the recorded
+single-card numerical gate; eight launched ranks alone do not satisfy PP=8.
