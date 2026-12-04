@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from layer_streaming.validation_data import (  # noqa: E402
-    load_samples, score_prediction, tokenize_samples,
+    load_samples, score_prediction, sha256_file, tokenize_samples,
 )
 
 
@@ -41,6 +41,10 @@ def main(argv=None):
         tokenizer = AutoTokenizer.from_pretrained(args.checkpoint, local_files_only=True)
         samples = tokenize_samples(samples, tokenizer, args.max_input_tokens)
         manifest["tokenizer_checkpoint"] = str(args.checkpoint.resolve())
+        manifest["tokenizer_sha256"] = sha256_file(args.checkpoint / "tokenizer.json")
+        revision_file = args.checkpoint / "download_source.json"
+        if revision_file.is_file():
+            manifest["model_revision"] = json.loads(revision_file.read_text()).get("revision")
         manifest["max_input_tokens"] = args.max_input_tokens
         manifest["over_budget_ids"] = [item["id"] for item in samples
                                        if item["admission"] == "over_budget"]

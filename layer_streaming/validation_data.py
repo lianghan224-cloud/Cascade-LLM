@@ -132,7 +132,8 @@ def load_samples(root, name, *, count, seed=20261204, split="test"):
                             "reference": answer})
     else:
         raise ValueError("unsupported dataset: " + name)
-    manifest = {"dataset": name, "split": split, "seed": seed,
+    manifest = {"schema_version": 1, "normalizer": "validation_data_v1",
+                "dataset": name, "split": split, "seed": seed,
                 "source": str(source.resolve()), "source_bytes": source.stat().st_size,
                 "source_sha256": sha256_file(source), "sample_count": len(samples),
                 "sample_ids": [item["id"] for item in samples],
