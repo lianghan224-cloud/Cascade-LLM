@@ -152,11 +152,16 @@ def main():
             synchronize_all()
             ttft_ms = (time.perf_counter() - started) * 1000.0
             cache = output.past_key_values
-            topk = torch.topk(
-                output.logits[:, -1, :].float(),
-                min(args.top_k, config.vocab_size),
-                dim=-1,
-            ).indices.cpu().tolist()
+            step_topk = []
+            def record_topk(logits):
+                values, indices = torch.topk(
+                    logits[:, -1, :].float(),
+                    min(args.top_k, config.vocab_size), dim=-1,
+                )
+                step_topk.append({"indices": indices.reshape(-1).cpu().tolist(),
+                                  "values": values.reshape(-1).cpu().tolist()})
+            record_topk(output.logits)
+            topk = [step_topk[0]["indices"]]
             decode_latencies = []
             for token in decode_tokens:
                 started = time.perf_counter()
@@ -167,6 +172,7 @@ def main():
                 decode_latencies.append(
                     (time.perf_counter() - started) * 1000.0
                 )
+                record_topk(output.logits)
                 cache = output.past_key_values
         report.update(
             {
@@ -180,6 +186,7 @@ def main():
                     else 0.0
                 ),
                 "topk_ids": topk,
+                "diagnostic_step_topk": step_topk,
                 "hf_device_map": {
                     str(key): str(value)
                     for key, value in getattr(

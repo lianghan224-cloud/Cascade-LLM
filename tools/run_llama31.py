@@ -63,6 +63,12 @@ BACKEND_CHOICES = (
 )
 
 
+def sampled_step_topk(session):
+    state = session.model_state
+    return {"indices": state.topk_indices.reshape(-1).cpu().tolist(),
+            "values": state.topk_values.reshape(-1).float().cpu().tolist()}
+
+
 ACTIVE_TIER_CLI_SCHEMA_VERSION = 1
 
 
@@ -343,6 +349,8 @@ def parse_args():
         help="Explicitly permit a diagnostic reference paged provider.",
     )
     parser.add_argument("--return-full-logits", action="store_true")
+    parser.add_argument("--capture-step-topk", action="store_true",
+                        help="Diagnostic per-step sampled logits; disable for performance runs")
     parser.add_argument(
         "--no-profile",
         action="store_false",
@@ -480,7 +488,8 @@ def main():
                             "embedding_mode", "lm_head_mode", "weight_format",
                             "vocab_chunk_mib", "expert_cache_mib",
                             "cuda_safety_margin_mib", "pinned_budget_mib",
-                            "host_budget_mib", "gpu_memory_budget_mib"}, "OLMoE streaming")
+                            "host_budget_mib", "gpu_memory_budget_mib",
+                            "capture_step_topk"}, "OLMoE streaming")
         from layer_streaming.moe.olmoe_engine import OlmoeStreamingEngine
 
         if not torch.cuda.is_available():
@@ -534,10 +543,13 @@ def main():
                 eos_token_ids=(), input_device=device,
             )
             generated = []
+            step_topk = []
             try:
                 session.prefill(encoded.input_ids.to(device))
                 for _ in range(args.max_new_tokens):
                     generated.append(session.decode_one())
+                    if args.capture_step_topk:
+                        step_topk.append(sampled_step_topk(session))
                     if len(generated) == 1:
                         request_timing.first_token()
                     else:
@@ -548,6 +560,8 @@ def main():
             c6_request = request_timing.end(len(generated_ids))
             result = {
                 "backend": "olmoe_cuda_streaming_unqualified",
+                "checkpoint": str(args.checkpoint.resolve()),
+                "input_ids": encoded.input_ids[0].tolist(),
                 "prompt": args.prompt,
                 "generated_token_ids": generated_ids,
                 "generated_text": tokenizer.decode(generated_ids,
@@ -557,6 +571,8 @@ def main():
                 "timings": {"c6": {"initialization": timing.initialization(),
                                     "request": c6_request}},
             }
+            if args.capture_step_topk:
+                result["diagnostic_step_topk"] = step_topk
         rendered = json.dumps(result, indent=2, ensure_ascii=False)
         if args.output is not None:
             args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -903,6 +919,7 @@ def main():
         )
         timing.ready()
         generated = []
+        step_topk = []
         token_latencies = []
         runtime_profiles = []
         vocab_profiles = []
@@ -969,6 +986,8 @@ def main():
             ) * 1000.0
             capture_profiles("prefill")
             next_token = session.decode_one()
+            if args.capture_step_topk:
+                step_topk.append(sampled_step_topk(session))
             torch.cuda.synchronize(device)
             request_timing.first_token()
             first_token_seconds = time.perf_counter() - prefill_started
@@ -978,6 +997,8 @@ def main():
                 started = time.perf_counter()
                 current_phase = "decode"
                 next_token = session.decode_one()
+                if args.capture_step_topk:
+                    step_topk.append(sampled_step_topk(session))
                 torch.cuda.synchronize(device)
                 request_timing.next_token()
                 token_latencies.append(
@@ -1028,6 +1049,8 @@ def main():
             device=device,
         )
         result = report.as_dict()
+        if args.capture_step_topk:
+            result["diagnostic_step_topk"] = step_topk
         result["timings"]["c6"] = {
             "initialization": timing.initialization(), "request": c6_request,
             "legacy_time_to_first_token_ms_scope": "prefill_return_only",
@@ -1043,6 +1066,7 @@ def main():
         result["transformer_placement"] = transformer_placement.as_dict()
         result["generation"] = {
             "prompt": args.prompt,
+            "input_ids": encoded.input_ids[0].tolist(),
             "generated_text": text_output,
             "generated_token_ids": generated_ids[0].tolist(),
             "top_k": args.top_k,
