@@ -73,8 +73,21 @@ class ValidationDataTest(unittest.TestCase):
     def test_missing_gsm_data_is_explicit(self):
         with TemporaryDirectory() as temporary:
             (Path(temporary) / "GSM8K").mkdir()
-            with self.assertRaisesRegex(FileNotFoundError, "metadata only"):
+            with self.assertRaisesRegex(FileNotFoundError, "data file missing; checked"):
                 load_samples(temporary, "GSM8K", count=16)
+
+    def test_gsm_parquet_split(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        with TemporaryDirectory() as temporary:
+            source = Path(temporary) / "GSM8K" / "main"
+            source.mkdir(parents=True)
+            path = source / "test-00000-of-00001.parquet"
+            pq.write_table(pa.table({"question": ["How many?"],
+                                     "answer": ["work #### 2"]}), path)
+            samples, manifest = load_samples(temporary, "GSM8K", count=1)
+            self.assertEqual(samples[0]["reference"], "work #### 2")
+            self.assertEqual(manifest["source"], str(path))
 
 
 if __name__ == "__main__":

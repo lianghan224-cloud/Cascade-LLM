@@ -95,11 +95,21 @@ def load_samples(root, name, *, count, seed=20261204, split="test"):
     elif name == "GSM8K":
         if split not in {"train", "test"}:
             raise ValueError("GSM8K split must be train or test")
-        source = root / name / (split + ".jsonl")
-        if not source.is_file():
-            raise FileNotFoundError("GSM8K {} data file missing; local directory has metadata only: {}".format(split, source))
-        with source.open(encoding="utf-8") as stream:
-            rows = _read_jsonl(stream)
+        directory = root / name
+        candidates = (directory / (split + ".jsonl"),
+                      directory / "main" / (split + ".jsonl"),
+                      directory / "main" / (split + "-00000-of-00001.parquet"),
+                      directory / "data" / (split + "-00000-of-00001.parquet"),
+                      directory / (split + "-00000-of-00001.parquet"))
+        source = next((path for path in candidates if path.is_file()), None)
+        if source is None:
+            raise FileNotFoundError("GSM8K {} data file missing; checked: {}".format(
+                split, ", ".join(str(path) for path in candidates)))
+        if source.suffix == ".parquet":
+            rows = _parquet_rows(source)
+        else:
+            with source.open(encoding="utf-8") as stream:
+                rows = _read_jsonl(stream)
         samples = [{"id": "{}:{}".format(split, index), "source_index": index,
                     "prompt": "Solve the problem. Put the final number after ####.\nQuestion: {}\nAnswer:".format(row["question"]),
                     "reference": row["answer"]} for index, row in _choose(rows, count, seed)]
