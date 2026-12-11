@@ -155,6 +155,22 @@ def build_inference_report(
     kv_profiles = [item for item in kv_profiles if item]
     finish_profiles = [item for item in finish_profiles if item]
     kv_profile = kv_profiles[-1] if kv_profiles else {}
+    actual_attention = kv_profile.get("actual_attention_execution_summary")
+    if isinstance(actual_attention, dict):
+        executions = actual_attention["executions"]
+        actual_attention = {
+            **actual_attention,
+            "prefill_calls": sum(
+                item["count"] for item in executions
+                if item["workload"] in {
+                    "full_prefill", "chunked_prefill", "short_suffix"
+                }
+            ),
+            "decode_calls": sum(
+                item["count"] for item in executions
+                if item["workload"] == "decode"
+            ),
+        }
     decode_count = len(decode_token_latencies_ms)
     decode_seconds = sum(decode_token_latencies_ms) / 1000.0
     pipeline = {
@@ -279,6 +295,11 @@ def build_inference_report(
                 "paged_attention_provider",
                 kv_profile.get("attention_backend"),
             ),
+            "configured_attention_provider": kv_profile.get(
+                "paged_attention_provider",
+                kv_profile.get("attention_backend"),
+            ),
+            "actual_attention_execution_summary": actual_attention,
             "attention_accuracy": kv_profile.get("attention_accuracy"),
             "layout": kv_profile.get("layout"),
             "append_calls": kv_profile.get("append_calls", 0),

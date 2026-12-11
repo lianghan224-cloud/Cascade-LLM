@@ -9,7 +9,7 @@ from layer_streaming import (
     SystemCapacity,
 )
 
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 from layer_streaming.attention.paged import (
     PagedWorkspaceEstimate,
     ReferencePagedExactBackend,

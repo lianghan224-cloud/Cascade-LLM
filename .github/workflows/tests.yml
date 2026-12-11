@@ -24,4 +24,7 @@ jobs:
           python -m pip install --no-deps --no-build-isolation --editable .
           python -m pip check
       - name: Run unit tests
-        run: PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -p 'test_*.py' -q
+        run: |
+          python tools/run_cpu_profile.py --profile basic --output /tmp/cascade-ci-basic
+          python tools/run_cpu_profile.py --profile dense_fake --output /tmp/cascade-ci-dense
+          python tools/run_cpu_profile.py --profile lifecycle --output /tmp/cascade-ci-lifecycle

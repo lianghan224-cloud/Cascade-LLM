@@ -12,7 +12,7 @@ from layer_streaming.parallel_grid import plan_parallel_grid
 from layer_streaming.tensor_parallel import (
     plan_tensor_parallel_shards, tensor_parallel_linear_cpu,
 )
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 class ParallelGridTest(unittest.TestCase):

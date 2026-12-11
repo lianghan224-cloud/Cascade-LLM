@@ -1,6 +1,7 @@
 import math
 import inspect
 import unittest
+from types import SimpleNamespace
 
 import torch
 import torch.nn.functional as F
@@ -11,8 +12,11 @@ from layer_streaming import (
     KVPolicy,
     KVUnsupportedError,
     KVPagePoolV1,
+    KVProviderError,
     PageState,
     PagedAttentionBackend,
+    PagedAttentionDispatcher,
+    PagedAttentionRegistry,
     PagedKVRuntime,
     PagedKVKernelBackend,
     PagedProviderBundle,
@@ -20,6 +24,9 @@ from layer_streaming import (
     SelectedPageView,
     TorchPagedKVKernelBackend,
     default_paged_registry,
+)
+from layer_streaming.attention.paged import (
+    GatherSDPAPrefillBackend, PagedWorkload, classify_paged_workload,
 )
 from layer_streaming.providers.generic_cuda import deterministic_lm_head
 from layer_streaming.providers.generic_cuda import (
@@ -36,7 +43,152 @@ def make_policy(backend="reference_paged_exact", dtype="bf16", reuse="request_on
     )
 
 
+class PagedWorkloadClassificationTest(unittest.TestCase):
+    def test_explicit_labels_match_request_shape(self):
+        cases = (
+            (1, 1, PagedWorkload.FULL_PREFILL),
+            (17, 17, PagedWorkload.FULL_PREFILL),
+            (5, 20, PagedWorkload.CHUNKED_PREFILL),
+            (4, 20, PagedWorkload.SHORT_SUFFIX),
+            (1, 20, PagedWorkload.DECODE),
+        )
+        for query_length, sequence_length, workload in cases:
+            request = SimpleNamespace(batch_view=SimpleNamespace(
+                query_lengths=torch.tensor([query_length]),
+                sequence_lengths=torch.tensor([sequence_length]),
+            ))
+            for phase in (workload.value, workload):
+                with self.subTest(query=query_length, phase=phase):
+                    self.assertEqual(classify_paged_workload(request, phase), workload)
+            self.assertEqual(classify_paged_workload(request), workload)
+
+    def test_explicit_labels_reject_forged_shape(self):
+        cases = (
+            (2, 20, PagedWorkload.FULL_PREFILL),
+            (2, 20, PagedWorkload.CHUNKED_PREFILL),
+            (17, 20, PagedWorkload.SHORT_SUFFIX),
+            (1, 1, PagedWorkload.DECODE),
+            (2, 20, PagedWorkload.DECODE),
+        )
+        for query_length, sequence_length, workload in cases:
+            request = SimpleNamespace(batch_view=SimpleNamespace(
+                query_lengths=torch.tensor([query_length]),
+                sequence_lengths=torch.tensor([sequence_length]),
+            ))
+            for phase in (workload.value, workload):
+                with self.subTest(query=query_length, phase=phase):
+                    with self.assertRaisesRegex(ValueError, workload.value):
+                        classify_paged_workload(request, phase)
+
+    def test_automatic_prefill_and_short_suffix_threshold(self):
+        for query_length, sequence_length, phase, expected in (
+            (1, 1, None, PagedWorkload.FULL_PREFILL),
+            (1, 20, None, PagedWorkload.DECODE),
+            (1, 20, "prefill", PagedWorkload.SHORT_SUFFIX),
+            (4, 20, None, PagedWorkload.SHORT_SUFFIX),
+            (5, 20, None, PagedWorkload.CHUNKED_PREFILL),
+        ):
+            request = SimpleNamespace(batch_view=SimpleNamespace(
+                query_lengths=torch.tensor([query_length]),
+                sequence_lengths=torch.tensor([sequence_length]),
+            ))
+            with self.subTest(query=query_length, phase=phase):
+                self.assertEqual(classify_paged_workload(request, phase), expected)
+
+
 class KVFrameworkV1CPUTest(unittest.TestCase):
+    def test_dispatcher_profile_keeps_configured_and_actual_execution_separate(self):
+        runtime = PagedKVRuntime(
+            layer_count=1, num_query_heads=2, num_kv_heads=1,
+            head_dim=4, page_count=2, page_size=16,
+            dtype=torch.bfloat16, device="cpu",
+            policy=make_policy(), allow_reference=True,
+        )
+        state = runtime.create_request(16)
+        key = torch.randn(1, 1, 4, dtype=torch.bfloat16)
+        runtime.append((state,), 0, key, key, (1,))
+        query = torch.randn(1, 2, 4, dtype=torch.bfloat16)
+        runtime.attend((state,), 0, query, (1,), phase="full_prefill")
+        runtime.append((state,), 0, key, key, (1,))
+        runtime.attend((state,), 0, query, (1,), phase="decode")
+        profile = runtime.profile_stats()
+        self.assertEqual(profile["paged_attention_provider"], "reference_paged_exact")
+        summary = profile["actual_attention_execution_summary"]
+        self.assertEqual(summary["total_calls"], 2)
+        self.assertEqual({item["workload"] for item in summary["executions"]},
+                         {"full_prefill", "decode"})
+        self.assertEqual({item["execution_path"] for item in summary["executions"]},
+                         {"paged_dispatcher"})
+        self.assertEqual(profile["provider_routing_summary"]["total_calls"], 2)
+        runtime.close()
+
+    def test_reference_prefill_fallback_requires_explicit_permission(self):
+        class SpyReference(ReferencePagedExactBackend):
+            def __init__(self):
+                self.calls = 0
+
+            def prefill(self, request):
+                self.calls += 1
+                return "reference"
+
+        class SpyGather(GatherSDPAPrefillBackend):
+            def prefill(self, request):
+                return "gather"
+
+        registry = PagedAttentionRegistry()
+        reference = SpyReference()
+        for name, backend in (
+            ("generic_cuda", GenericCUDAPagedAttentionBackend()),
+            ("reference_paged_exact", reference),
+            ("gather_sdpa_prefill", SpyGather()),
+        ):
+            registry.register(PagedProviderBundle(
+                name=name, attention_backend=backend,
+                kv_kernel_backend=TorchPagedKVKernelBackend(),
+            ))
+        request = SimpleNamespace(
+            query=torch.empty(1), kv_dtype="bf16", page_size=16,
+            head_dim=8, num_query_heads=2, num_kv_heads=2,
+            batch_view=SimpleNamespace(
+                batch_size=1,
+                query_lengths=torch.tensor([17]),
+                sequence_lengths=torch.tensor([17]),
+            ),
+            validate=lambda: None,
+        )
+        production = PagedAttentionDispatcher(registry, "generic_cuda")
+        for phase, query_length, sequence_length in (
+            ("full_prefill", 17, 17), ("chunked_prefill", 5, 20),
+        ):
+            request.batch_view.query_lengths = torch.tensor([query_length])
+            request.batch_view.sequence_lengths = torch.tensor([sequence_length])
+            with self.subTest(phase=phase), self.assertRaisesRegex(
+                KVProviderError, "reference_paged_exact rejected " + phase
+            ):
+                production.execute(request, phase=phase)
+        self.assertEqual(reference.calls, 0)
+        self.assertEqual(production.routing_summary()["total_calls"], 0)
+        request.batch_view.query_lengths = torch.tensor([17])
+        request.batch_view.sequence_lengths = torch.tensor([17])
+
+        direct = PagedAttentionDispatcher(registry, "reference_paged_exact")
+        with self.assertRaisesRegex(KVProviderError, "rejected full_prefill"):
+            direct.execute(request, phase="full_prefill")
+        self.assertEqual(reference.calls, 0)
+
+        diagnostic = PagedAttentionDispatcher(
+            registry, "generic_cuda", allow_reference=True)
+        self.assertEqual(diagnostic.execute(request, phase="full_prefill"), "reference")
+        self.assertEqual(reference.calls, 1)
+        self.assertTrue(diagnostic.last_decision["is_reference"])
+        self.assertEqual(diagnostic.last_decision["selected"], "reference_paged_exact")
+        self.assertIn("correctness", diagnostic.last_decision["fallback_reason"])
+
+        production.prefill_provider_name = "gather_sdpa_prefill"
+        self.assertEqual(production.execute(request, phase="full_prefill"), "gather")
+        self.assertFalse(production.last_decision["is_reference"])
+        self.assertEqual(production.last_decision["selected"], "gather_sdpa_prefill")
+
     def test_provider_bundle_has_no_lifecycle_ownership(self):
         self.assertFalse(hasattr(PagedAttentionBackend, "append_kv"))
         self.assertFalse(hasattr(PagedAttentionBackend, "copy_pages"))
@@ -542,6 +694,7 @@ class KVFrameworkV1CUDATest(unittest.TestCase):
             dtype=dtype,
             device="cuda:0",
             policy=make_policy(backend, dtype=dtype_name),
+            allow_reference=True,
         )
         request = runtime.create_request(256)
         torch.manual_seed(71 + length + kv_heads)
@@ -568,6 +721,8 @@ class KVFrameworkV1CUDATest(unittest.TestCase):
         self.assertLessEqual(float(difference.max()), tolerance)
         profile = runtime.profile_stats()
         self.assertEqual(profile["paged_attention_provider"], backend)
+        self.assertEqual(runtime.dispatcher.last_decision["selected"], "reference_paged_exact")
+        self.assertTrue(runtime.dispatcher.last_decision["is_reference"])
         self.assertEqual(profile["workspace_peak_bytes"], 0)
         runtime.close()
 

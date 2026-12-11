@@ -1,9 +1,307 @@
 import unittest
 
+import torch
+
+from layer_streaming.kv.fence import KVOperationFence
 from layer_streaming.kv.metrics import KVMetrics
+from layer_streaming.kv.ownership import OwnershipManager
 
 
 class KVMetricsSchemaTest(unittest.TestCase):
+    def test_attention_audit_is_unavailable_until_observed(self):
+        metrics = KVMetrics()
+        self.assertEqual(metrics.attention_execution_summary(), "unavailable")
+        metrics.record_attention_execution(
+            engine="gather_sdpa_prefill", workload="full_prefill",
+            execution_path="paged_dispatcher", status="submitted",
+            fallback_reason="configured prefill provider",
+        )
+        metrics.record_attention_execution(
+            engine="generic_cuda", workload="decode",
+            execution_path="paged_dispatcher", status="failed",
+            error="RuntimeError",
+        )
+        summary = metrics.attention_execution_summary()
+        self.assertEqual(summary["total_calls"], 2)
+        self.assertEqual(summary["fallback_calls"], 1)
+        self.assertEqual(summary["failed_calls"], 1)
+        self.assertEqual(summary["last"]["status"], "failed")
+        self.assertEqual(summary["executions"][0]["status"], "submitted")
+        self.assertNotIn("_attention_executions", metrics.as_dict())
+        self.assertEqual(metrics.attention_execution_summary()["executions"][0]
+                         ["status"], "submitted")
+        self.assertFalse(metrics.confirm_attention_execution("missing"))
+
+    def test_attention_confirmation_is_per_call_and_releases_fence(self):
+        class Event:
+            done = False
+
+            def query(self):
+                return self.done
+
+        metrics = KVMetrics()
+        events = [Event(), Event()]
+        fences = [KVOperationFence(
+            operation_id=str(index), request_id=1, kind="attention_call",
+            cuda_event=event,
+        ) for index, event in enumerate(events)]
+        for fence in fences:
+            metrics.record_attention_execution(
+                engine="generic_cuda", workload="decode",
+                execution_path="paged_dispatcher", status="submitted",
+                completion_fence=fence,
+            )
+        self.assertFalse(metrics.confirm_attention_execution("0"))
+        self.assertEqual(len(metrics.pending_attention_fence_ids()), 2)
+        events[0].done = True
+        self.assertTrue(metrics.confirm_attention_execution("0"))
+        self.assertEqual(metrics.pending_attention_fence_ids(), ("1",))
+        self.assertIsNone(fences[0].cuda_event)
+        statuses = {item["status"]: item["count"] for item in
+                    metrics.attention_execution_summary()["executions"]}
+        self.assertEqual(statuses, {"submitted": 1, "completed": 1})
+        self.assertFalse(metrics.confirm_attention_execution("1"))
+        events[1].done = True
+        self.assertTrue(metrics.confirm_attention_execution("1"))
+        self.assertEqual(metrics.pending_attention_fence_ids(), ())
+        self.assertEqual(len(metrics._attention_executions), 1)
+        self.assertEqual(metrics.attention_execution_summary()["total_calls"], 2)
+        self.assertNotIn("_pending_attention", metrics.as_dict())
+
+    def test_no_fence_stays_submitted_and_failed_fence_is_failed(self):
+        metrics = KVMetrics()
+        metrics.record_attention_execution(
+            engine="generic_cuda", workload="decode",
+            execution_path="paged_dispatcher", status="submitted",
+        )
+        fence = KVOperationFence(
+            operation_id="failed", request_id=1, kind="attention_call",
+            cuda_event=type("Event", (), {"query": lambda self: True})(),
+            status="failed",
+        )
+        metrics.record_attention_execution(
+            engine="generic_cuda", workload="decode",
+            execution_path="paged_dispatcher", status="submitted",
+            completion_fence=fence,
+        )
+        self.assertFalse(metrics.confirm_attention_execution("failed"))
+        summary = metrics.attention_execution_summary()
+        self.assertEqual(summary["total_calls"], 2)
+        self.assertEqual(summary["failed_calls"], 1)
+        self.assertEqual({item["status"] for item in summary["executions"]},
+                         {"submitted", "failed"})
+
+    def test_guard_or_last_wave_completion_is_not_call_completion(self):
+        class Event:
+            done = False
+
+            def query(self):
+                return self.done
+
+        for path in ("active_tier_device_selected", "active_tier_streaming"):
+            with self.subTest(path=path):
+                metrics = KVMetrics()
+                guard_or_wave = Event()
+                final_output = Event()
+                fence = KVOperationFence(
+                    operation_id=path, request_id=1,
+                    kind="attention_call", cuda_event=final_output,
+                )
+                metrics.record_attention_execution(
+                    engine="generic_cuda", workload="decode",
+                    execution_path=path, status="submitted",
+                    completion_fence=fence,
+                )
+                guard_or_wave.done = True
+                self.assertFalse(metrics.confirm_attention_execution(path))
+                self.assertEqual(metrics.attention_execution_summary()["last"]
+                                 ["status"], "submitted")
+                final_output.done = True
+                self.assertTrue(metrics.confirm_attention_execution(path))
+                self.assertEqual(metrics.attention_execution_summary()["last"]
+                                 ["status"], "completed")
+
+    def test_history_eviction_does_not_remove_pending_association(self):
+        metrics = KVMetrics()
+        event = type("Event", (), {"done": False,
+                                    "query": lambda self: self.done})()
+        pending = KVOperationFence(
+            operation_id="old", request_id=1, kind="attention_call",
+            cuda_event=event,
+        )
+        metrics.record_attention_execution(
+            engine="generic_cuda", workload="decode",
+            execution_path="paged_dispatcher", status="submitted",
+            completion_fence=pending,
+        )
+        owner = OwnershipManager.__new__(OwnershipManager)
+        owner._operation_fences = {}
+        for index in range(80):
+            old = KVOperationFence(
+                operation_id=str(index), request_id=1,
+                kind="attention_call", status="completed",
+            )
+            owner._remember_fence(old)
+        self.assertEqual(len(owner._operation_fences), 64)
+        self.assertNotIn("old", owner._operation_fences)
+        event.done = True
+        self.assertTrue(metrics.confirm_attention_execution("old"))
+        self.assertEqual(metrics.pending_attention_fence_ids(), ())
+
+    def test_repeated_calls_keep_bounded_aggregate(self):
+        class DoneEvent:
+            def query(self):
+                return True
+
+        metrics = KVMetrics()
+        for index in range(128):
+            fence = KVOperationFence(
+                operation_id=str(index), request_id=1, kind="attention_call",
+                cuda_event=DoneEvent(),
+            )
+            metrics.record_attention_execution(
+                engine="generic_cuda", workload="decode",
+                execution_path="paged_dispatcher", status="submitted",
+                completion_fence=fence,
+            )
+            self.assertTrue(metrics.confirm_attention_execution(str(index)))
+        self.assertEqual(metrics.pending_attention_fence_ids(), ())
+        self.assertEqual(len(metrics._attention_executions), 1)
+        self.assertEqual(metrics.attention_execution_summary()["total_calls"], 128)
+
+    def test_auto_reaps_ten_thousand_completed_events_and_bounds_history(self):
+        class DoneEvent:
+            def query(self):
+                return True
+
+        metrics = KVMetrics()
+        owner = OwnershipManager.__new__(OwnershipManager)
+        owner._operation_fences = {}
+        owner._attention_fence_layers = {}
+        for index in range(10000):
+            fence = KVOperationFence(
+                operation_id=str(index), request_id=1,
+                kind="attention_tiered_call", cuda_event=DoneEvent(),
+            )
+            metrics.record_attention_execution(
+                engine="tiered_streaming_exact_torch", workload="decode",
+                execution_path="active_tier_streaming", status="submitted",
+                completion_fence=fence,
+            )
+            owner._remember_fence(fence)
+            metrics.reap_completed_attention(limit=32)
+            owner.prune_completed_fences()
+        self.assertEqual(metrics.pending_attention_fence_ids(), ())
+        self.assertEqual(len(owner._operation_fences), 64)
+        self.assertIsNone(owner._operation_fences["9999"].cuda_event)
+        self.assertEqual(owner.wait_attention_fence("9999").status, "completed")
+        summary = metrics.attention_execution_summary()
+        self.assertEqual(summary["total_calls"], 10000)
+        self.assertEqual(summary["pending_calls"], 0)
+        self.assertEqual(summary["executions"][0]["count"], 10000)
+
+    def test_unfinished_events_are_retained_and_reaped_fairly(self):
+        class Event:
+            done = False
+
+            def query(self):
+                return self.done
+
+        metrics = KVMetrics()
+        events = []
+        for index in range(10000):
+            event = Event()
+            events.append(event)
+            metrics.record_attention_execution(
+                engine="generic_cuda", workload="decode",
+                execution_path="paged_dispatcher", status="submitted",
+                completion_fence=KVOperationFence(
+                    operation_id=str(index), request_id=1,
+                    kind="attention_call", cuda_event=event,
+                ),
+            )
+            metrics.reap_completed_attention(limit=32)
+        self.assertEqual(len(metrics.pending_attention_fence_ids()), 10000)
+        self.assertEqual(metrics.attention_execution_summary()["pending_calls"],
+                         10000)
+        events[5000].done = True
+        metrics.reap_completed_attention()
+        self.assertEqual(len(metrics.pending_attention_fence_ids()), 9999)
+        self.assertEqual(metrics.attention_execution_summary()["total_calls"],
+                         10000)
+
+    def test_ownership_prunes_completed_history_without_dropping_unfinished(self):
+        owner = OwnershipManager.__new__(OwnershipManager)
+        owner._operation_fences = {}
+        unfinished = []
+        for index in range(80):
+            fence = KVOperationFence(
+                operation_id=f"pending-{index}", request_id=1,
+                kind="attention_tiered_call", cuda_event=object(),
+            )
+            unfinished.append(fence)
+            owner._remember_fence(fence)
+        for index in range(80):
+            owner._remember_fence(KVOperationFence(
+                operation_id=f"done-{index}", request_id=1,
+                kind="attention_tiered_call", status="completed",
+            ))
+        self.assertEqual(len(owner._operation_fences), 80 + 64)
+        self.assertTrue(all(owner._operation_fences[fence.operation_id] is fence
+                            and fence.cuda_event is not None
+                            for fence in unfinished))
+        self.assertNotIn("done-0", owner._operation_fences)
+        self.assertIn("done-79", owner._operation_fences)
+
+    def test_query_error_keeps_event_and_unresolved_evidence(self):
+        class BrokenEvent:
+            def query(self):
+                raise RuntimeError("injected query failure")
+
+        metrics = KVMetrics()
+        event = BrokenEvent()
+        fence = KVOperationFence(
+            operation_id="broken", request_id=1,
+            kind="attention_call", cuda_event=event,
+        )
+        metrics.record_attention_execution(
+            engine="generic_cuda", workload="decode",
+            execution_path="paged_dispatcher", status="submitted",
+            completion_fence=fence,
+        )
+        self.assertEqual(metrics.reap_completed_attention(), 0)
+        self.assertIs(fence.cuda_event, event)
+        self.assertIsInstance(fence.query_error, RuntimeError)
+        self.assertIsNone(fence.error)
+        self.assertEqual(fence.status, "submitted")
+        self.assertEqual(metrics.attention_execution_summary()
+                         ["unresolved_error_calls"], 1)
+        self.assertEqual(metrics.reap_completed_attention(), 0)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "real CUDA Event unavailable")
+    def test_real_cuda_completion_event(self):
+        metrics = KVMetrics()
+        event = torch.cuda.Event(enable_timing=False)
+        tensor = torch.ones(32, device="cuda")
+        tensor.add_(1)
+        event.record(torch.cuda.current_stream())
+        fence = KVOperationFence(
+            operation_id="cuda-call", request_id=1, kind="attention_call",
+            cuda_event=event,
+        )
+        metrics.record_attention_execution(
+            engine="generic_cuda", workload="decode",
+            execution_path="paged_dispatcher", status="submitted",
+            completion_fence=fence,
+        )
+        observed = metrics.confirm_attention_execution("cuda-call")
+        if not observed:
+            self.assertEqual(metrics.attention_execution_summary()["last"]
+                             ["status"], "submitted")
+            event.synchronize()
+            self.assertTrue(metrics.confirm_attention_execution("cuda-call"))
+        self.assertEqual(metrics.pending_attention_fence_ids(), ())
+
     def test_tier_metrics_are_initialized_without_claiming_sampling(self):
         payload = KVMetrics().as_dict()
         self.assertFalse(payload["tier_metrics_sampled"])

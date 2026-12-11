@@ -51,3 +51,11 @@ current streaming call chain, four minimal configurations and capability gate.
 Date-stamped validation and implementation reports are retained as historical
 evidence only. They do not override the current architecture, status, API, or
 numerical-contract documents.
+
+## Current cleanup handoff
+
+- [Final architecture](ARCHITECTURE_FINAL.md)
+- [Source reconciliation](SOURCE_MERGE_REPORT.md)
+- [CPU results](TEST_STATUS_REPORT.md)
+- [Cleanup and recovery](PROJECT_CLEANUP_REPORT.md)
+- [Canonical deployment](../deployment/docker/README.md)

@@ -6,8 +6,8 @@ from layer_streaming.deepseek_v2_cpu import run_deepseek_v2_lite_text_tokens_cpu
 from layer_streaming.deepseek_v2_weights import deepseek_v2_lite_weight_shapes
 from layer_streaming.deepseek_v3_cpu import run_deepseek_v3_text_tokens_cpu
 from layer_streaming.deepseek_v3_weights import deepseek_v3_weight_shapes
-from test_deepseek_v2_weights import tiny_config
-from test_deepseek_v3_weights import v3_config
+from tests.test_deepseek_v2_weights import tiny_config
+from tests.test_deepseek_v3_weights import v3_config
 
 
 class DeepSeekTextTokensCPUTest(unittest.TestCase):

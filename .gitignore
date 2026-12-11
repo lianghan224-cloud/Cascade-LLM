@@ -44,3 +44,8 @@ results/
 # Locally compiled optional CUDA providers. Keep validated metadata reviewable.
 layer_streaming/providers/*/_build/*
 !layer_streaming/providers/*/_build/*.metadata.json
+
+# Reviewed public archive pointer; raw results remain ignored.
+!reports/
+reports/**
+!reports/ARCHIVE_LOCATION.md

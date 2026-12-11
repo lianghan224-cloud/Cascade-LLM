@@ -1,7 +1,7 @@
 import unittest
 
 from layer_streaming import LlamaModelAdapter
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 class AdapterGeometryTest(unittest.TestCase):

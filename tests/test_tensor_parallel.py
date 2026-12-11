@@ -11,7 +11,7 @@ from layer_streaming.tensor_parallel import (
     tensor_parallel_linear_cpu,
 )
 from layer_streaming.backends import backend_for_weight, pack_int4
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 class TensorParallelTest(unittest.TestCase):

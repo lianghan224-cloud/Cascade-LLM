@@ -1,3 +1,5 @@
+> Historical record. Current source and qualification status: [STATUS.md](STATUS.md). Archived raw evidence: [index](HISTORY_ARCHIVE_INDEX.md).
+
 # 数值门槛续查：2026-12-04
 
 本报告接续 [实机交接](VALIDATION_HANDOFF_2026-12-04.md)。原始诊断文件在忽略目录

@@ -11,7 +11,5 @@ CASCADE_VENV="${CASCADE_VENV:-/opt/cascade/venv}"
 "${CASCADE_VENV}/bin/cascade" doctor --mode quick
 
 if [[ "${MODE}" == "build" ]]; then
-  "${CASCADE_VENV}/bin/python" -m unittest discover \
-    -s "${CASCADE_HOME}/tests" \
-    -p 'test_*docker*.py'
+  "${CASCADE_VENV}/bin/python" -m unittest tests.test_docker_contracts -v
 fi

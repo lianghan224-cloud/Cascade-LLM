@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from test_moe_backends import (
+from tests.test_moe_backends import (
     GroupedExpertBackend,
     NaiveExpertBackend,
     Router,

@@ -92,6 +92,9 @@ class KVPolicy:
     dtype: KVDataType = KVDataType.BF16
     selection: KVSelectionPolicy = KVSelectionPolicy.DENSE
     reuse: KVReusePolicy = KVReusePolicy.REQUEST_ONLY
+    # Experimental R6.8 caller-stream path has no complete hardware qualification.
+    # Page selection alone never opts a caller into the device fast path.
+    experimental_dense_decode: bool = False
     attention_backend: str = "generic_cuda"
     page_size: int = 16
     # Zero keeps the historical behavior: the GPU pool covers the complete
@@ -111,11 +114,14 @@ class KVPolicy:
     # CPU remains the explicit correctness oracle.  The tensorized scorer is
     # opt-in until real-model quality and end-to-end performance are gated.
     rgkv_scorer: str = "cpu_reference"
+    rgkv_tiered_decode: bool = False
     # Deprecated constructor compatibility.  New callers and reports use
     # ``rgkv_scorer``; this field is normalized into it and then cleared.
     quest_scorer: str = None
 
     def __post_init__(self):
+        if type(self.experimental_dense_decode) is not bool:
+            raise ValueError("experimental_dense_decode must be a bool")
         object.__setattr__(self, "accuracy", KVAccuracy(self.accuracy))
         object.__setattr__(self, "storage", KVStoragePolicy(self.storage))
         object.__setattr__(self, "dtype", KVDataType(self.dtype))
@@ -158,6 +164,16 @@ class KVPolicy:
         if self.rgkv_scorer not in {"cpu_reference", "torch_tensorized"}:
             raise ValueError(
                 "unknown RGKV scorer {!r}".format(self.rgkv_scorer)
+            )
+        if not isinstance(self.rgkv_tiered_decode, bool):
+            raise TypeError("rgkv_tiered_decode must be bool")
+        if self.rgkv_tiered_decode and (
+            self.storage != KVStoragePolicy.GPU_CPU
+            or self.selection != KVSelectionPolicy.RGKV
+            or self.rgkv_scorer != "torch_tensorized"
+        ):
+            raise ValueError(
+                "rgkv_tiered_decode requires gpu_cpu, rgkv and torch_tensorized"
             )
         for name in (
             "gpu_hot_budget_bytes",
@@ -315,6 +331,7 @@ class KVPolicy:
             "selection": self.selection.value,
             "reuse": self.reuse.value,
             "attention_backend": self.attention_backend,
+            "experimental_dense_decode": self.experimental_dense_decode,
             "page_size": self.page_size,
             "gpu_hot_budget_bytes": self.gpu_hot_budget_bytes,
             "cpu_budget_bytes": self.cpu_budget_bytes,
@@ -328,6 +345,7 @@ class KVPolicy:
             "page_budget": self.page_budget,
             "recent_window": self.recent_window,
             "rgkv_scorer": self.rgkv_scorer,
+            "rgkv_tiered_decode": self.rgkv_tiered_decode,
         }
 
     def as_rgkv_dict(self):

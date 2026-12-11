@@ -7,6 +7,7 @@ import torch
 import torch.nn.functional as F
 
 from .kv.api import RequestKVCacheV1
+from .kv.ready import capture_query_readiness
 from .kv.runtime import PagedKVRuntime
 from .providers.generic_cuda import deterministic_lm_head
 from .vocab import deterministic_topk
@@ -338,12 +339,24 @@ class Llama31DecodeExecutor:
                 self._profile_stage("end", "kv_append", layer_index)
             self._profile_stage("start", "kv_attention", layer_index)
             try:
+                # R6.8 U-1: capture ready-Q at the actual Q-producing site.
+                # A view/tensor carries no producing-stream provenance, so the
+                # producer declares the current compute stream here; optional
+                # keyword forwarding keeps legacy attend callables compatible.
+                query_ready = capture_query_readiness(query)
+                attend_kwargs = {
+                    "kv_groups": self.kv_groups,
+                    "position_ids": state.position_ids,
+                }
+                # Narrow capability check (no per-layer signature introspection).
+                # Legacy cache callables without the capability keep their old
+                # signature and receive no ticket (Dense stays ineligible).
+                if (query_ready is not None
+                        and getattr(self.kv_cache,
+                                    "supports_query_readiness", False)):
+                    attend_kwargs["query_ready"] = query_ready
                 attention = self.kv_cache.attend(
-                    layer_index,
-                    query,
-                    kv_groups=self.kv_groups,
-                    position_ids=state.position_ids,
-                )
+                    layer_index, query, **attend_kwargs)
             finally:
                 self._profile_stage("end", "kv_attention", layer_index)
         else:

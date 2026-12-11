@@ -1,10 +1,11 @@
 """KV V1 runtime metrics with stable report semantics."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, fields, field
 
 
 @dataclass
 class KVMetrics:
+    """Aggregate metrics; standalone callers serialize concurrent updates."""
     # ``False`` is deliberate: zero-valued tier counters are schema
     # initialization, not evidence that a tiered run was sampled.  The real
     # migration runtime must set this once it starts publishing observations.
@@ -17,6 +18,8 @@ class KVMetrics:
     append_tokens: int = 0
     append_calls: int = 0
     attention_calls: int = 0
+    last_attention_execution: dict = None
+    attention_execution_counts: list = field(default_factory=list)
     release_count: int = 0
     prefix_hits: int = 0
     prefix_misses: int = 0
@@ -94,6 +97,224 @@ class KVMetrics:
     python_attention_wave_count: int = 0
     device_view_fallback_count: int = 0
     gpu_hit_device_attention_calls: int = 0
+    dense_eligible_calls: int = 0
+    dense_ineligible_calls: int = 0
+    dense_corrupt_calls: int = 0
+    dense_required_pages: int = 0
+    dense_resident_pages: int = 0
+    dense_staged_rows: int = 0
+    dense_metadata_h2d_bytes: int = 0
+    dense_query_clone_d2d_bytes: int = 0
+    dense_guard_close_calls: int = 0
+    dense_guard_wait_ms: float = 0.0
+    query_positions_host_bridges: int = 0
+    query_positions_d2h_bytes: int = 0
+    dense_ineligible_reasons: dict = field(default_factory=dict)
+    _attention_executions: dict = field(default_factory=dict, repr=False)
+    _last_attention_execution: tuple = field(default=None, repr=False)
+    _pending_attention: dict = field(default_factory=dict, repr=False)
+    _last_attention_fence_id: str = field(default=None, repr=False)
+    _route_event_sink: object = field(default=None, repr=False)
+    _route_event_ids: dict = field(default_factory=dict, repr=False)
+
+    def enable_attention_route_events(self, sink):
+        """Attach an optional host-only diagnostic collector before execution."""
+        if self._attention_executions:
+            raise RuntimeError("attach Attention route events before the first call")
+        self._route_event_sink = sink
+
+    def record_attention_execution(self, *, engine, workload, execution_path,
+                                   status, fallback_reason=None,
+                                   residency_path=None, error=None,
+                                   completion_fence=None, route_context=None,
+                                   route_result=None):
+        key = (engine, workload, execution_path, status, fallback_reason,
+               residency_path, error)
+        if (status == "submitted" and completion_fence is not None
+                and completion_fence.operation_id in self._pending_attention):
+            raise ValueError("duplicate attention completion fence")
+        if self._route_event_sink is not None:
+            event_id = self._route_event_sink.record({
+                "engine": engine,
+                "workload": workload,
+                "execution_path": execution_path,
+                "status": status,
+                "route_result": (route_result if route_result is not None else
+                                 "raised" if status == "failed" else "engine_returned"),
+                "fallback": fallback_reason is not None,
+                "fallback_reason": fallback_reason if fallback_reason is not None else "unavailable",
+                "residency_path": residency_path if residency_path is not None else "unavailable",
+                "cold_page_migration": (
+                    residency_path == "cold_page_migration"
+                    if residency_path is not None else "unavailable"
+                ),
+                "error": error if error is not None else "unavailable",
+                "completion_fence_id": (
+                    completion_fence.operation_id if completion_fence is not None
+                    else "unavailable"
+                ),
+                "fence_pending": status == "submitted" and completion_fence is not None,
+                "unresolved_error": False,
+                **(route_context or {}),
+            })
+            if status == "submitted" and completion_fence is not None and event_id is not None:
+                self._route_event_ids[completion_fence.operation_id] = event_id
+        self._attention_executions[key] = self._attention_executions.get(key, 0) + 1
+        self._last_attention_execution = key
+        self._last_attention_fence_id = (
+            completion_fence.operation_id if completion_fence is not None else None
+        )
+        if status == "submitted" and completion_fence is not None:
+            self._pending_attention[completion_fence.operation_id] = (
+                key, completion_fence
+            )
+
+    def pending_attention_fence_ids(self):
+        return tuple(self._pending_attention)
+
+    def record_dense_execution(self, **values):
+        """A Dense reporting error must leave one failed call, never pending success."""
+        before = sum(self._attention_executions.values())
+        try:
+            self.record_attention_execution(**values)
+        except BaseException as error:
+            if sum(self._attention_executions.values()) == before:
+                sink = self._route_event_sink
+                self._route_event_sink = None
+                try:
+                    self.record_attention_execution(**dict(
+                        values, status="failed", completion_fence=None,
+                        error=values.get("error") or type(error).__name__))
+                finally:
+                    self._route_event_sink = sink
+            else:
+                old = self._last_attention_execution
+                self._attention_executions[old] -= 1
+                if not self._attention_executions[old]:
+                    del self._attention_executions[old]
+                failed = old[:3] + ("failed",) + old[4:6] + (type(error).__name__,)
+                self._attention_executions[failed] = self._attention_executions.get(failed, 0) + 1
+                self._last_attention_execution = failed
+                fence_id = self._last_attention_fence_id
+                self._pending_attention.pop(fence_id, None)
+                self._route_event_ids.pop(fence_id, None)
+                self._last_attention_fence_id = None
+            raise
+
+    def confirm_attention_execution(self, fence_id):
+        """Confirm one call only when its own CUDA completion Event is done."""
+        pending = self._pending_attention.get(fence_id)
+        if pending is None:
+            return False
+        key, fence = pending
+        if fence.status == "failed":
+            if key[3] != "failed":
+                failed = key[:3] + ("failed",) + key[4:6] + (
+                    type(fence.error).__name__ if fence.error is not None else None,
+                )
+                self._attention_executions[key] -= 1
+                if not self._attention_executions[key]:
+                    del self._attention_executions[key]
+                self._attention_executions[failed] = (
+                    self._attention_executions.get(failed, 0) + 1
+                )
+                if self._last_attention_fence_id == fence_id:
+                    self._last_attention_execution = failed
+                self._pending_attention[fence_id] = (failed, fence)
+            if self._route_event_sink is not None and fence_id in self._route_event_ids:
+                self._route_event_sink.transition(
+                    self._route_event_ids[fence_id], "failed",
+                    type(fence.error).__name__ if fence.error is not None else "unavailable",
+                    unresolved_error=fence.error is not None or fence.query_error is not None,
+                )
+            return False
+        if (fence.status not in {"submitted", "completed"}
+                or fence.error is not None or fence.cuda_event is None):
+            if self._route_event_sink is not None and fence_id in self._route_event_ids:
+                self._route_event_sink.transition(
+                    self._route_event_ids[fence_id], "unresolved",
+                    unresolved_error=fence.error is not None or fence.query_error is not None,
+                )
+            return False
+        try:
+            if not fence.wait_succeeded and not fence.cuda_event.query():
+                return False
+        except Exception as error:
+            fence.query_error = error
+            if self._route_event_sink is not None and fence_id in self._route_event_ids:
+                self._route_event_sink.transition(
+                    self._route_event_ids[fence_id], "unresolved", type(error).__name__,
+                    unresolved_error=True,
+                )
+            return False
+        confirmed = key[:3] + ("completed",) + key[4:]
+        self._attention_executions[key] -= 1
+        if not self._attention_executions[key]:
+            del self._attention_executions[key]
+        self._attention_executions[confirmed] = (
+            self._attention_executions.get(confirmed, 0) + 1
+        )
+        if self._last_attention_fence_id == fence_id:
+            self._last_attention_execution = confirmed
+        fence.mark_completed()
+        fence.cuda_event = None
+        del self._pending_attention[fence_id]
+        if self._route_event_sink is not None and fence_id in self._route_event_ids:
+            self._route_event_sink.transition(
+                self._route_event_ids.pop(fence_id), "completed"
+            )
+        return True
+
+    def reap_completed_attention(self, limit=None):
+        """Poll pending call Events without waiting; rotate unresolved calls fairly."""
+        count = len(self._pending_attention)
+        if limit is not None:
+            count = min(count, int(limit))
+        completed = 0
+        for _ in range(count):
+            fence_id = next(iter(self._pending_attention))
+            completed += int(self.confirm_attention_execution(fence_id))
+            if fence_id in self._pending_attention:
+                pending = self._pending_attention.pop(fence_id)
+                self._pending_attention[fence_id] = pending
+        return completed
+
+    def attention_execution_summary(self):
+        if not self._attention_executions:
+            return "unavailable"
+        executions = [
+            dict(engine=engine, workload=workload, execution_path=path,
+                 status=status, fallback_reason=reason,
+                 residency_path=residency, error=error, count=count)
+            for (engine, workload, path, status, reason, residency, error), count
+            in self._attention_executions.items()
+        ]
+        return {
+            "total_calls": sum(item["count"] for item in executions),
+            "fallback_calls": sum(item["count"] for item in executions
+                                  if item["fallback_reason"] is not None),
+            "failed_calls": sum(item["count"] for item in executions
+                                if item["status"] == "failed"),
+            # A submitted call without a registered Fence is still pending;
+            # counting only the tracking map would hide missing completion proof.
+            "pending_calls": (
+                len(self._pending_attention)
+                + sum(item["count"] for item in executions
+                      if item["status"] == "submitted")
+                - sum(key[3] == "submitted"
+                      for key, _ in self._pending_attention.values())
+            ),
+            "unresolved_error_calls": sum(
+                fence.error is not None or fence.query_error is not None
+                for _, fence in self._pending_attention.values()
+            ),
+            "executions": executions,
+            "last": dict(zip(
+                ("engine", "workload", "execution_path", "status",
+                 "fallback_reason", "residency_path", "error"),
+                self._last_attention_execution,
+            )),
+        }
 
     @property
     def rgkv_selection_ratio(self):
@@ -175,6 +396,26 @@ class KVMetrics:
             normalized[name] = value
         for name, value in normalized.items():
             setattr(self, name, getattr(self, name) + value)
+        return self
+
+    def observe_attention_execution(
+        self, *, engine, workload, execution_path, selected_view=None
+    ):
+        """Record successful execution from Host metadata only."""
+
+        identity = {
+            "engine": str(engine),
+            "workload": str(workload),
+            "execution_path": str(execution_path),
+            "selected_view": selected_view,
+        }
+        self.last_attention_execution = identity.copy()
+        for entry in self.attention_execution_counts:
+            if all(entry[key] == value for key, value in identity.items()):
+                entry["count"] += 1
+                break
+        else:
+            self.attention_execution_counts.append({**identity, "count": 1})
         return self
 
     def observe_tier(
@@ -287,7 +528,16 @@ class KVMetrics:
         return self
 
     def as_dict(self):
-        result = asdict(self)
+        result = {
+            item.name: getattr(self, item.name)
+            for item in fields(self) if not item.name.startswith("_")
+        }
+        # Legacy aliases share the authoritative completion ledger; they must
+        # not report empty successful-call counters alongside real executions.
+        summary = self.attention_execution_summary()
+        if isinstance(summary, dict):
+            result["attention_execution_counts"] = summary["executions"]
+            result["last_attention_execution"] = summary["last"]
         result["rgkv_selection_ratio"] = self.rgkv_selection_ratio
         # Canonical RGKV metric spelling; retain the older cumulative names
         # as compatibility fields in the same schema revision.

@@ -17,7 +17,7 @@ from layer_streaming import (
     unregister_linear_backend,
 )
 
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 class BackendCapabilityTest(unittest.TestCase):

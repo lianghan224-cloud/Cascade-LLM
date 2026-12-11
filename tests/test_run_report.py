@@ -11,7 +11,7 @@ from layer_streaming import (
     build_inference_report,
 )
 
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 class RunReportTest(unittest.TestCase):
@@ -95,7 +95,7 @@ class RunReportTest(unittest.TestCase):
                 "transfer_timeline": [{"unit_id": "layer0.q"}],
             },
         ]
-        report = build_inference_report(
+        report_kwargs = dict(
             plan=plan,
             geometry=geometry,
             policy=policy,
@@ -194,6 +194,30 @@ class RunReportTest(unittest.TestCase):
                             },
                         ],
                     },
+                    "actual_attention_execution_summary": {
+                        "total_calls": 10,
+                        "last": {
+                            "engine": "generic_cuda", "workload": "decode",
+                            "execution_path": "active_tier_device_selected",
+                            "selected_view": "device",
+                        },
+                        "executions": [
+                            {"engine": "generic_cuda", "workload": "decode",
+                             "execution_path": "paged_dispatcher", "selected_view": "host",
+                             "count": 2},
+                            {"engine": "tiered_streaming_exact_torch",
+                             "workload": "full_prefill",
+                             "execution_path": "active_tier_streaming",
+                             "selected_view": "host", "count": 1},
+                            {"engine": "tiered_streaming_exact_torch",
+                             "workload": "decode",
+                             "execution_path": "active_tier_streaming",
+                             "selected_view": "device_to_host_bridge", "count": 3},
+                            {"engine": "generic_cuda", "workload": "decode",
+                             "execution_path": "active_tier_device_selected",
+                             "selected_view": "device", "count": 4},
+                        ],
+                    },
                     "policy": {
                         "accuracy": "exact",
                         "storage": "gpu",
@@ -217,6 +241,7 @@ class RunReportTest(unittest.TestCase):
                 },
             ],
         )
+        report = build_inference_report(**report_kwargs)
         payload = json.loads(report.to_json())
         self.assertEqual(payload["schema_version"], 2)
         self.assertEqual(payload["timings"]["h2d_time_ms"], 6.0)
@@ -254,6 +279,18 @@ class RunReportTest(unittest.TestCase):
         self.assertEqual(
             payload["pipeline"]["kv"]["paged_attention_provider"],
             "sm86",
+        )
+        actual = payload["pipeline"]["kv"]["actual_attention_execution_summary"]
+        self.assertEqual(payload["pipeline"]["kv"]["configured_attention_provider"], "sm86")
+        self.assertEqual(payload["pipeline"]["kv"]["attention_backend"], "sm86")
+        self.assertEqual(actual["total_calls"], 10)
+        self.assertEqual(actual["prefill_calls"], 1)
+        self.assertEqual(actual["decode_calls"], 9)
+        self.assertEqual(sum(item["count"] for item in actual["executions"]), 10)
+        self.assertEqual(
+            {item["execution_path"] for item in actual["executions"]},
+            {"paged_dispatcher", "active_tier_streaming",
+             "active_tier_device_selected"},
         )
         self.assertEqual(
             payload["pipeline"]["kv"]["paged_kv_kernel_backend"],
@@ -296,6 +333,23 @@ class RunReportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = report.write(Path(directory) / "run_report.json")
             self.assertTrue(path.is_file())
+
+        kv_profile = report_kwargs["kv_profiles"][0]
+        kv_profile["actual_attention_execution_summary"] = {
+            "total_calls": 0, "last": None, "executions": [],
+        }
+        empty = build_inference_report(**report_kwargs).as_dict()["pipeline"]["kv"]
+        self.assertEqual(empty["actual_attention_execution_summary"], {
+            "total_calls": 0, "last": None, "executions": [],
+            "prefill_calls": 0, "decode_calls": 0,
+        })
+        del kv_profile["actual_attention_execution_summary"]
+        legacy = build_inference_report(**report_kwargs).as_dict()["pipeline"]["kv"]
+        self.assertIsNone(legacy["actual_attention_execution_summary"])
+        kv_profile["actual_attention_execution_summary"] = "unavailable"
+        unavailable = build_inference_report(**report_kwargs).as_dict()["pipeline"]["kv"]
+        self.assertEqual(unavailable["actual_attention_execution_summary"],
+                         "unavailable")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import torch
 import torch.nn.functional as F
 
 from layer_streaming.kv.api import RequestKVCacheV1
+from layer_streaming.kv.errors import KVUnsupportedError
 from layer_streaming.kv.runtime import PagedKVRuntime
 from layer_streaming.kv_policy import KVPolicy
 
@@ -30,6 +31,13 @@ class PageLocalSDPATest(unittest.TestCase):
         try:
             runtime.append(requests, 0, key, value, lengths)
             output = runtime.attend(requests, 0, query, lengths, phase="prefill").output
+            with self.assertRaisesRegex(
+                KVUnsupportedError, "page_local_sdpa rejected.*multi_page_or_logsumexp"
+            ):
+                runtime.attend(
+                    requests, 0, query, lengths, phase="prefill",
+                    return_logsumexp=True,
+                )
             cursor = 0
             for length in lengths:
                 q = query[cursor:cursor + length].transpose(0, 1)[None]
@@ -69,21 +77,26 @@ class PageLocalSDPATest(unittest.TestCase):
                 cache.append_only(0, k, v)
                 keys.append(k)
                 values.append(v)
+                if past + length > 16:
+                    with self.assertRaisesRegex(
+                        KVUnsupportedError, "page_local_sdpa rejected.*multi_page_or_logsumexp"
+                    ):
+                        cache.attend(
+                            0, q, kv_groups=2,
+                            position_ids=torch.arange(past, past + length, device=device)[None, :],
+                        )
+                    continue
                 got = cache.attend(
                     0, q, kv_groups=2,
                     position_ids=torch.arange(past, past + length, device=device)[None, :],
                 )
-                if past + length <= 16:
-                    all_k = torch.cat(keys, dim=2).repeat_interleave(2, dim=1)
-                    all_v = torch.cat(values, dim=2).repeat_interleave(2, dim=1)
-                    mask = torch.arange(past + length, device=device)[None, :] <= (
-                        past + torch.arange(length, device=device)[:, None])
-                    expected = F.scaled_dot_product_attention(
-                        q, all_k, all_v, attn_mask=mask[None, None], dropout_p=0.0)
-                    self.assertTrue(torch.equal(got, expected), (past, length))
-                else:
-                    self.assertTrue(torch.isfinite(got).all())
-                    self.assertEqual(got.shape, q.shape)
+                all_k = torch.cat(keys, dim=2).repeat_interleave(2, dim=1)
+                all_v = torch.cat(values, dim=2).repeat_interleave(2, dim=1)
+                mask = torch.arange(past + length, device=device)[None, :] <= (
+                    past + torch.arange(length, device=device)[:, None])
+                expected = F.scaled_dot_product_attention(
+                    q, all_k, all_v, attn_mask=mask[None, None], dropout_p=0.0)
+                self.assertTrue(torch.equal(got, expected), (past, length))
         finally:
             cache.close()
             runtime.close()

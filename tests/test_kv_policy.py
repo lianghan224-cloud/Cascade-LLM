@@ -52,14 +52,27 @@ class KVPolicyTest(unittest.TestCase):
         self.assertEqual(policy.selection, KVSelectionPolicy.RGKV)
         self.assertEqual(set(policy.as_dict()), {
             "accuracy", "storage", "dtype", "selection", "reuse",
-            "attention_backend",
+            "attention_backend", "experimental_dense_decode",
             "page_size", "gpu_hot_budget_bytes", "cpu_budget_bytes",
             "nvme_budget_bytes", "gpu_migration_slots_bytes",
             "cpu_migration_slots_bytes", "gpu_high_watermark_bytes",
             "gpu_low_watermark_bytes", "cpu_high_watermark_bytes",
             "cpu_low_watermark_bytes",
-            "page_budget", "recent_window", "rgkv_scorer",
+            "page_budget", "recent_window", "rgkv_scorer", "rgkv_tiered_decode",
         })
+
+    def test_rgkv_tiered_decode_is_explicit_and_scoped(self):
+        self.assertFalse(KVPolicy().rgkv_tiered_decode)
+        policy = KVPolicy(
+            accuracy="sparse", storage="gpu_cpu", selection="rgkv",
+            rgkv_scorer="torch_tensorized", rgkv_tiered_decode=True,
+        )
+        self.assertTrue(policy.as_dict()["rgkv_tiered_decode"])
+        self.assertTrue(KVPolicy(**policy.as_dict()).rgkv_tiered_decode)
+        with self.assertRaisesRegex(TypeError, "must be bool"):
+            KVPolicy(rgkv_tiered_decode="true")
+        with self.assertRaisesRegex(ValueError, "requires gpu_cpu"):
+            KVPolicy(rgkv_tiered_decode=True)
 
     def test_tensorized_rgkv_scorer_is_explicit_and_selection_scoped(self):
         policy = KVPolicy(

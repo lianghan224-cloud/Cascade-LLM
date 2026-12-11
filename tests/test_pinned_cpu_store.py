@@ -1,4 +1,6 @@
 import unittest
+import threading
+from dataclasses import replace
 from unittest import mock
 
 import torch
@@ -19,6 +21,198 @@ class RecordingTensorFactory:
 
 
 class PinnedCPUKVStoreTest(unittest.TestCase):
+    def test_release_recovers_before_generation_and_mid_reset_failures(self):
+        for stage in ("before", "mid"):
+            with self.subTest(stage=stage):
+                store, _, page_bytes = self.make_store(slots=1)
+                handle = store.allocate(
+                    store.reserve(), logical_block_id="page", layer=0, data_epoch=3
+                )
+
+                def fail_once(slot_id, record):
+                    if stage == "mid":
+                        record.generation += 1
+                        record.logical_block_id = None
+                    raise RuntimeError(stage)
+
+                with mock.patch.object(store, "_reset_slot", side_effect=fail_once):
+                    with self.assertRaisesRegex(RuntimeError, stage):
+                        store.release(handle, expected_data_epoch=3)
+                self.assertEqual(store.slot_release_state(handle), "releasing")
+                self.assertEqual(store._slots[handle.slot_id].state, "releasing")
+                self.assertEqual(store.used_bytes, page_bytes)
+                self.assertEqual(store.stats()["free_slots"], 0)
+                store.release(handle, expected_data_epoch=3)
+                self.assertEqual(store._slots[handle.slot_id].generation,
+                                 handle.generation + 1)
+                self.assertEqual(store.slot_release_state(handle), "released")
+                self.assertEqual(store.used_bytes, 0)
+                self.assertEqual(store._free_slot_ids.count(handle.slot_id), 1)
+                store.close()
+
+    def test_release_recovers_free_list_failure_before_and_after_insert(self):
+        class FailingFreeList(list):
+            fail_after_insert = False
+            failed = False
+
+            def append(self, item):
+                if not self.failed:
+                    self.failed = True
+                    if self.fail_after_insert:
+                        super().append(item)
+                    raise RuntimeError("free-list insert failure")
+                return super().append(item)
+
+        for after_insert in (False, True):
+            with self.subTest(after_insert=after_insert):
+                store, _, page_bytes = self.make_store(slots=1)
+                handle = store.allocate(
+                    store.reserve(), logical_block_id="page", layer=0, data_epoch=1
+                )
+                free_list = FailingFreeList(store._free_slot_ids)
+                free_list.fail_after_insert = after_insert
+                store._free_slot_ids = free_list
+                with self.assertRaisesRegex(RuntimeError, "free-list insert failure"):
+                    store.release(handle)
+                self.assertEqual(store.slot_release_state(handle), "releasing")
+                self.assertEqual(store.used_bytes, page_bytes)
+                self.assertEqual(store.stats()["free_slots"], 0)
+                with self.assertRaises(KVCapacityError):
+                    store.reserve()
+                store.release(handle)
+                self.assertEqual(store.slot_release_state(handle), "released")
+                self.assertEqual(store._free_slot_ids.count(handle.slot_id), 1)
+                self.assertEqual(store.used_bytes, 0)
+                store.close()
+
+    def test_release_post_return_error_and_stale_handle(self):
+        store, _, _ = self.make_store(slots=1)
+        handle = store.allocate(
+            store.reserve(), logical_block_id="page", layer=0, data_epoch=1
+        )
+        original = store.release
+
+        def release_then_raise(*args, **kwargs):
+            original(*args, **kwargs)
+            raise RuntimeError("post-release")
+
+        with mock.patch.object(store, "release", side_effect=release_then_raise):
+            with self.assertRaisesRegex(RuntimeError, "post-release"):
+                store.release(handle)
+        self.assertEqual(store.slot_release_state(handle), "released")
+        self.assertEqual(store.used_bytes, 0)
+        with self.assertRaisesRegex(KVLifecycleError, "stale"):
+            store.release(handle)
+        self.assertEqual(store.used_bytes, 0)
+        next_handle = store.allocate(
+            store.reserve(), logical_block_id="next", layer=0, data_epoch=2
+        )
+        with self.assertRaisesRegex(KVLifecycleError, "stale"):
+            store.release(handle)
+        self.assertEqual(store.slot_release_state(next_handle), "allocated")
+        store.release(next_handle)
+        self.assertEqual(store.slot_release_state(handle), "released")
+        store.close()
+
+    def test_release_and_reserve_share_store_lock(self):
+        store, _, _ = self.make_store(slots=1)
+        handle = store.allocate(
+            store.reserve(), logical_block_id="page", layer=0, data_epoch=1
+        )
+        entered = threading.Event()
+        resume = threading.Event()
+        reserved = threading.Event()
+        errors = []
+        new_handles = []
+        original = store._reset_slot
+
+        def hold_reset(slot_id, record):
+            entered.set()
+            if not resume.wait(2):
+                raise TimeoutError("release barrier")
+            return original(slot_id, record)
+
+        def release():
+            try:
+                store.release(handle)
+            except BaseException as error:
+                errors.append(error)
+
+        def reserve():
+            try:
+                reservation = store.reserve()
+                reserved.set()
+                new_handles.append(store.allocate(
+                    reservation, logical_block_id="next", layer=0, data_epoch=2
+                ))
+            except BaseException as error:
+                errors.append(error)
+
+        with mock.patch.object(store, "_reset_slot", side_effect=hold_reset):
+            first = threading.Thread(target=release)
+            second = threading.Thread(target=reserve)
+            first.start()
+            self.assertTrue(entered.wait(1))
+            second.start()
+            self.assertFalse(reserved.wait(0.1))
+            resume.set()
+            first.join(2)
+            second.join(2)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(len(new_handles), 1)
+        self.assertNotEqual(new_handles[0].generation, handle.generation)
+        self.assertEqual(store.slot_release_state(handle), "released")
+        store.release(new_handles[0])
+        store.close()
+
+    def test_slot_release_state_uses_generation_under_store_lock(self):
+        store, _, page_bytes = self.make_store(slots=1)
+        reservation = store.reserve()
+        handle = store.allocate(
+            reservation, logical_block_id="page", layer=0, data_epoch=1
+        )
+        self.assertEqual(store.slot_release_state(handle), "allocated")
+        self.assertEqual(
+            store.slot_release_state(replace(handle, store_uuid="foreign")),
+            "unknown",
+        )
+        store.release(handle, expected_data_epoch=1)
+        self.assertEqual(store.slot_release_state(handle), "released")
+        self.assertEqual(store.used_bytes, 0)
+        next_handle = store.allocate(
+            store.reserve(), logical_block_id="next", layer=0, data_epoch=2
+        )
+        self.assertNotEqual(next_handle.generation, handle.generation)
+        self.assertEqual(store.slot_release_state(handle), "released")
+        self.assertEqual(store.slot_release_state(next_handle), "allocated")
+        self.assertEqual(store.used_bytes, page_bytes)
+        store.release(next_handle)
+        store.close()
+
+    def test_release_retries_after_generation_advance_without_double_accounting(self):
+        store, _, page_bytes = self.make_store(slots=1)
+        handle = store.allocate(
+            store.reserve(), logical_block_id="page", layer=0, data_epoch=1
+        )
+        original = store._reset_slot
+
+        def fail_after_generation(slot_id, record):
+            record.generation += 1
+            raise RuntimeError("after generation")
+
+        with mock.patch.object(store, "_reset_slot", side_effect=fail_after_generation):
+            with self.assertRaisesRegex(RuntimeError, "after generation"):
+                store.release(handle)
+        self.assertEqual(store.slot_release_state(handle), "releasing")
+        self.assertEqual(store.used_bytes, page_bytes)
+        self.assertEqual(store.stats()["free_slots"], 0)
+        store.release(handle)
+        self.assertEqual(store.slot_release_state(handle), "released")
+        self.assertEqual(store.used_bytes, 0)
+        self.assertEqual(store.stats()["free_slots"], 1)
+        store.close()
+
     def make_store(self, slots=2, checksum_enabled=False, **kwargs):
         factory = RecordingTensorFactory()
         page_bytes = 2 * 2 * 4 * 3 * torch.tensor([], dtype=torch.float32).element_size()

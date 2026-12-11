@@ -1,0 +1,44 @@
+services:
+  cascade:
+    image: ${CASCADE_IMAGE:-cascade-llm:cleaned}
+    build:
+      context: ${CASCADE_SOURCE_ROOT:?Set absolute repository root}
+      dockerfile: deployment/docker/Dockerfile
+      target: runtime
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GPU_UUID:?Set authorized physical UUID}"]
+              capabilities: [gpu]
+    environment:
+      AUTHORIZED_GPU_UUID: ${GPU_UUID}
+      NVIDIA_VISIBLE_DEVICES: ${GPU_UUID}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      CUDA_VISIBLE_DEVICES: "0"
+      PYTHONPATH: /opt/cascade
+      CASCADE_HOME: /opt/cascade
+      CASCADE_MODEL_ROOT: /models
+      CASCADE_RESULT_ROOT: /results
+      HF_HOME: /cache/huggingface
+      CUDA_CACHE_PATH: /cache/cuda
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_DATASETS_OFFLINE: "1"
+      PYTORCH_CUDA_ALLOC_CONF: backend:native
+    volumes:
+      - ${CASCADE_MODEL_DIR:?model parent directory}:/models:ro
+      - ${CASCADE_DATASET_DIR:?dataset directory}:/datasets:ro
+      - ${CASCADE_CONFIG_DIR:?config directory}:/config:ro
+      - ${CASCADE_RESULT_DIR:?result directory}:/results
+      - ${CASCADE_LOG_DIR:?log directory}:/logs
+      - ${CASCADE_CACHE_DIR:?cache directory}:/cache
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=2g,mode=1777"]
+    shm_size: 2gb
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+    security_opt: [no-new-privileges:true]
+    command: [/opt/cascade/deployment/docker/smoke_test.sh]

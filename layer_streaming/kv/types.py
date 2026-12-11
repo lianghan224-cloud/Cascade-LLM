@@ -31,6 +31,18 @@ class RequestLifecycleState(str, Enum):
     RELEASED = "released"
 
 
+@dataclass(eq=False)
+class ComputePinToken:
+    """One resource-local compute pin; the owner updates state under its lock."""
+
+    resource_uuid: object = None
+    resource_id: object = None
+    generation: object = None
+    active: bool = False
+    selected_active: bool = False
+    released: bool = False
+
+
 @dataclass
 class PageDescriptor:
     page_id: int
@@ -63,6 +75,7 @@ class PageDescriptor:
         # Additive V2 identity metadata.  It intentionally stays outside the
         # frozen V1 dataclass fields published by kv_framework_contract().
         self.pool_uuid = None
+        self.compute_tokens = set()
 
     def as_dict(self):
         return {

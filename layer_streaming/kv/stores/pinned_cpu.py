@@ -73,6 +73,7 @@ class PinnedCPUPage:
 class _SlotRecord:
     generation: int = 0
     state: str = "free"
+    releasing_generation: object = None
     reservation_id: object = None
     logical_block_id: object = None
     layer: object = None
@@ -496,14 +497,91 @@ class PinnedCPUKVStore(KVStore):
         """Invalidate an allocated handle and return its slot to the pool."""
 
         with self._lock:
-            record = self._slot_record(handle)
-            self._validate_epoch(record, expected_data_epoch)
+            if not isinstance(handle, PinnedCPUSlotHandle):
+                raise TypeError("expected PinnedCPUSlotHandle")
+            if handle.store_uuid != self.store_uuid:
+                raise KVLifecycleError("slot handle belongs to another store")
+            if handle.slot_id < 0 or handle.slot_id >= self.slot_count:
+                raise KVLifecycleError("slot handle is outside this store")
+            self._ensure_open()
+            record = self._slots[handle.slot_id]
+            if record.state == "allocated" and record.generation == handle.generation:
+                self._validate_epoch(record, expected_data_epoch)
+                record.state = "releasing"
+                record.releasing_generation = handle.generation
+            elif (
+                record.state != "releasing"
+                or record.releasing_generation != handle.generation
+            ):
+                raise KVLifecycleError("slot handle is stale or inactive")
+            try:
+                self._reset_slot(handle.slot_id, record)
+            except BaseException:
+                if self._slot_fully_free(handle):
+                    self._used_bytes -= self.layer_page_bytes
+                raise
             self._used_bytes -= self.layer_page_bytes
-            self._reset_slot(handle.slot_id, record)
+
+    def _slot_fully_free(self, handle):
+        record = self._slots[handle.slot_id]
+        return (
+            record.state == "free"
+            and record.generation == handle.generation + 1
+            and self._free_slot_ids.count(handle.slot_id) == 1
+        )
+
+    def slot_release_state(self, handle):
+        """Return whether this exact generation remains allocated or was freed."""
+        with self._lock:
+            if (
+                not isinstance(handle, PinnedCPUSlotHandle)
+                or handle.store_uuid != self.store_uuid
+                or handle.slot_id < 0
+                or handle.slot_id >= self.slot_count
+            ):
+                return "unknown"
+            record = self._slots[handle.slot_id]
+            if record.generation == handle.generation and record.state == "allocated":
+                return "allocated"
+            if (
+                record.state == "releasing"
+                and record.releasing_generation == handle.generation
+            ):
+                return "releasing"
+            if self._slot_fully_free(handle):
+                return "released"
+            if (
+                record.generation > handle.generation
+                and record.state in {"allocated", "reserved"}
+                and record.releasing_generation is None
+            ):
+                return "released"
+            if (
+                record.generation > handle.generation
+                and record.state == "free"
+                and record.releasing_generation is None
+                and self._free_slot_ids.count(handle.slot_id) == 1
+            ):
+                return "released"
+            if (
+                record.state == "releasing"
+                and record.releasing_generation is not None
+                and record.releasing_generation > handle.generation
+            ):
+                return "released"
+            return "unknown"
 
     def _reset_slot(self, slot_id, record):
-        record.generation += 1
-        record.state = "free"
+        releasing = record.state == "releasing"
+        if releasing:
+            generation = record.releasing_generation
+            if record.generation == generation:
+                record.generation += 1
+            elif record.generation != generation + 1:
+                raise KVLifecycleError("slot release generation is inconsistent")
+        else:
+            record.generation += 1
+            record.state = "free"
         record.reservation_id = None
         record.logical_block_id = None
         record.layer = None
@@ -511,7 +589,16 @@ class PinnedCPUKVStore(KVStore):
         record.valid_tokens = 0
         record.checksum = None
         record.initialized = False
-        self._free_slot_ids.append(slot_id)
+        if slot_id not in self._free_slot_ids:
+            try:
+                self._free_slot_ids.append(slot_id)
+            except BaseException:
+                if slot_id in self._free_slot_ids:
+                    self._free_slot_ids.remove(slot_id)
+                raise
+        if releasing:
+            record.state = "free"
+            record.releasing_generation = None
 
     @property
     def used_bytes(self):

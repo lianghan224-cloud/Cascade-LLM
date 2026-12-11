@@ -19,7 +19,7 @@ from layer_streaming import (
     register_linear_backend,
     unregister_linear_backend,
 )
-from test_tiny_model_e2e import generate_checkpoint
+from tests.test_tiny_model_e2e import generate_checkpoint
 
 
 class MockFusedW8A16Provider:

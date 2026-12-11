@@ -5,7 +5,7 @@ import torch
 from layer_streaming.hybrid_state import HybridLayerOwner, HybridRequestState
 from layer_streaming.qwen35_text_cpu import run_qwen35_text_tower_cpu
 from layer_streaming.qwen35_text_weights import qwen35_text_weight_shapes
-from test_qwen35_text_weights import tiny_config
+from tests.test_qwen35_text_weights import tiny_config
 
 
 def request_state():

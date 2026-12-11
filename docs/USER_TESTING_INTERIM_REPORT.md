@@ -1,3 +1,5 @@
+> Historical record. Current source and qualification status: [STATUS.md](STATUS.md). Archived raw evidence: [index](HISTORY_ARCHIVE_INDEX.md).
+
 # Cascade-LLM 中间用户测试报告
 
 **测试日期：** 2026-08-01

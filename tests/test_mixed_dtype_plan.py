@@ -8,7 +8,7 @@ from layer_streaming import (
     QuantizationSpec,
     WeightFormat,
 )
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 class MixedDtypePlanTest(unittest.TestCase):

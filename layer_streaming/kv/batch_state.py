@@ -1,6 +1,6 @@
 """Ragged batch metadata; batch size one uses the identical ABI."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 
@@ -58,6 +58,27 @@ def _validate_paged_batch_view(batch_view, expected_version):
         raise ValueError("all PagedBatchView tensors must share a device")
     if page_generations is not None and page_generations.device not in devices:
         raise ValueError("page generations must share the batch device")
+    host_query = getattr(batch_view, "host_query_lengths", None)
+    host_sequence = getattr(batch_view, "host_sequence_lengths", None)
+    if (host_query is None) != (host_sequence is None):
+        raise ValueError("host query and sequence lengths must be paired")
+    if host_query is not None:
+        if (not isinstance(host_query, tuple) or
+                not isinstance(host_sequence, tuple) or
+                any(not isinstance(value, int) for value in
+                    host_query + host_sequence)):
+            raise TypeError("host lengths must be tuples of Host integers")
+        if len(host_query) != batch_size or len(host_sequence) != batch_size:
+            raise ValueError("host lengths do not match batch")
+        if any(query <= 0 or query > sequence for query, sequence in
+               zip(host_query, host_sequence)):
+            raise ValueError("host query lengths exceed populated sequence")
+        if sum(host_query) != total_query:
+            raise ValueError("host query lengths do not match query positions")
+        if batch_view.query_lengths.device.type == "cpu":
+            if tuple(batch_view.query_lengths.tolist()) != tuple(host_query) or \
+                    tuple(batch_view.sequence_lengths.tolist()) != tuple(host_sequence):
+                raise ValueError("host lengths do not match batch tensors")
 
 
 @dataclass(frozen=True)
@@ -76,6 +97,8 @@ class PagedBatchView:
     page_size: int
     layer: int
     version: int = PAGED_BATCH_ABI_VERSION
+    host_query_lengths: tuple = field(default=None, kw_only=True)
+    host_sequence_lengths: tuple = field(default=None, kw_only=True)
 
     def __post_init__(self):
         _validate_paged_batch_view(self, PAGED_BATCH_ABI_VERSION)
@@ -140,6 +163,10 @@ def build_paged_batch_view(
     slot_mappings=None,
 ):
     requests = tuple(requests)
+    query_lengths = tuple(query_lengths)
+    if any(isinstance(item, torch.Tensor) and item.device.type == "cuda"
+           for item in query_lengths):
+        raise TypeError("query lengths must be Host values")
     query_lengths = tuple(int(item) for item in query_lengths)
     if len(requests) != len(query_lengths):
         raise ValueError("query_lengths must have one item per request")
@@ -204,6 +231,8 @@ def build_paged_batch_view(
                 raise ValueError("slot mapping does not match query length")
             slot_page_ids.extend(mapping.page_ids.detach().cpu().tolist())
             slot_offsets.extend(mapping.offsets.detach().cpu().tolist())
+    # Host lengths come from query_lengths and RequestKVState.layer_lengths above.
+    host_sequence_lengths = tuple(sequence_lengths)
     tensor_device = torch.device(device)
     int_dtype = torch.int32
     query_indptr = torch.tensor(
@@ -228,7 +257,7 @@ def build_paged_batch_view(
             flat_valid_tokens, dtype=int_dtype, device=tensor_device
         ),
         sequence_lengths=torch.tensor(
-            sequence_lengths, dtype=int_dtype, device=tensor_device
+            host_sequence_lengths, dtype=int_dtype, device=tensor_device
         ),
         query_lengths=torch.tensor(
             query_lengths, dtype=int_dtype, device=tensor_device
@@ -245,6 +274,8 @@ def build_paged_batch_view(
         ),
         page_size=int(page_size),
         layer=layer,
+        host_query_lengths=query_lengths,
+        host_sequence_lengths=host_sequence_lengths,
         flat_page_generations=torch.tensor(
             flat_generations, dtype=torch.int64, device=tensor_device
         ),

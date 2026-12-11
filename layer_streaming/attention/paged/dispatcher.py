@@ -85,6 +85,7 @@ class PagedAttentionDispatcher:
         self._total_calls = 0
         self._fallback_calls = 0
         self._reference_fallback_calls = 0
+        self._engine_invoked = False
 
     def _record_decision(self):
         """Accumulate routing evidence without retaining an unbounded trace."""
@@ -154,13 +155,13 @@ class PagedAttentionDispatcher:
     def kv_kernel_backend(self):
         return self.bundle.kv_kernel_backend
 
-    def validate(self, request, phase=None):
+    def validate(self, request, phase=None, workload=None):
         request.validate()
         backend = self.attention_backend
         if backend.is_reference and not self.allow_reference:
             raise KVProviderError(
-                "reference provider {} requires allow_reference=True".format(
-                    backend.name
+                "reference provider {} rejected {}: requires allow_reference=True".format(
+                    backend.name, workload or phase or "unspecified workload"
                 )
             )
         architecture = detected_architecture(request.query.device)
@@ -192,6 +193,7 @@ class PagedAttentionDispatcher:
         return backend
 
     def execute(self, request, phase=None):
+        self._engine_invoked = False
         workload = classify_paged_workload(request, phase=phase)
         provider = self.attention_backend
         supported_workloads = tuple(
@@ -200,6 +202,13 @@ class PagedAttentionDispatcher:
         if workload.value not in supported_workloads:
             fallback_bundle = self.registry.get(self.prefill_provider_name)
             fallback = fallback_bundle.attention_backend
+            if fallback.is_reference and not self.allow_reference:
+                raise KVProviderError(
+                    "reference provider {} rejected {}: requires allow_reference=True "
+                    "for configured prefill fallback".format(
+                        fallback.name, workload.value
+                    )
+                )
             if workload.value not in tuple(
                 getattr(fallback, "workload_kinds", ())
             ):
@@ -247,9 +256,10 @@ class PagedAttentionDispatcher:
             provider = fallback
         else:
             provider = self.validate(
-                request, phase=workload.capability_phase
+                request, phase=workload.capability_phase, workload=workload.value
             )
             self.last_decision["workload"] = workload.value
+        self._engine_invoked = True
         result = getattr(provider, workload.backend_method)(request)
         self._record_decision()
         return result
@@ -257,12 +267,19 @@ class PagedAttentionDispatcher:
     def execute_device(self, request, *, phase):
         """Execute the strict device-selected Decode ABI without fallback."""
 
+        self._engine_invoked = False
         if not isinstance(request, DevicePagedAttentionInput):
             raise TypeError("device execution requires DevicePagedAttentionInput")
         normalized_phase = (
             phase.value if isinstance(phase, PagedWorkload) else str(phase).lower()
         )
         if normalized_phase != PagedWorkload.DECODE.value:
+            raise KVUnsupportedError("UNSUPPORTED_DEVICE_SELECTED_VIEW")
+        if (getattr(request.batch_view, "host_query_lengths", None) is None or
+                getattr(request.batch_view, "host_sequence_lengths", None) is None):
+            raise ValueError("device execution requires host length metadata")
+        workload = classify_paged_workload(request, phase=phase)
+        if workload != PagedWorkload.DECODE:
             raise KVUnsupportedError("UNSUPPORTED_DEVICE_SELECTED_VIEW")
         provider = self.attention_backend
         if (
@@ -271,8 +288,9 @@ class PagedAttentionDispatcher:
         ):
             raise KVUnsupportedError("UNSUPPORTED_DEVICE_SELECTED_VIEW")
         provider = self.validate(request, phase="decode")
-        self.last_decision["workload"] = PagedWorkload.DECODE.value
+        self.last_decision["workload"] = workload.value
         self.last_decision["selected_view"] = "device"
+        self._engine_invoked = True
         result = provider.decode_device(request)
         self._record_decision()
         return result

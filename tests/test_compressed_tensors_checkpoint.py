@@ -9,7 +9,7 @@ import torch
 from safetensors.torch import save_file
 
 from layer_streaming import ExecutionPolicy, LlamaModelAdapter, WeightFormat
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 def compressed_config():

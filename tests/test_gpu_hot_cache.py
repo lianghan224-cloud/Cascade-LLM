@@ -10,6 +10,7 @@ from layer_streaming.kv.device_metadata import (
 )
 from layer_streaming.kv.errors import KVLifecycleError
 from layer_streaming.kv.page_pool import KVPagePoolV1
+from layer_streaming.kv.types import ComputePinToken
 from layer_streaming.kv.stores import GPUHotKVCache
 
 
@@ -18,6 +19,46 @@ def _cpu_factory(shape, **kwargs):
 
 
 class GPUHotKVCacheTest(unittest.TestCase):
+    def test_legacy_compute_and_selected_release_preserve_tokens(self):
+        pool, handles, cache = self.make_pages(count=1)
+        key = cache.register_page("mixed", handles[0], 1)
+        slot = cache.reserve_gpu(key)
+        self.fill_and_commit(cache, key, slot, 1)
+        first, second = ComputePinToken(), ComputePinToken()
+        cache.acquire_compute_token(key, first)
+        cache.acquire_compute_token(key, second)
+        with self.assertRaises(KVLifecycleError):
+            cache.unpin_slot(key, kind="compute")
+        with self.assertRaises(KVLifecycleError):
+            cache.unmark_selected(key)
+        cache._slots[slot.slot_id].token_pin_count += 1
+        self.assertEqual(cache.compute_token_state(first), "unknown")
+        cache._slots[slot.slot_id].token_pin_count -= 1
+        cache._slots[slot.slot_id].pending_operations.add("legacy-cleanup")
+        with self.assertRaises(KVLifecycleError):
+            cache.cleanup_operation(key, "legacy-cleanup", kind="compute")
+        self.assertIn("legacy-cleanup", cache._slots[slot.slot_id].pending_operations)
+        cache.cleanup_operation(key, "legacy-cleanup")
+        cache.pin_slot(key, kind="compute")
+        cache.mark_selected(key)
+        cache.unpin_slot(key, kind="compute")
+        cache.unmark_selected(key)
+        with self.assertRaises(KVLifecycleError):
+            cache.unpin_slot(key, kind="compute")
+        with self.assertRaises(KVLifecycleError):
+            cache.unmark_selected(key)
+        self.assertEqual(cache.compute_token_state(first), "acquired")
+        self.assertEqual(cache.compute_token_state(second), "acquired")
+        cache.release_compute_token(first)
+        cache.release_compute_token(first)
+        self.assertEqual(cache._slots[slot.slot_id].pin_count, 1)
+        self.assertEqual(cache._slots[slot.slot_id].selected_count, 1)
+        cache.release_compute_token(second)
+        self.assertEqual(cache._slots[slot.slot_id].pin_count, 0)
+        self.assertEqual(cache._slots[slot.slot_id].selected_count, 0)
+        cache.unregister_page(key)
+        cache.close()
+
     def make_pages(self, count=16, layers=2):
         pool = KVPagePoolV1(
             count, store_id="gpu", dtype="fp32", layout="hnd"

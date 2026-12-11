@@ -8,7 +8,7 @@ from layer_streaming import (
     create_weight_store,
 )
 
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 def pageable_factory(*shape, **kwargs):

@@ -1,0 +1,103 @@
+"""CPU/static deployment contracts; no image build, GPU probe or model launch."""
+import json
+from pathlib import Path
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PortableDeploymentTest(unittest.TestCase):
+    def test_default_paths_have_one_canonical_definition(self):
+        for alias, actual in [
+            ("compose.yaml", "deployment/docker/docker-compose.yml"),
+            ("docker/Dockerfile", "deployment/docker/Dockerfile"),
+            ("requirements.lock", "deployment/docker/requirements.lock"),
+        ]:
+            self.assertEqual((ROOT / alias).resolve(), (ROOT / actual).resolve())
+
+    def test_compose_has_single_uuid_and_offline_readonly_assets(self):
+        service = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["cascade"]
+        gpu = service["deploy"]["resources"]["reservations"]["devices"]
+        self.assertEqual(len(gpu), 1)
+        self.assertEqual(gpu[0]["device_ids"], ["${GPU_UUID:?Set authorized physical UUID}"])
+        self.assertEqual(service["environment"]["CUDA_VISIBLE_DEVICES"], "0")
+        self.assertEqual(service["network_mode"], "none")
+        self.assertTrue(service["read_only"])
+        self.assertEqual(service["tmpfs"], ["/tmp:size=2g,mode=1777"])
+        self.assertTrue(any(x.endswith(":/datasets:ro") for x in service["volumes"]))
+
+    def test_local_evidence_cannot_enter_the_image(self):
+        patterns = (ROOT / ".dockerignore").read_text().splitlines()
+        for required in [".git", ".venv", "reports", "real_results", "models", "datasets", ".codex"]:
+            self.assertIn(required, patterns)
+
+    def test_lock_has_concrete_versions_and_no_editable_source_url(self):
+        lock = (ROOT / "requirements.lock").read_text()
+        self.assertNotIn("${", lock)
+        self.assertNotIn("-e ", lock)
+        self.assertIn("torch==2.4.1+cu121", lock)
+        self.assertIn("transformers==4.45.2", lock)
+
+    def test_python_metadata_rejects_unsupported_interpreters(self):
+        import re
+        from packaging.specifiers import SpecifierSet
+        metadata = (ROOT / "pyproject.toml").read_text()
+        requirement = re.search(r'requires-python\s*=\s*"([^\"]+)"', metadata)[1]
+        supported = SpecifierSet(requirement)
+        self.assertNotIn("3.8", supported)
+        self.assertNotIn("3.9", supported)
+        self.assertIn("3.10", supported)
+
+    def test_smoke_rejects_missing_nonfinite_and_mismatched_evidence(self):
+        import copy
+        from deployment.docker.smoke_contract import validate_smoke_report
+        valid = {"generation": {"input_ids": [1], "generated_token_ids": [2, 3, 4, 5]},
+                 "diagnostic_step_topk": [{"indices": [token], "values": [1.0]}
+                                          for token in [2, 3, 4, 5]]}
+        self.assertEqual(validate_smoke_report(valid), "BASE_MODEL_SMOKE_PASS_ONLY")
+        bad = copy.deepcopy(valid)
+        del bad["diagnostic_step_topk"]
+        with self.assertRaises(ValueError):
+            validate_smoke_report(bad)
+        for value in [float("nan"), float("inf"), True]:
+            bad = copy.deepcopy(valid)
+            bad["diagnostic_step_topk"][0]["values"] = [value]
+            with self.assertRaises(ValueError):
+                validate_smoke_report(bad)
+        bad = copy.deepcopy(valid)
+        bad["generation"]["generated_token_ids"][0] = 1
+        bad["diagnostic_step_topk"][0]["indices"] = [True]
+        with self.assertRaises(ValueError):
+            validate_smoke_report(bad)
+        bad = copy.deepcopy(valid)
+        bad["diagnostic_step_topk"][0]["indices"] = [99]
+        with self.assertRaises(ValueError):
+            validate_smoke_report(bad)
+
+    def test_smoke_config_parses_without_model_or_device_access(self):
+        import sys
+        from unittest import mock
+        from tools.run_llama31 import parse_args
+        argv = ["run_llama31", "--config", str(ROOT / "configs/llama8b-smoke.json"),
+                "--output", "/tmp/NOT_WRITTEN-smoke.json"]
+        with mock.patch.object(sys, "argv", argv):
+            args = parse_args()
+        self.assertEqual(args.kv_storage, "gpu")
+        self.assertIs(args.experimental_dense_decode, False)
+        self.assertEqual(args.top_k, 1)
+        self.assertEqual(args.max_new_tokens, 4)
+        self.assertEqual(args.weight_store, "pinned_staging")
+        self.assertTrue(args.allow_kv_reference)
+
+    def test_profile_modules_exist_and_have_no_duplicate_names(self):
+        profiles = json.loads((ROOT / "tests/cpu_profiles.json").read_text())["profiles"]
+        for modules in profiles.values():
+            self.assertEqual(len(modules), len(set(modules)))
+            for module in modules:
+                self.assertTrue((ROOT / "tests" / (module + ".py")).is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

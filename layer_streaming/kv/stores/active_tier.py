@@ -6,8 +6,8 @@ acquires a bounded attention wave, reads its GPU layer views, and closes the
 wave after the corresponding compute fence has quiesced.
 """
 
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 import threading
 import time
 import uuid
@@ -16,6 +16,7 @@ import torch
 
 from ..errors import KVCapacityError, KVLifecycleError
 from ..fence import KVOperationFence
+from ..types import ComputePinToken
 from .tiered import PrefetchCancelled, RequestScopedPrefetchGroup, ResidencyState
 
 
@@ -31,6 +32,15 @@ class _ImmediateEvent:
 class _RegisteredPage:
     page_handle: object
     valid_tokens: int
+    cleanup_cpu_slots: object = None
+
+
+@dataclass
+class _WavePin:
+    key: object
+    page_handle: object
+    hot_token: object
+    pool_token: object
 
 
 @dataclass
@@ -41,29 +51,55 @@ class ActiveTierAttentionWave:
     page_keys: tuple
     request_id: object
     prefetched_page_keys: tuple = ()
+    pin_records: tuple = ()
     closed: bool = False
     completion_fence: object = None
+    _views_exposed: bool = False
+    _lock: object = field(default_factory=threading.RLock, repr=False)
 
     def layer_pages(self, layer):
-        if self.closed:
-            raise KVLifecycleError("attention wave is already closed")
-        return tuple(
-            self.coordinator.hot_cache.resolve_gpu_layer(key, layer)
-            for key in self.page_keys
-        )
+        with self._lock:
+            if self.closed:
+                raise KVLifecycleError("attention wave is already closed")
+            self._views_exposed = True
+            return tuple(
+                self.coordinator.hot_cache.resolve_gpu_layer(key, layer)
+                for key in self.page_keys
+            )
 
     def submit_close(self):
-        if self.closed:
-            return self.completion_fence
-        self.completion_fence = self.coordinator._submit_attention_release(
-            self.page_keys, self.request_id
-        )
-        self.closed = True
-        return self.completion_fence
+        with self._lock:
+            fence = self.completion_fence
+            if self.closed and fence is None:
+                raise KVLifecycleError("attention wave was cancelled")
+            if fence is not None and (
+                fence._submit_acknowledged
+                or fence._worker_claimed
+                or fence._completion_proxy.done()
+            ):
+                return fence
+            return self.coordinator._submit_attention_release(self)
+
+    def abort_unsubmitted(self):
+        """Cancel only a wave that never exposed GPU views or submitted work."""
+        with self._lock:
+            if self.closed:
+                return
+            if self._views_exposed or self.completion_fence is not None:
+                raise KVLifecycleError("unsubmitted attention wave may have device work")
+            self.coordinator._release_attention_wave_now(self.pin_records)
+            self.closed = True
+            with self.coordinator._lock:
+                self.coordinator._waves.pop(id(self), None)
 
     def close(self, timeout=10.0):
         fence = self.submit_close()
         if fence is not None:
+            if (fence.io_future is not None and fence.io_future.done()
+                    and getattr(fence, "event_completed", False)
+                    and fence.status == "failed"):
+                self.coordinator._recover_attention_release(fence)
+                return fence
             fence.wait(timeout_seconds=timeout)
         return fence
 
@@ -92,23 +128,90 @@ class HotCacheExecutionGuard:
     submitted: bool = False
     closed: bool = False
     completion_fence: object = None
+    event_completed: bool = False
+    completion_event: object = None
+    # G05/U-10: provider-owned tensors whose device work may still be in flight.
+    # They stay strongly referenced until an Event proves completion; a timeout,
+    # lost Future or Event-record failure must not let Python finalization
+    # return their storage to an allocator.
+    retained_refs: tuple = ()
+    retention_reason: object = None
+    # Explicit fail-closed state: device work may exist but no trustworthy
+    # completion Event/edge could be produced.  Such a guard can never be
+    # aborted, submitted or released; it is permanently retained.
+    unproven: bool = False
+    _worker_running: bool = False
+
+    def retain_refs(self, refs, *, reason=None):
+        """Keep at-risk per-call objects alive until completion is proven."""
+        with self.coordinator._lock:
+            if self.closed:
+                raise KVLifecycleError(
+                    "closed hot-cache execution cannot retain output")
+            self.retained_refs = tuple(self.retained_refs) + tuple(
+                item for item in refs if item is not None)
+            if reason is not None:
+                self.retention_reason = reason
+            return self
+
+    def retain_unproven(self, reason):
+        """Mark device work that has no trustworthy completion proof.
+
+        Sets ``submitted`` so the existing fail-closed paths already refuse
+        ``abort``/release; ``unproven`` makes the refusal explicit and prevents
+        a later close from recording an unrelated Event against this guard.
+        The retained refs stay until the object graph is collected.
+        """
+        with self.coordinator._lock:
+            if self.closed:
+                raise KVLifecycleError(
+                    "closed hot-cache execution cannot be marked unproven")
+            self.submitted = True
+            self.unproven = True
+            if reason is not None:
+                self.retention_reason = reason
+            return self
+
+    def release_retained_refs(self):
+        """Clear retained refs only with completion proof or a no-work abort.
+
+        This enforces the invariant itself; callers cannot clear early while a
+        submission is pending/failed/timed-out or while work is unproven.
+        """
+        with self.coordinator._lock:
+            if self.closed:
+                return self
+            if self.unproven:
+                raise KVLifecycleError(
+                    "retained unproven work cannot be released")
+            if self.submitted and not self.event_completed:
+                raise KVLifecycleError(
+                    "hot-cache execution has no completed device event")
+            self.retained_refs = ()
+            self.retention_reason = None
+            return self
 
     def submit_close(self):
-        if self.closed:
-            return self.completion_fence
-        if self.submitted:
-            return self.completion_fence
-        self.completion_fence = (
-            self.coordinator._submit_hot_cache_execution_release(self)
-        )
-        self.submitted = True
-        return self.completion_fence
+        with self.coordinator._lock:
+            if self.closed:
+                return self.completion_fence
+            if self.unproven:
+                raise KVLifecycleError(
+                    "retained unproven work cannot be submitted")
+            if self.submitted:
+                if self.completion_fence is None:
+                    raise KVLifecycleError("Guard submission has no completion Fence")
+                return self.completion_fence
+        return self.coordinator._submit_hot_cache_execution_release(self)
 
     def abort(self):
         """Release a guard only when no device work was submitted under it."""
 
         if self.closed:
             return self.completion_fence
+        if self.unproven:
+            raise KVLifecycleError(
+                "retained unproven work cannot be aborted")
         if self.submitted:
             raise KVLifecycleError(
                 "submitted hot-cache execution must complete through its Fence"
@@ -177,6 +280,10 @@ class ActiveTierCoordinator:
         self._operations = {}
         self._consumers = {}
         self._groups = {}
+        self._waves = {}
+        self._acquiring_waves = 0
+        self._closing = False
+        self._close_in_progress = False
         self._execution_guards = {}
         self._closed = False
         self.gpu_hits = 0
@@ -199,6 +306,17 @@ class ActiveTierCoordinator:
         self.thrashing_count = 0
         self._migration_epoch = 0
         self._last_eviction_epoch = {}
+        self.migration_trace = None
+
+    def _trace_submit(self, operation, key, slot, direction, request_id, context):
+        trace = self.migration_trace
+        if trace is not None:
+            trace.submitted(operation, key, slot, direction, request_id, context)
+
+    def _trace_terminal(self, operation, status, byte_count=None, error=None):
+        trace = self.migration_trace
+        if trace is not None:
+            trace.terminal(operation, status, byte_count, error)
 
     def _check_open(self):
         if self._closed:
@@ -248,88 +366,142 @@ class ActiveTierCoordinator:
                 )
             self.hot_cache.end_execution_guard(guard.token)
             self._execution_guards.pop(guard.token, None)
+            guard.release_retained_refs()
             guard.closed = True
 
     def _submit_hot_cache_execution_release(self, guard):
         with self._lock:
+            if guard.closed:
+                return guard.completion_fence
             current = self._execution_guards.get(guard.token)
-            if current is not guard or guard.closed:
+            if current is not guard:
                 raise KVLifecycleError("hot-cache execution guard is not active")
             if guard.submitted:
+                if guard.completion_fence is None:
+                    raise KVLifecycleError("Guard submission has no completion Fence")
                 return guard.completion_fence
-            event = self._record_compute_event()
+            # Provider work may already be queued, even if Event recording fails.
+            guard.submitted = True
             fence = KVOperationFence(
-                operation_id="hot-cache-execution-fence-{}".format(
-                    uuid.uuid4().hex
-                ),
+                operation_id="hot-cache-execution-fence-{}".format(uuid.uuid4().hex),
                 request_id=guard.request_id,
                 kind="hot_cache_execution",
-            )
-            guard.submitted = True
+            ).begin_submission()
             guard.completion_fence = fence
             self._operations[fence.operation_id] = fence
-            try:
-                future = self._executor.submit(
-                    self._finish_hot_cache_execution, guard, event, fence
-                )
-            except BaseException as error:
-                self._operations.pop(fence.operation_id, None)
-                self._execution_guards.pop(guard.token, None)
-                self.hot_cache.end_execution_guard(guard.token)
-                guard.closed = True
-                fence.mark_failed(error)
-                raise
-            fence.io_future = future
-            future.add_done_callback(
-                lambda completed: self._cleanup_cancelled_hot_cache_execution(
-                    completed, guard, event, fence
-                )
+        # Publish the Future or failure before waking concurrent Fence waiters.
+        # Neither Event recording, submit nor callbacks hold our long lock.
+        try:
+            event = self._record_compute_event()
+            with self._lock:
+                guard.completion_event = event
+            future = self._executor.submit(
+                self._finish_hot_cache_execution, guard, event, fence
             )
-            return fence
+        except BaseException as error:
+            fence.publish_submission(error=error)
+            raise
+        fence.publish_submission(future=future)
+        future.add_done_callback(
+            lambda completed: self._cleanup_cancelled_hot_cache_execution(
+                completed, guard, event, fence
+            )
+        )
+        return fence
+
+    def _release_hot_cache_execution(self, guard, *, worker=False):
+        # Completion proof precedes this short, serialized release transaction.
+        with self._lock:
+            if guard.closed:
+                return True
+            if guard._worker_running and not worker:
+                return False
+            if guard.unproven:
+                raise KVLifecycleError(
+                    "hot-cache execution has unproven device work; never release")
+            if not guard.event_completed:
+                raise KVLifecycleError("hot-cache execution has no completed device event")
+            # Device completion is proven: result tensors retained for the
+            # in-flight window may now be finalized safely.
+            guard.release_retained_refs()
+            if self.hot_cache.has_execution_guard(guard.token):
+                self.hot_cache.end_execution_guard(guard.token)
+            if self.hot_cache.has_execution_guard(guard.token):
+                raise KVLifecycleError("hot-cache execution guard was not released")
+            self._execution_guards.pop(guard.token, None)
+            fence = guard.completion_fence
+            if fence is not None:
+                self._operations.pop(fence.operation_id, None)
+            guard.closed = True
+            return True
 
     def _finish_hot_cache_execution(self, guard, event, fence):
-        error = None
+        with self._lock:
+            if guard.closed or guard._worker_running:
+                return True
+            guard._worker_running = True
         try:
             event.synchronize()
-            fence.completion_epoch = fence.submit_epoch
-            return True
-        except BaseException as current_error:
-            error = current_error
-            fence.error = current_error
+            with self._lock:
+                if event is not guard.completion_event:
+                    raise KVLifecycleError("hot-cache completion Event identity changed")
+                guard.event_completed = True
+                fence.completion_epoch = fence.submit_epoch
+            return self._release_hot_cache_execution(guard, worker=True)
+        except BaseException as error:
+            with self._lock:
+                # Preserve an earlier submit error when its worker arrives late.
+                fence.record_error(error)
             raise
         finally:
-            cleanup_error = None
-            try:
-                self.hot_cache.end_execution_guard(guard.token)
-            except BaseException as current_error:
-                cleanup_error = current_error
             with self._lock:
-                self._execution_guards.pop(guard.token, None)
-                self._operations.pop(fence.operation_id, None)
-                guard.closed = True
-            if error is None and cleanup_error is not None:
-                fence.error = cleanup_error
-                raise cleanup_error
+                guard._worker_running = False
 
-    def _cleanup_cancelled_hot_cache_execution(
-        self, future, guard, event, fence
-    ):
+    def _cleanup_cancelled_hot_cache_execution(self, future, guard, event, fence):
         if not future.cancelled():
             return
-        cleanup_error = None
         try:
-            # A cancelled worker never observed the event. Slot identity must
-            # remain frozen until this explicit cleanup observes completion.
-            event.synchronize()
-            self.hot_cache.end_execution_guard(guard.token)
-        except BaseException as error:
-            cleanup_error = error
+            # Cancellation is not proof of completed device reads.
+            self._finish_hot_cache_execution(guard, event, fence)
+        except BaseException:
+            return
         with self._lock:
-            self._execution_guards.pop(guard.token, None)
-            self._operations.pop(fence.operation_id, None)
-            guard.closed = True
-        fence.error = cleanup_error
-        fence.status = "cancelled"
+            if guard.closed:
+                fence.mark_cancelled()
+
+    def _recover_hot_cache_execution(self, guard):
+        with self._lock:
+            if guard.closed:
+                return True
+            if guard.unproven:
+                raise KVLifecycleError(
+                    "hot-cache execution has unproven device work; no recovery proof")
+            if guard._worker_running:
+                return False
+            fence = guard.completion_fence
+            if fence is not None and fence.submission_pending:
+                return False
+            if fence is not None and fence.io_future is not None:
+                if not fence.io_future.done():
+                    return False
+            event = guard.completion_event
+            proved = guard.event_completed
+        if event is None:
+            raise KVLifecycleError("hot-cache execution has no completed device event")
+        if not proved:
+            try:
+                completed = event.query()
+            except BaseException as error:
+                if fence is not None:
+                    fence.query_error = error
+                raise
+            if not completed:
+                return False
+            with self._lock:
+                if event is not guard.completion_event:
+                    raise KVLifecycleError("hot-cache completion Event identity changed")
+                guard.event_completed = True
+        return self._release_hot_cache_execution(guard)
 
     def register_page(
         self,
@@ -504,7 +676,7 @@ class ActiveTierCoordinator:
                 target.copy_(source, non_blocking=True)
             event.record(self._stream)
 
-    def _ensure_free_slot(self, exclude_keys):
+    def _ensure_free_slot(self, exclude_keys, trace_context=None):
         with self._capacity_lock:
             if self.hot_cache.free_pages:
                 return
@@ -515,7 +687,7 @@ class ActiveTierCoordinator:
                 raise KVCapacityError(
                     "GPU hot cache has no legal eviction victim"
                 )
-            self.evict(victims[0]).wait(timeout_seconds=10.0)
+            self.evict(victims[0], trace_context=trace_context).wait(timeout_seconds=10.0)
             if not self.hot_cache.free_pages:
                 raise KVCapacityError("GPU eviction did not release a slot")
 
@@ -527,6 +699,8 @@ class ActiveTierCoordinator:
         timeout=10.0,
         exclude_keys=(),
         operation=None,
+        require_resident_idle=False,
+        required_valid_tokens=None,
     ):
         """Make one page GPU-writable and protect it until epoch publication."""
 
@@ -538,6 +712,12 @@ class ActiveTierCoordinator:
         if not operation:
             raise ValueError("append operation must not be empty")
         with self._capacity_lock:
+            if require_resident_idle:
+                slot = self.hot_cache.begin_pending(
+                    key, operation, require_resident_idle=True,
+                    required_valid_tokens=required_valid_tokens,
+                )
+                return slot, operation
             if not self._gpu_resident(key):
                 if self._cpu_resident(key):
                     self.prefetch(
@@ -579,7 +759,7 @@ class ActiveTierCoordinator:
             )
         return self.hot_cache.cleanup_operation(key, operation=operation)
 
-    def prefetch(self, key, request_id=None, *, exclude_keys=()):
+    def prefetch(self, key, request_id=None, *, exclude_keys=(), trace_context=None):
         """Deduplicate and submit one complete cross-layer CPU->GPU page."""
 
         with self._lock:
@@ -598,7 +778,7 @@ class ActiveTierCoordinator:
                     )
                 return existing
 
-        self._ensure_free_slot(set(exclude_keys) | {key})
+        self._ensure_free_slot(set(exclude_keys) | {key}, trace_context)
         with self._capacity_lock, self._lock:
             if self._gpu_resident(key):
                 self.gpu_hits += 1
@@ -631,6 +811,7 @@ class ActiveTierCoordinator:
             self._operations[operation] = fence
             if request_id is not None:
                 self._consumers[operation] = {request_id}
+            self._trace_submit(operation, key, slot, "H2D", request_id, trace_context)
             try:
                 future = self._executor.submit(
                     self._run_h2d, key, slot, operation, registration, fence
@@ -655,6 +836,7 @@ class ActiveTierCoordinator:
                         error.kv_cleanup_error = cleanup_error
                     except BaseException:
                         pass
+                self._trace_terminal(operation, "failed", error=error)
                 raise
             fence.io_future = future
             future.add_done_callback(
@@ -684,6 +866,7 @@ class ActiveTierCoordinator:
             self._operations.pop(operation, None)
         fence.error = cleanup_error
         fence.status = "cancelled"
+        self._trace_terminal(operation, "cancelled", error=cleanup_error)
 
     def _run_h2d(self, key, slot, operation, registration, fence):
         try:
@@ -720,6 +903,7 @@ class ActiveTierCoordinator:
                 ):
                     self.thrashing_count += 1
             fence.completion_epoch = key.data_epoch
+            self._trace_terminal(operation, "completed", self.hot_cache.gpu_page_bytes)
             return slot
         except BaseException as error:
             self.migration_cancellations += int(fence.cancelled)
@@ -735,13 +919,15 @@ class ActiveTierCoordinator:
                     error.kv_cleanup_error = cleanup_error
                 except BaseException:
                     pass
+            self._trace_terminal(operation, "cancelled" if fence.cancelled else "failed",
+                                 error=error)
             raise
         finally:
             with self._lock:
                 self._prefetches.pop(key, None)
                 self._operations.pop(operation, None)
 
-    def evict(self, key):
+    def evict(self, key, *, trace_context=None):
         """Ensure a CPU replica, then release the reusable GPU hot slot."""
 
         with self._lock:
@@ -749,6 +935,7 @@ class ActiveTierCoordinator:
             if not self._gpu_resident(key):
                 raise KVLifecycleError("eviction requires a GPU-resident page")
             if self._cpu_resident(key):
+                slot = self.hot_cache.location_sets(key)[0].gpu_slot
                 changed_authority = any(
                     item.authoritative_tier == "gpu"
                     for item in self.hot_cache.location_sets(key)
@@ -759,8 +946,13 @@ class ActiveTierCoordinator:
                 self.authority_changes += int(changed_authority)
                 self._migration_epoch += 1
                 self._last_eviction_epoch[key] = self._migration_epoch
-                return self._completed_fence("eviction", None, key)
+                fence = self._completed_fence("eviction", None, key)
+                trace = self.migration_trace
+                if trace is not None:
+                    trace.no_copy_eviction(fence.operation_id, key, slot, trace_context)
+                return fence
             operation = "eviction-{}".format(uuid.uuid4().hex)
+            slot = self.hot_cache.location_sets(key)[0].gpu_slot
             registration = self._begin_gpu_io(key, operation)
             fence = KVOperationFence(
                 operation_id=operation,
@@ -770,6 +962,7 @@ class ActiveTierCoordinator:
                 submit_epoch=key.data_epoch,
             )
             self._operations[operation] = fence
+            self._trace_submit(operation, key, slot, "D2H", None, trace_context)
             try:
                 future = self._executor.submit(
                     self._run_d2h, key, operation, registration, fence
@@ -790,6 +983,7 @@ class ActiveTierCoordinator:
                         error.kv_cleanup_error = cleanup_error
                     except BaseException:
                         pass
+                self._trace_terminal(operation, "failed", error=error)
                 raise
             fence.io_future = future
             future.add_done_callback(
@@ -814,6 +1008,7 @@ class ActiveTierCoordinator:
             self._operations.pop(operation, None)
         fence.error = cleanup_error
         fence.status = "cancelled"
+        self._trace_terminal(operation, "cancelled", error=cleanup_error)
 
     def _run_d2h(self, key, operation, registration, fence):
         cpu_handles = {}
@@ -877,6 +1072,7 @@ class ActiveTierCoordinator:
                 self._migration_epoch += 1
                 self._last_eviction_epoch[key] = self._migration_epoch
             fence.completion_epoch = key.data_epoch
+            self._trace_terminal(operation, "completed", self.hot_cache.gpu_page_bytes)
             return tuple(cpu_handles.values())
         except BaseException as error:
             self.migration_cancellations += int(fence.cancelled)
@@ -900,6 +1096,8 @@ class ActiveTierCoordinator:
                             error.kv_cleanup_error = cleanup_error
                         except BaseException:
                             pass
+            self._trace_terminal(operation, "cancelled" if fence.cancelled else "failed",
+                                 error=error)
             raise
         finally:
             with self._lock:
@@ -914,6 +1112,10 @@ class ActiveTierCoordinator:
             if not consumers:
                 self._consumers.pop(fence.operation_id, None)
             return True
+
+    def has_fence_consumer(self, fence, request_id):
+        with self._lock:
+            return request_id in self._consumers.get(fence.operation_id, ())
 
     def cancel_fence(self, fence, request_id=None):
         with self._lock:
@@ -946,34 +1148,35 @@ class ActiveTierCoordinator:
         deadline = time.monotonic() + float(timeout)
         while True:
             with self._lock:
+                guards = tuple(
+                    guard for guard in self._execution_guards.values()
+                    if request_id is None or guard.request_id == request_id
+                )
+            for guard in guards:
+                if not guard.submitted:
+                    guard.abort()
+                else:
+                    self._recover_hot_cache_execution(guard)
+            with self._lock:
                 fences = tuple(
-                    fence
-                    for fence in self._operations.values()
+                    fence for fence in self._operations.values()
                     if request_id is None or fence.request_id == request_id
                 )
-                unsubmitted = tuple(
-                    guard
+                remaining_guards = any(
+                    request_id is None or guard.request_id == request_id
                     for guard in self._execution_guards.values()
-                    if (request_id is None or guard.request_id == request_id)
-                    and not guard.submitted
                 )
-            for guard in unsubmitted:
-                guard.abort()
-            if not fences:
-                with self._lock:
-                    remaining = any(
-                        request_id is None or fence.request_id == request_id
-                        for fence in self._operations.values()
-                    )
-                if not remaining:
-                    return True
+            if not fences and not remaining_guards:
+                return True
+            remaining_seconds = deadline - time.monotonic()
+            if remaining_seconds <= 0:
+                raise KVLifecycleError("Active Tier quiesce timed out with pending operations")
             for fence in fences:
-                remaining_seconds = deadline - time.monotonic()
-                if remaining_seconds <= 0:
-                    raise KVLifecycleError(
-                        "Active Tier quiesce timed out with pending operations"
-                    )
-                fence.wait(timeout_seconds=remaining_seconds)
+                # A failed Guard Fence is not an Event completion proof.
+                # Recover through its Guard, including missing-operation cases.
+                if fence.kind != "hot_cache_execution":
+                    fence.wait(timeout_seconds=max(0.0, deadline - time.monotonic()))
+            time.sleep(min(0.001, max(0.0, deadline - time.monotonic())))
 
     def acquire_wave(
         self,
@@ -983,6 +1186,7 @@ class ActiveTierCoordinator:
         timeout=10.0,
         cancel_event=None,
         layer=None,
+        trace_context=None,
     ):
         """Prefetch and compute-pin one bounded attention wave."""
 
@@ -1003,9 +1207,12 @@ class ActiveTierCoordinator:
             request_id, cleanup_timeout=max(1.0, float(timeout))
         )
         with self._lock:
+            if self._closing or self._closed:
+                raise KVLifecycleError("Active Tier coordinator is closing")
             if request_id in self._groups:
                 raise KVLifecycleError("request already has an active wave")
             self._groups[request_id] = group
+            self._acquiring_waves += 1
         started = time.perf_counter()
         try:
             prefetched_keys = []
@@ -1019,6 +1226,7 @@ class ActiveTierCoordinator:
                             key,
                             request_id=request_id,
                             exclude_keys=keys,
+                            trace_context=trace_context,
                         )
                     )
                 else:
@@ -1027,17 +1235,30 @@ class ActiveTierCoordinator:
             pinned = []
             try:
                 for key in keys:
-                    self._pin_attention_key(key, layer=layer)
-                    pinned.append(key)
-            except BaseException:
-                self._release_attention_wave_now(tuple(pinned))
+                    registration = self._registration(key)
+                    record = _WavePin(
+                        key, registration.page_handle,
+                        ComputePinToken(), ComputePinToken(),
+                    )
+                    pinned.append(record)
+                    self._pin_attention_key(record, layer=layer)
+            except BaseException as error:
+                try:
+                    self._release_attention_wave_now(tuple(pinned))
+                except BaseException as cleanup_error:
+                    group.pin_recovery = tuple(pinned)
+                    error.kv_cleanup_error = cleanup_error
                 raise
-            return ActiveTierAttentionWave(
+            wave = ActiveTierAttentionWave(
                 self,
                 keys,
                 request_id,
                 prefetched_page_keys=tuple(prefetched_keys),
+                pin_records=tuple(pinned),
             )
+            with self._lock:
+                self._waves[id(wave)] = wave
+            return wave
         except TimeoutError:
             self.prefetch_timeouts += 1
             group.cleanup(timeout=max(1.0, float(timeout)))
@@ -1051,113 +1272,210 @@ class ActiveTierCoordinator:
         finally:
             self.prefetch_wait_ms += (time.perf_counter() - started) * 1000.0
             with self._lock:
-                self._groups.pop(request_id, None)
+                self._acquiring_waves -= 1
+                if group._released and not getattr(group, "pin_recovery", ()):
+                    self._groups.pop(request_id, None)
 
-    def _pin_attention_key(self, key, layer=None):
-        registration = self._registration(key)
-        selected = False
-        hot_pinned = False
-        try:
-            self.hot_cache.mark_selected(key)
-            selected = True
-            self.hot_cache.pin_slot(key, kind="compute", layer=layer)
-            hot_pinned = True
-            self.page_pool.pin(registration.page_handle, kind="compute")
-        except BaseException:
-            if hot_pinned:
-                self.hot_cache.unpin_slot(key, kind="compute")
-            if selected:
-                self.hot_cache.unmark_selected(key)
-            raise
-
-    def _submit_attention_release(self, keys, request_id):
-        keys = tuple(keys)
-        event = self._record_compute_event()
-        fence = KVOperationFence(
-            operation_id="attention-wave-{}".format(uuid.uuid4().hex),
-            request_id=request_id,
-            kind="attention_wave",
-            source_handles=tuple(
-                self._registration(key).page_handle for key in keys
-            ),
-            submit_epoch=max((key.data_epoch for key in keys), default=0),
+    def _pin_attention_key(self, record, layer=None):
+        self.page_pool.acquire_compute_token(record.page_handle, record.pool_token)
+        self.hot_cache.acquire_compute_token(
+            record.key, record.hot_token, layer=layer
         )
+
+    def _submit_attention_release(self, wave):
+        fence = wave.completion_fence
+        if fence is None:
+            records = wave.pin_records
+            event = self._record_compute_event()
+            fence = KVOperationFence(
+                operation_id="attention-wave-{}".format(uuid.uuid4().hex),
+                request_id=wave.request_id,
+                kind="attention_wave",
+                source_handles=tuple(record.page_handle for record in records),
+                submit_epoch=max((record.key.data_epoch for record in records), default=0),
+            )
+            fence.pin_records = records
+            fence.event_completed = False
+            fence._compute_event = event
+            fence._completion_proxy = Future()
+            fence._worker_claimed = False
+            fence._cancel_cleanup_started = False
+            fence._submit_acknowledged = False
+            fence._submit_exception = False
+            fence._wave = wave
+            fence.io_future = fence._completion_proxy
+            fence._completion_proxy.add_done_callback(
+                lambda completed: self._cleanup_cancelled_attention_submission(
+                    completed, records, event, fence
+                )
+            )
+            wave.completion_fence = fence
+            wave.closed = True
         with self._lock:
             self._operations[fence.operation_id] = fence
-        future = self._executor.submit(
-            self._finish_attention_release, keys, event, fence
-        )
-        fence.io_future = future
+        try:
+            future = self._executor.submit(self._run_attention_release_once, fence)
+        except BaseException:
+            fence._submit_exception = True
+            with self._lock:
+                if not fence._worker_claimed:
+                    self._operations.pop(fence.operation_id, None)
+            raise
+        fence._submit_acknowledged = True
+        if not fence._submit_exception:
+            fence.io_future = future
         future.add_done_callback(
             lambda completed: self._cleanup_cancelled_attention_submission(
-                completed, keys, event, fence
+                completed, fence.pin_records, fence._compute_event, fence
             )
         )
         return fence
 
+    def _run_attention_release_once(self, fence):
+        with self._lock:
+            if fence._worker_claimed:
+                return True
+            fence._worker_claimed = True
+            self._operations[fence.operation_id] = fence
+            active = fence._completion_proxy.set_running_or_notify_cancel()
+        if not active:
+            self._cleanup_cancelled_attention_submission(
+                fence._completion_proxy, fence.pin_records,
+                fence._compute_event, fence,
+            )
+            return True
+        try:
+            result = self._finish_attention_release(
+                fence.pin_records, fence._compute_event, fence
+            )
+        except BaseException as error:
+            fence._completion_proxy.set_exception(error)
+            raise
+        fence._completion_proxy.set_result(result)
+        return result
+
     def _cleanup_cancelled_attention_submission(
-        self, future, keys, event, fence
+        self, future, records, event, fence
     ):
         if not future.cancelled():
             return
+        with self._lock:
+            if fence._cancel_cleanup_started:
+                return
+            fence._cancel_cleanup_started = True
+            fence._worker_claimed = True
         cleanup_error = None
         try:
             # Direct external Fence cancellation is allowed to block here:
             # compute pins cannot be released before the recorded stream Event.
             event.synchronize()
-            self._release_attention_wave_now(keys)
+            fence.event_completed = True
+            self._release_attention_wave_now(records)
         except BaseException as error:
             cleanup_error = error
-        with self._lock:
-            self._operations.pop(fence.operation_id, None)
-        fence.error = cleanup_error
-        fence.status = "cancelled"
+        if cleanup_error is None:
+            with self._lock:
+                self._operations.pop(fence.operation_id, None)
+                self._waves.pop(id(fence._wave), None)
+            fence.status = "cancelled"
+        else:
+            fence.error = cleanup_error
+        if future is not fence._completion_proxy:
+            fence._completion_proxy.cancel()
 
-    def _finish_attention_release(self, keys, event, fence):
+    def _finish_attention_release(self, records, event, fence):
         try:
             event.synchronize()
-            self._release_attention_wave_now(keys)
+            fence.event_completed = True
+            self._release_attention_wave_now(records)
             fence.completion_epoch = fence.submit_epoch
+            with self._lock:
+                self._operations.pop(fence.operation_id, None)
+                self._waves.pop(id(fence._wave), None)
             return True
         except BaseException as error:
             fence.error = error
             raise
-        finally:
-            with self._lock:
-                self._operations.pop(fence.operation_id, None)
 
-    def _release_attention_wave_now(self, keys):
+    def _release_attention_wave_now(self, records):
         first_error = None
-        for key in reversed(tuple(keys)):
-            registration = self._registration(key)
-            for action in (
-                lambda: self.page_pool.unpin(
-                    registration.page_handle, kind="compute"
-                ),
-                lambda: self.hot_cache.unpin_slot(key, kind="compute"),
-                lambda: self.hot_cache.unmark_selected(key),
+        for record in reversed(tuple(records)):
+            for resource, token in (
+                (self.page_pool, record.pool_token),
+                (self.hot_cache, record.hot_token),
             ):
+                state = resource.compute_token_state(token)
+                if token.resource_uuid is None:
+                    continue
+                if state == "released":
+                    continue
+                if state != "acquired":
+                    if first_error is None:
+                        first_error = KVLifecycleError(
+                            "attention compute token state is unknown"
+                        )
+                    continue
                 try:
-                    action()
+                    resource.release_compute_token(token)
                 except BaseException as error:
                     if first_error is None:
                         first_error = error
         if first_error is not None:
             raise first_error
 
+    def _recover_attention_release(self, fence):
+        if (not getattr(fence, "event_completed", False)
+                or fence.io_future is None or not fence.io_future.done()):
+            raise KVLifecycleError("attention wave has no completed device event")
+        self._release_attention_wave_now(fence.pin_records)
+        with self._lock:
+            self._operations.pop(fence.operation_id, None)
+            self._waves.pop(id(fence._wave), None)
+
+    def recover_completed_attention(self):
+        """Retry failed Wave cleanup only after its device work has ended."""
+        with self._lock:
+            fences = tuple(self._operations.values())
+        for fence in fences:
+            if (fence.kind == "attention_wave"
+                    and getattr(fence, "event_completed", False)
+                    and fence.io_future is not None and fence.io_future.done()):
+                self._recover_attention_release(fence)
+
     def unregister_page(self, key, *, validate_epoch=True):
         registration = self._registration(key)
-        cpu_slots = self.hot_cache.unregister_page(
-            key,
-            expected_data_epoch=(key.data_epoch if validate_epoch else None),
-            validate_epoch=validate_epoch,
-        )
-        for slot in cpu_slots:
-            self.cpu_store.release(slot, expected_data_epoch=key.data_epoch)
+        cpu_slots = registration.cleanup_cpu_slots
+        if cpu_slots is None:
+            cpu_slots = self.hot_cache.unregister_page(
+                key,
+                expected_data_epoch=(key.data_epoch if validate_epoch else None),
+                validate_epoch=validate_epoch,
+            )
+            with self._lock:
+                self._registered[key] = _RegisteredPage(
+                    registration.page_handle, registration.valid_tokens,
+                    tuple(cpu_slots),
+                )
+        for index, slot in enumerate(cpu_slots):
+            try:
+                self.cpu_store.release(slot, expected_data_epoch=key.data_epoch)
+            except BaseException:
+                if self.cpu_store.slot_release_state(slot) == "released":
+                    with self._lock:
+                        self._registered[key] = _RegisteredPage(
+                            registration.page_handle, registration.valid_tokens,
+                            tuple(cpu_slots[index + 1:]),
+                        )
+                raise
+            with self._lock:
+                self._registered[key] = _RegisteredPage(
+                    registration.page_handle, registration.valid_tokens,
+                    tuple(cpu_slots[index + 1:]),
+                )
+        # A failed descriptor check retains the registration for a later retry.
+        self.page_pool.descriptor(registration.page_handle)
         with self._lock:
             self._registered.pop(key, None)
-        # Prove that this Location cleanup did not alter Request ownership.
-        self.page_pool.descriptor(registration.page_handle)
 
     def stats(self):
         hot = self.hot_cache.stats()
@@ -1214,49 +1532,144 @@ class ActiveTierCoordinator:
         with self._lock:
             if self._closed:
                 return
+            if self._close_in_progress:
+                raise KVLifecycleError("Active Tier close is already in progress")
+            self._closing = True
+            if self._acquiring_waves:
+                raise KVLifecycleError("Active Tier wave acquisition is in progress")
+            self._close_in_progress = True
+        try:
+            self._close_once()
+        finally:
+            with self._lock:
+                self._close_in_progress = False
+
+    def _close_once(self):
+        with self._lock:
             groups = tuple(self._groups.values())
             guards = tuple(self._execution_guards.values())
+            waves = tuple(self._waves.values())
+        cleanup_error = None
+
+        def record_error(error):
+            nonlocal cleanup_error
+            if cleanup_error is None:
+                cleanup_error = error
+            else:
+                prior = tuple(getattr(cleanup_error, "kv_cleanup_errors", ()))
+                cleanup_error.kv_cleanup_errors = prior + (error,)
+
         for group in groups:
             try:
                 group.cleanup()
-            except BaseException:
-                pass
+                records = getattr(group, "pin_recovery", ())
+                if records:
+                    self._release_attention_wave_now(records)
+                    group.pin_recovery = ()
+                    with self._lock:
+                        self._groups.pop(group.request_id, None)
+            except BaseException as error:
+                record_error(error)
+        for wave in waves:
+            try:
+                if wave.completion_fence is None:
+                    wave.abort_unsubmitted()
+                elif not (wave.completion_fence._submit_acknowledged
+                          or wave.completion_fence._worker_claimed
+                          or wave.completion_fence._completion_proxy.done()):
+                    wave.submit_close()
+            except BaseException as error:
+                record_error(error)
         for guard in guards:
             if guard.submitted:
                 continue
             try:
                 guard.abort()
-            except BaseException:
-                pass
+            except BaseException as error:
+                if not self.hot_cache.has_execution_guard(guard.token):
+                    with self._lock:
+                        self._execution_guards.pop(guard.token, None)
+                        guard.closed = True
+                record_error(error)
         with self._lock:
             fences = tuple(self._operations.values())
         for fence in fences:
             # See cancel_fence(): let queued workers run their cleanup paths.
-            fence.cancelled = True
+            if fence.kind not in {"attention_wave", "hot_cache_execution"}:
+                fence.cancelled = True
+            try:
+                fence.query()
+            except BaseException as error:
+                fence.query_error = error
+                record_error(error)
+                continue
             try:
                 fence.wait()
-            except BaseException:
-                pass
+            except BaseException as error:
+                if (fence.kind == "attention_wave"
+                        and getattr(fence, "event_completed", False)
+                        and fence.io_future is not None
+                        and fence.io_future.done()):
+                    try:
+                        self._recover_attention_release(fence)
+                        continue
+                    except BaseException as recovery_error:
+                        record_error(recovery_error)
+                with self._lock:
+                    still_active = fence.operation_id in self._operations
+                worker_done = (
+                    fence.io_future is not None and fence.io_future.done()
+                )
+                worker_error = fence.error
+                cancelled_cleanly = (
+                    fence.cancelled and worker_done and not still_active
+                    and (
+                        worker_error is None
+                        or isinstance(worker_error, PrefetchCancelled)
+                    )
+                    and getattr(worker_error, "kv_cleanup_error", None) is None
+                )
+                if not cancelled_cleanly:
+                    record_error(error)
+        with self._lock:
+            submitted_guards = tuple(
+                guard for guard in self._execution_guards.values()
+                if guard.submitted or guard.unproven
+            )
+        for guard in submitted_guards:
+            try:
+                if not self._recover_hot_cache_execution(guard):
+                    raise KVLifecycleError(
+                        "hot-cache execution has no completed device event or cleanup is still running"
+                    )
+            except BaseException as error:
+                record_error(error)
+        if cleanup_error is not None:
+            raise cleanup_error
+        with self._lock:
+            registrations = tuple(self._registered.values())
+        if any(self.page_pool.descriptor(item.page_handle).compute_tokens
+               for item in registrations):
+            raise KVLifecycleError("attention wave still owns compute tokens")
         self._executor.shutdown(wait=True)
-        cleanup_error = None
         with self._lock:
             registered = tuple(self._registered)
         for key in registered:
             try:
                 self.unregister_page(key, validate_epoch=False)
             except BaseException as error:
-                if cleanup_error is None:
-                    cleanup_error = error
+                record_error(error)
+        if cleanup_error is not None:
+            raise cleanup_error
         with self._lock:
             self._operations.clear()
             self._prefetches.clear()
             self._consumers.clear()
             self._groups.clear()
             self._execution_guards.clear()
+            self._waves.clear()
             self._last_eviction_epoch.clear()
             self._closed = True
-        if cleanup_error is not None:
-            raise cleanup_error
 
     def __enter__(self):
         self._check_open()

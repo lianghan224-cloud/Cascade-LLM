@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "docker/**"
+      - "deployment/**"
       - "providers/**"
       - "layer_streaming/**"
       - "tests/**"
@@ -12,7 +13,7 @@ on:
       - "requirements.lock"
       - ".github/workflows/docker-contracts.yml"
   push:
-    branches: [framework-v0]
+    branches: [work/cascade-maintenance]
 
 jobs:
   compose-and-contracts:
@@ -20,9 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate Compose
-        run: docker compose --env-file docker/versions.env config
+        run: CASCADE_SOURCE_ROOT="$PWD" docker compose --env-file deployment/docker/.env.example -f deployment/docker/docker-compose.yml config
       - name: Validate shell scripts
-        run: bash -n docker/*.sh docker/scripts/*.sh scripts/cascade-docker.sh
+        run: bash -n deployment/docker/*.sh docker/*.sh docker/scripts/*.sh scripts/cascade-docker.sh
 
   generic-image:
     runs-on: ubuntu-22.04
@@ -35,7 +36,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: docker/Dockerfile
+          file: deployment/docker/Dockerfile
           target: runtime
           push: false
           build-args: |

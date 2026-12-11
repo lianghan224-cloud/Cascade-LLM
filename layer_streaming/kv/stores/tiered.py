@@ -155,6 +155,7 @@ class RequestScopedPrefetchGroup:
         self.fences = []
         self._operation_ids = set()
         self._cancelled = False
+        self._cancelled_ids = set()
         self._released = False
         self._lock = threading.RLock()
 
@@ -182,12 +183,19 @@ class RequestScopedPrefetchGroup:
 
     def cancel(self):
         with self._lock:
-            if self._cancelled:
+            if self._released:
                 return self
             self._cancelled = True
-            fences = tuple(self.fences)
-        for fence in fences:
-            self.store.cancel_fence(fence, request_id=self.request_id)
+            for fence in tuple(self.fences):
+                if fence.operation_id in self._cancelled_ids:
+                    continue
+                try:
+                    self.store.cancel_fence(fence, request_id=self.request_id)
+                except BaseException:
+                    if not self.store.has_fence_consumer(fence, self.request_id):
+                        self._cancelled_ids.add(fence.operation_id)
+                    raise
+                self._cancelled_ids.add(fence.operation_id)
         return self
 
     def quiesce(self, timeout=None):
@@ -195,29 +203,27 @@ class RequestScopedPrefetchGroup:
         deadline = time.monotonic() + timeout
         with self._lock:
             pending = list(self.fences)
-        while pending:
-            pending = [fence for fence in pending if not fence.query()]
-            if not pending:
-                break
-            if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    "prefetch group {!r} did not quiesce within {:.3f}s".format(
-                        self.request_id, timeout
+            while pending:
+                pending = [fence for fence in pending if not fence.query()]
+                if not pending:
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        "prefetch group {!r} did not quiesce within {:.3f}s".format(
+                            self.request_id, timeout
+                        )
                     )
-                )
-            time.sleep(0.001)
+                time.sleep(0.001)
         return self
 
     def _abort_and_quiesce(self, original_error):
-        self.cancel()
         try:
-            self.quiesce()
+            self.cleanup()
         except BaseException as cleanup_error:
             try:
                 original_error.kv_cleanup_error = cleanup_error
             except BaseException:
                 pass
-        self.release()
 
     def wait(self, timeout=10.0, cancel_event=None):
         deadline = time.monotonic() + float(timeout)
@@ -263,20 +269,45 @@ class RequestScopedPrefetchGroup:
         with self._lock:
             if self._released:
                 return self
-            self._released = True
-            fences = tuple(self.fences)
-        for fence in fences:
-            self.store.release_fence_consumer(
-                fence, request_id=self.request_id
-            )
+            for fence in tuple(self.fences):
+                try:
+                    self.store.release_fence_consumer(
+                        fence, request_id=self.request_id
+                    )
+                except BaseException:
+                    if not self.store.has_fence_consumer(fence, self.request_id):
+                        self.fences.remove(fence)
+                        self._operation_ids.discard(fence.operation_id)
+                    raise
+                self.fences.remove(fence)
+                self._operation_ids.discard(fence.operation_id)
+            self._released = not self.fences
         return self
 
     def cleanup(self, timeout=None):
-        self.cancel()
-        try:
-            self.quiesce(timeout=timeout)
-        finally:
-            self.release()
+        with self._lock:
+            error = None
+            try:
+                self.cancel()
+            except BaseException as current:
+                error = current
+            try:
+                self.quiesce(timeout=timeout)
+            except BaseException as current:
+                if error is None:
+                    error = current
+                else:
+                    error.kv_cleanup_error = current
+            else:
+                try:
+                    self.release()
+                except BaseException as current:
+                    if error is None:
+                        error = current
+                    else:
+                        error.kv_cleanup_error = current
+            if error is not None:
+                raise error
         return self
 
 
@@ -839,6 +870,10 @@ class TieredKVStore:
             if not consumers:
                 self._fence_consumers.pop(fence.operation_id, None)
             return True
+
+    def has_fence_consumer(self, fence, request_id):
+        with self._lock:
+            return request_id in self._fence_consumers.get(fence.operation_id, ())
 
     def cancel_fence(self, fence, request_id=None):
         cancellation_key = getattr(fence, "cancellation_key", None)

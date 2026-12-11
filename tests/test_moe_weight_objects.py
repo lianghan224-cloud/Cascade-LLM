@@ -10,7 +10,7 @@ from layer_streaming.moe.objects import (
     WeightObjectSource,
 )
 
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 def record(key, name="tensor", offset=0, nbytes=32):

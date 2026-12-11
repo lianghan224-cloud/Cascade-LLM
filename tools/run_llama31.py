@@ -348,6 +348,10 @@ def parse_args():
         action="store_true",
         help="Explicitly permit a diagnostic reference paged provider.",
     )
+    parser.add_argument(
+        "--experimental-dense-decode", action="store_true",
+        help="Opt into unqualified R6.8 caller-stream Dense GPU execution; off by default",
+    )
     parser.add_argument("--return-full-logits", action="store_true")
     parser.add_argument("--capture-step-topk", action="store_true",
                         help="Diagnostic per-step sampled logits; disable for performance runs")
@@ -714,6 +718,7 @@ def main():
             selection=selection_name.replace("-", "_"),
             reuse=kv_reuse,
             attention_backend=args.kv_attention_backend,
+            experimental_dense_decode=args.experimental_dense_decode,
             page_size=args.kv_block_size,
             gpu_hot_budget_bytes=gpu_hot_budget_bytes,
             cpu_budget_bytes=args.kv_cpu_budget,
@@ -977,10 +982,15 @@ def main():
             input_device=device,
             finish_step=lambda state: finish_profiled(state, current_phase),
         )
+
+        def confirm_completed_attention_calls():
+            executor.kv_cache.runtime.confirm_attention_execution()
+
         with torch.inference_mode():
             prefill_started = time.perf_counter()
             session.prefill(input_ids)
             torch.cuda.synchronize(device)
+            confirm_completed_attention_calls()
             time_to_first_token_ms = (
                 time.perf_counter() - prefill_started
             ) * 1000.0
@@ -989,6 +999,7 @@ def main():
             if args.capture_step_topk:
                 step_topk.append(sampled_step_topk(session))
             torch.cuda.synchronize(device)
+            confirm_completed_attention_calls()
             request_timing.first_token()
             first_token_seconds = time.perf_counter() - prefill_started
             generated.append(next_token)
@@ -1000,6 +1011,7 @@ def main():
                 if args.capture_step_topk:
                     step_topk.append(sampled_step_topk(session))
                 torch.cuda.synchronize(device)
+                confirm_completed_attention_calls()
                 request_timing.next_token()
                 token_latencies.append(
                     (time.perf_counter() - started) * 1000.0
@@ -1013,6 +1025,23 @@ def main():
         text_output = tokenizer.decode(
             generated_ids[0], skip_special_tokens=True
         )
+        session.close()
+        kv_profile = executor.kv_cache.profile_stats()
+        post_close_resources = {
+            "scope": "post_session_close_pre_executor_close",
+            "kv_pool_allocated_pages": kv_profile["kv_pool_allocated_pages"],
+            "active_requests": kv_profile["active_requests"],
+            "gpu_kv_used_pages": kv_profile["gpu_kv_used_pages"],
+            "cpu_kv_used_bytes": kv_profile["cpu_kv_used_bytes"],
+            "pending_tier_operations": kv_profile.get("pending_tier_operations"),
+            "total_pin_count": kv_profile["total_pin_count"],
+            "active_hot_cache_execution_guards": kv_profile.get(
+                "active_hot_cache_execution_guards"
+            ),
+            "pending_append_fences": kv_profile["pending_append_fences"],
+            "pending_attention_fences": kv_profile["pending_attention_fences"],
+            "cuda_allocator_reserved_bytes": torch.cuda.memory_reserved(device),
+        }
         vocab_pinned_bytes = (
                 vocab_runtime.extra_pinned_cpu_bytes
                 if vocab_runtime is not None
@@ -1044,11 +1073,14 @@ def main():
             cpu_resident_bytes=plan.host_arena_bytes,
             pinned_bytes=store.pinned_bytes + vocab_pinned_bytes,
             kv_cache_bytes=executor.kv_cache.nbytes,
-            kv_profiles=[executor.kv_cache.profile_stats()],
+            kv_profiles=[kv_profile],
             finish_profiles=finish_profiles,
             device=device,
         )
         result = report.as_dict()
+        result["pipeline"]["kv"]["post_session_close_resources"] = (
+            post_close_resources
+        )
         if args.capture_step_topk:
             result["diagnostic_step_topk"] = step_topk
         result["timings"]["c6"] = {

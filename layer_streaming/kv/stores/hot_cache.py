@@ -21,7 +21,7 @@ from ..device_metadata import (
     DeviceKVPageTable,
 )
 from ..errors import KVCapacityError, KVLifecycleError
-from ..types import PageState
+from ..types import ComputePinToken, PageState
 from .base import KVStoreCapability
 from .tiered import ResidencyState
 
@@ -109,6 +109,10 @@ class _HotSlotRecord:
     inflight_compute: int = 0
     inflight_io: int = 0
     selected_count: int = 0
+    compute_tokens: set = field(default_factory=set)
+    token_pin_count: int = 0
+    token_selected_count: int = 0
+    single_page_write: bool = False
     pending_operations: set = field(default_factory=set)
     last_access_epoch: int = 0
 
@@ -278,6 +282,10 @@ class GPUHotKVCache:
                 )
             self._execution_guards.remove(token)
         return token
+
+    def has_execution_guard(self, token):
+        with self._lock:
+            return str(token) in self._execution_guards
 
     def _assert_arena_mutable(self, operation):
         if self._execution_guards:
@@ -797,6 +805,10 @@ class GPUHotKVCache:
             return "selected"
         if slot.pending_operations:
             return "pending_operation"
+        if slot.compute_tokens:
+            return "compute_tokens"
+        if slot.single_page_write:
+            return "single_page_write"
         if descriptor.pin_count:
             return "page_pinned"
         if descriptor.inflight_compute or descriptor.inflight_io:
@@ -846,6 +858,8 @@ class GPUHotKVCache:
     def _release_slot(self, record, handle):
         self._assert_arena_mutable("release a GPU hot slot")
         slot = self._slot_record(handle, page_key=record.key)
+        if slot.compute_tokens:
+            raise KVLifecycleError("cannot release GPU slot with compute tokens")
         for location in record.locations.values():
             location.gpu_slot = None
             location.gpu_state = ResidencyState.ABSENT
@@ -856,6 +870,10 @@ class GPUHotKVCache:
         slot.inflight_compute = 0
         slot.inflight_io = 0
         slot.selected_count = 0
+        slot.compute_tokens.clear()
+        slot.token_pin_count = 0
+        slot.token_selected_count = 0
+        slot.single_page_write = False
         slot.pending_operations.clear()
         slot.last_access_epoch = 0
         self._free_slot_ids.append(handle.slot_id)
@@ -867,6 +885,88 @@ class GPUHotKVCache:
                 for item in record.locations.values()
             ),
         )
+
+    def acquire_compute_token(self, key, token, *, layer=None):
+        if not isinstance(token, ComputePinToken):
+            raise TypeError("expected ComputePinToken")
+        with self._lock:
+            record = self._record(key)
+            handle = next(iter({item.gpu_slot for item in record.locations.values()}))
+            slot = self._slot_record(handle, page_key=key)
+            if token.resource_uuid is not None:
+                raise KVLifecycleError("hot compute token cannot be acquired")
+            if slot.single_page_write:
+                raise KVLifecycleError("cannot read a GPU hot page during append")
+            if slot.state != ResidencyState.RESIDENT:
+                location = record.locations.get(None if layer is None else int(layer))
+                if location is None or location.gpu_state != ResidencyState.RESIDENT:
+                    raise KVLifecycleError("compute cannot pin a non-resident GPU layer")
+            token.resource_uuid = self.cache_uuid
+            token.resource_id = handle.slot_id
+            token.generation = handle.generation
+            slot.pin_count += 1
+            slot.inflight_compute += 1
+            slot.selected_count += 1
+            slot.token_pin_count += 1
+            slot.token_selected_count += 1
+            token.active = True
+            token.selected_active = True
+            slot.compute_tokens.add(token)
+            self._touch(slot)
+            return token
+
+    def compute_token_state(self, token):
+        with self._lock:
+            if not isinstance(token, ComputePinToken) or token.resource_uuid != self.cache_uuid:
+                return "unknown"
+            if not isinstance(token.resource_id, int) or not 0 <= token.resource_id < self.gpu_capacity_pages:
+                return "unknown"
+            slot = self._slots[token.resource_id]
+            if token in slot.compute_tokens:
+                if (slot.generation == token.generation
+                        and slot.pin_count >= slot.token_pin_count
+                        and slot.inflight_compute >= slot.token_pin_count
+                        and slot.selected_count >= slot.token_selected_count
+                        and (not token.active or slot.token_pin_count > 0)
+                        and (not token.selected_active or slot.token_selected_count > 0)
+                        and not token.released):
+                    return "acquired"
+                return "unknown"
+            if (token.released and not token.active and not token.selected_active
+                    and slot.generation >= token.generation):
+                return "released"
+            return "unknown"
+
+    def _release_token_pin(self, slot, token):
+        if slot.pin_count <= 0 or slot.inflight_compute <= 0:
+            raise KVLifecycleError("GPU hot compute pin accounting underflow")
+        slot.pin_count -= 1
+        slot.inflight_compute -= 1
+        slot.token_pin_count -= 1
+        token.active = False
+
+    def _release_token_selection(self, slot, token):
+        if slot.selected_count <= 0:
+            raise KVLifecycleError("GPU hot selected count underflow")
+        slot.selected_count -= 1
+        slot.token_selected_count -= 1
+        token.selected_active = False
+
+    def release_compute_token(self, token):
+        with self._lock:
+            state = self.compute_token_state(token)
+            if state == "released":
+                return
+            if state != "acquired":
+                raise KVLifecycleError("hot compute token state is unknown")
+            slot = self._slots[token.resource_id]
+            if token.active:
+                self._release_token_pin(slot, token)
+            if token.selected_active:
+                self._release_token_selection(slot, token)
+            slot.compute_tokens.remove(token)
+            token.released = True
+            self._touch(slot)
 
     def pin_slot(
         self,
@@ -884,6 +984,8 @@ class GPUHotKVCache:
                 iter({location.gpu_slot for location in record.locations.values()})
             )
             slot = self._slot_record(handle, page_key=key)
+            if kind == "compute" and slot.single_page_write:
+                raise KVLifecycleError("cannot read a GPU hot page during append")
             if slot.state != ResidencyState.RESIDENT and kind == "compute":
                 layer = None if layer is None else int(layer)
                 location = record.locations.get(layer)
@@ -927,6 +1029,8 @@ class GPUHotKVCache:
             )
             if slot.pin_count <= 0 or counter <= 0:
                 raise KVLifecycleError("GPU hot slot pin accounting underflow")
+            if kind == "compute" and counter <= slot.token_pin_count:
+                raise KVLifecycleError("legacy compute unpin would release a token pin")
             slot.pin_count -= 1
             if kind == "compute":
                 slot.inflight_compute -= 1
@@ -964,21 +1068,70 @@ class GPUHotKVCache:
             slot = self._slot_record(handle, page_key=key)
             if slot.selected_count <= 0:
                 raise KVLifecycleError("GPU hot slot selected count underflow")
+            if slot.selected_count <= slot.token_selected_count:
+                raise KVLifecycleError("legacy selection release would release a token")
             slot.selected_count -= 1
 
-    def begin_pending(self, key, operation, *, expected_data_epoch=None):
+    def begin_pending(
+        self, key, operation, *, expected_data_epoch=None,
+        require_resident_idle=False, required_valid_tokens=None,
+    ):
         operation = str(operation)
         if not operation:
             raise ValueError("operation must not be empty")
         with self._lock:
             record = self._record(key, expected_data_epoch)
-            handle = next(
-                iter({location.gpu_slot for location in record.locations.values()})
-            )
+            handles = {location.gpu_slot for location in record.locations.values()}
+            if require_resident_idle and (len(handles) != 1 or None in handles):
+                raise KVCapacityError("single-page append requires a resident GPU page")
+            handle = next(iter(handles))
             slot = self._slot_record(handle, page_key=key)
+            if require_resident_idle:
+                descriptor = self.page_pool.descriptor(record.page_handle)
+                if (
+                    required_valid_tokens is None
+                    or descriptor.valid_tokens != int(required_valid_tokens)
+                    or slot.state != ResidencyState.RESIDENT
+                    or any(
+                        location.gpu_state != ResidencyState.RESIDENT
+                        for location in record.locations.values()
+                    )
+                    or self._execution_guards
+                    or slot.pin_count
+                    or slot.selected_count
+                    or slot.single_page_write
+                    or slot.pending_operations
+                ):
+                    raise KVCapacityError(
+                        "single-page append requires an idle, complete GPU page"
+                    )
+            if self._execution_guards or slot.inflight_compute or slot.selected_count:
+                raise KVLifecycleError("cannot append while GPU hot page is in use")
             if operation in slot.pending_operations:
                 raise KVLifecycleError("GPU hot operation is already pending")
             slot.pending_operations.add(operation)
+            return handle
+
+    def begin_single_page_write(self, key):
+        with self._lock:
+            record = self._record(key)
+            handle = next(iter({item.gpu_slot for item in record.locations.values()}))
+            slot = self._slot_record(handle, page_key=key)
+            if (
+                self._execution_guards or slot.pin_count or slot.selected_count
+                or slot.single_page_write or not slot.pending_operations
+            ):
+                raise KVLifecycleError("cannot write a GPU hot page in use")
+            slot.single_page_write = True
+
+    def end_single_page_write(self, key):
+        with self._lock:
+            record = self._record(key)
+            handle = next(iter({item.gpu_slot for item in record.locations.values()}))
+            slot = self._slot_record(handle, page_key=key)
+            if not slot.single_page_write:
+                raise KVLifecycleError("single-page GPU write is not active")
+            slot.single_page_write = False
 
     def end_pending(self, key, operation, *, expected_data_epoch=None):
         operation = str(operation)
@@ -1013,7 +1166,6 @@ class GPUHotKVCache:
                 operation = str(operation)
                 if operation not in slot.pending_operations:
                     raise KVLifecycleError("GPU hot operation is not pending")
-                slot.pending_operations.remove(operation)
             if kind is not None:
                 counter = (
                     slot.inflight_compute
@@ -1024,6 +1176,11 @@ class GPUHotKVCache:
                     raise KVLifecycleError(
                         "GPU hot slot pin accounting underflow"
                     )
+                if kind == "compute" and counter <= slot.token_pin_count:
+                    raise KVLifecycleError("legacy compute cleanup would release a token pin")
+            if operation is not None:
+                slot.pending_operations.remove(operation)
+            if kind is not None:
                 slot.pin_count -= 1
                 if kind == "compute":
                     slot.inflight_compute -= 1
@@ -1043,7 +1200,6 @@ class GPUHotKVCache:
                 operation = str(operation)
                 if operation not in slot.pending_operations:
                     raise KVLifecycleError("GPU hot operation is not pending")
-                slot.pending_operations.remove(operation)
             if kind is not None:
                 if kind not in {"compute", "io"}:
                     raise ValueError("pin kind must be compute or io")
@@ -1056,6 +1212,11 @@ class GPUHotKVCache:
                     raise KVLifecycleError(
                         "GPU hot slot pin accounting underflow"
                     )
+                if kind == "compute" and counter <= slot.token_pin_count:
+                    raise KVLifecycleError("legacy compute abort would release a token pin")
+            if operation is not None:
+                slot.pending_operations.remove(operation)
+            if kind is not None:
                 slot.pin_count -= 1
                 if kind == "compute":
                     slot.inflight_compute -= 1
@@ -1321,9 +1482,11 @@ class GPUHotKVCache:
             for slot_id, slot in enumerate(self._slots):
                 if (
                     slot.pin_count
+                    or slot.compute_tokens
                     or slot.inflight_compute
                     or slot.inflight_io
                     or slot.selected_count
+                    or slot.single_page_write
                     or slot.pending_operations
                 ):
                     busy.append(slot_id)

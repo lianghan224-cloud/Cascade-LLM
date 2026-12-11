@@ -19,7 +19,7 @@ from transformers import PreTrainedTokenizerFast
 from layer_streaming import ExecutionPolicy
 from layer_streaming.qwen3 import Qwen3ModelAdapter
 from tools import run_llama31
-from test_qwen3_adapter import tiny_config
+from tests.test_qwen3_adapter import tiny_config
 
 
 class Qwen3PublicCPUTest(unittest.TestCase):

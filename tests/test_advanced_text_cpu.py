@@ -13,11 +13,11 @@ from layer_streaming.deepseek_v3_cpu import run_deepseek_v3_text_tokens_cpu
 from layer_streaming.deepseek_v3_weights import deepseek_v3_weight_shapes
 from layer_streaming.qwen35_text_cpu import run_qwen35_text_tokens_cpu
 from layer_streaming.qwen35_text_weights import qwen35_text_weight_shapes
-from test_deepseek_v2_weights import tiny_config
-from test_deepseek_v3_weights import v3_config
-from test_qwen35_moe_cpu import moe_config
-from test_qwen35_text_tower_cpu import request_state
-from test_qwen35_text_weights import tiny_config as qwen_config
+from tests.test_deepseek_v2_weights import tiny_config
+from tests.test_deepseek_v3_weights import v3_config
+from tests.test_qwen35_moe_cpu import moe_config
+from tests.test_qwen35_text_tower_cpu import request_state
+from tests.test_qwen35_text_weights import tiny_config as qwen_config
 
 
 class AdvancedTextCPUTest(unittest.TestCase):

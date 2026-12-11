@@ -18,8 +18,8 @@ from layer_streaming.kv import PagedKVRuntime
 from layer_streaming.moe.adapters import OlmoeModelAdapter
 from layer_streaming.moe.olmoe_engine import OlmoeStreamingEngine
 from tools.serve_gloo_pp_cpu import main
-from test_moe_adapter import tiny_olmoe_config
-from test_olmoe_public_batch import CPUExpertTransfer, FakeEvent, FakeStream
+from tests.test_moe_adapter import tiny_olmoe_config
+from tests.test_olmoe_public_batch import CPUExpertTransfer, FakeEvent, FakeStream
 
 
 class OlmoeServiceBatchTest(unittest.TestCase):

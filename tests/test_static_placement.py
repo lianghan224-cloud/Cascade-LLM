@@ -7,7 +7,7 @@ from layer_streaming import (
     build_static_transformer_placement,
 )
 
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 class StaticTransformerPlacementTest(unittest.TestCase):

@@ -12,7 +12,7 @@ from layer_streaming.policy_resolution import (
     effective_policy_report,
     resolve_execution_policy,
 )
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 from tools import run_llama31
 
 TOOLS_PATH = str(Path(__file__).resolve().parents[1] / "tools")

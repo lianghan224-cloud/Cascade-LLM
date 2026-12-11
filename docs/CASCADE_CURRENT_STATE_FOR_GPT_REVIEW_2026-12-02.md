@@ -1,3 +1,5 @@
+> Historical record. Current source and qualification status: [STATUS.md](STATUS.md). Archived raw evidence: [index](HISTORY_ARCHIVE_INDEX.md).
+
 # Cascade-LLM 当前项目状态与评估材料
 
 日期：2026-12-02。代码基线：`work/cascade-maintenance` 的

@@ -1,9 +1,13 @@
+> Publication copy: machine-specific paths are anonymized; exact original evidence remains private.
+
+> Historical record. Current source and qualification status: [STATUS.md](STATUS.md). Archived raw evidence: [index](HISTORY_ARCHIVE_INDEX.md).
+
 # 实机验收交接：2026-12-04
 
 本轮从 `5fed44704ba5f29af73053a1f8aa993543a6b2d5` 的干净维护分支开始。
-用户已确认模型根目录 `/node2/home/liangh/models`、数据集根目录
-`/node2/home/liangh/datasets`。未下载或改写原始数据；实验文件在本机
-`/node2/home/liangh/repos/Cascade-LLM/reports/validation-2026-12-04/`。
+用户已确认模型根目录 `/path/to/models`、数据集根目录
+`/path/to/datasets`。未下载或改写原始数据；实验文件在本机
+`/path/to/Cascade-LLM/reports/validation-2026-12-04/`。
 `reports/` 受 `.gitignore` 忽略，交接文件本身受 Git 管理。
 
 代码小步提交：`e19f44e` 固定数据读取/归一化；`6b3b3ac` 修复
@@ -78,8 +82,8 @@ HTTP/SSE 交付口径，不能与引擎口径混算。当前仅有两条 2-token
 `cascade serve /v1/generate`，没有新调度器。准备命令：
 
 ```bash
-DATA=/node2/home/liangh/datasets
-MODEL=/node2/home/liangh/models/Llama-3.1-8B-Instruct
+DATA=/path/to/datasets
+MODEL=/path/to/models/Llama-3.1-8B-Instruct
 OUT=reports/validation-2026-12-04/datasets
 for name in ShareGPT LongBench HumanEval MMLU-Pro; do
   slug=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
@@ -95,7 +99,7 @@ done
 传仅 OLMoE 使用的 `--pinned-budget-mib`。
 
 ```bash
-MODEL=/node2/home/liangh/models/Llama-3.1-8B-Instruct
+MODEL=/path/to/models/Llama-3.1-8B-Instruct
 CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
 .venv/bin/cascade run --checkpoint "$MODEL" --device cuda:0 \
   --prompt Hello --max-new-tokens 2 --top-k 1 --weight-store pinned_staging \
@@ -112,7 +116,7 @@ OLMoE 使用同一公共 `run` 和独立 HF 参考，随后用
 `tools/compare_step_topk.py` 比对，仍须进一步补全词表数值门槛。
 
 ```bash
-MODEL=/node2/home/liangh/models/OLMoE-1B-7B-0924
+MODEL=/path/to/models/OLMoE-1B-7B-0924
 CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
 .venv/bin/cascade run --checkpoint "$MODEL" --device cuda:0 --prompt Hello \
   --max-new-tokens 2 --top-k 10 --weight-store pinned_staging --slots 2 \
@@ -134,7 +138,7 @@ A 通过后才启动真实 ShareGPT 错峰、EOS、取消和连续批。已有�
 保留其 ID 和 token 数。示例：
 
 ```bash
-MODEL=/node2/home/liangh/models/Llama-3.1-8B-Instruct
+MODEL=/path/to/models/Llama-3.1-8B-Instruct
 .venv/bin/cascade serve --checkpoint "$MODEL" --device cuda --mode single \
   --max-active 4 --max-batch-size 4 --page-count 256 --slots 2 \
   --gpu-weight-budget-mib 1024 --pinned-budget-mib 512 --port 8000
@@ -184,12 +188,12 @@ Llama 原配置仍是 `8/198` 失败，原 logits prefill/decode 最大差
 ```bash
 CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
 .venv/bin/python tools/replay_llama_layer0_attention.py \
-  --checkpoint /node2/home/liangh/models/Llama-3.1-8B-Instruct \
+  --checkpoint /path/to/models/Llama-3.1-8B-Instruct \
   --output reports/validation-2026-12-04/llama-layer0-attention-replay.json \
   --tensors reports/validation-2026-12-04/llama-layer0-attention-capture.safetensors
 CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
 .venv/bin/python tools/compare_olmoe_stages.py \
-  --checkpoint /node2/home/liangh/models/OLMoE-1B-7B-0924 \
+  --checkpoint /path/to/models/OLMoE-1B-7B-0924 \
   --token-id 12092 --capture-layer0 \
   reports/validation-2026-12-04/olmoe-layer0-capture.safetensors \
   --output reports/validation-2026-12-04/olmoe-layer0-capture.json

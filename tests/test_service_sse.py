@@ -11,7 +11,7 @@ import torch
 from layer_streaming import ContinuousBatchScheduler, SamplingConfig
 from layer_streaming import batch_scheduler
 from layer_streaming.service import StreamingBatchService, make_http_server
-from test_batch_scheduler import FakeKVRuntime
+from tests.test_batch_scheduler import FakeKVRuntime
 
 
 class SSEServiceTest(unittest.TestCase):

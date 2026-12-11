@@ -15,6 +15,7 @@ from layer_streaming import (
 )
 from layer_streaming.kv.selection import LogicalKVBlockId, QuestCPUIndex
 from layer_streaming.kv.selection.dense import DenseSelection
+from layer_streaming.kv.types import ComputePinToken
 
 
 def make_runtime(layers=1, pages=8, reuse="request_only", backend=None):
@@ -50,6 +51,34 @@ def make_runtime(layers=1, pages=8, reuse="request_only", backend=None):
 
 
 class KVLifecycleHardeningTest(unittest.TestCase):
+    def test_legacy_compute_unpin_cannot_consume_token_owned_pin(self):
+        pool = KVPagePoolV1(1, "gpu", "bf16")
+        handle = pool.allocate(owner_hint="mixed")
+        first, second = ComputePinToken(), ComputePinToken()
+        pool.acquire_compute_token(handle, first)
+        pool.acquire_compute_token(handle, second)
+        with self.assertRaises(KVLifecycleError):
+            pool.unpin(handle)
+        pool.descriptor(handle).inflight_compute -= 1
+        self.assertEqual(pool.compute_token_state(first), "unknown")
+        pool.descriptor(handle).inflight_compute += 1
+        self.assertEqual(pool.descriptor(handle).pin_count, 2)
+        self.assertEqual(pool.descriptor(handle).inflight_compute, 2)
+        pool.pin(handle)
+        pool.unpin(handle)
+        with self.assertRaises(KVLifecycleError):
+            pool.unpin(handle)
+        self.assertEqual(pool.compute_token_state(first), "acquired")
+        self.assertEqual(pool.compute_token_state(second), "acquired")
+        pool.release_compute_token(first)
+        pool.release_compute_token(first)
+        self.assertEqual(pool.descriptor(handle).pin_count, 1)
+        self.assertEqual(pool.compute_token_state(second), "acquired")
+        pool.release_compute_token(second)
+        self.assertEqual(pool.descriptor(handle).pin_count, 0)
+        pool.release(handle)
+        self.assertTrue(pool.validate_invariants())
+
     def test_foreign_handle_is_rejected_even_when_v1_fields_match(self):
         first = KVPagePoolV1(2, "gpu", "bf16")
         second = KVPagePoolV1(2, "gpu", "bf16")
@@ -267,8 +296,8 @@ class KVLifecycleHardeningTest(unittest.TestCase):
 
         runtime = make_runtime(pages=2)
         state = runtime.create_request(16, request_id=53)
-        key = torch.randn(1, 2, 8, dtype=torch.bfloat16)
-        runtime.append((state,), 0, key, key, (1,))
+        key = torch.randn(2, 2, 8, dtype=torch.bfloat16)
+        runtime.append((state,), 0, key, key, (2,))
         runtime.selection = DuplicateSelection()
         query = torch.randn(1, 4, 8, dtype=torch.bfloat16)
         with self.assertRaisesRegex(ValueError, "duplicated"):
@@ -294,8 +323,8 @@ class KVLifecycleHardeningTest(unittest.TestCase):
 
         runtime = make_runtime(pages=2)
         state = runtime.create_request(16, request_id=54)
-        key = torch.randn(1, 2, 8, dtype=torch.bfloat16)
-        runtime.append((state,), 0, key, key, (1,))
+        key = torch.randn(2, 2, 8, dtype=torch.bfloat16)
+        runtime.append((state,), 0, key, key, (2,))
         runtime.selection = InvalidSelection()
         query = torch.randn(1, 4, 8, dtype=torch.bfloat16)
         with self.assertRaisesRegex(IndexError, "outside request"):
@@ -338,8 +367,8 @@ class KVLifecycleHardeningTest(unittest.TestCase):
     def test_attention_exception_records_failed_fence_and_unpins(self):
         runtime = make_runtime(pages=2)
         state = runtime.create_request(16, request_id=62)
-        key = torch.randn(1, 2, 8, dtype=torch.bfloat16)
-        runtime.append((state,), 0, key, key, (1,))
+        key = torch.randn(2, 2, 8, dtype=torch.bfloat16)
+        runtime.append((state,), 0, key, key, (2,))
 
         def fail(request, phase=None):
             del request, phase

@@ -4,7 +4,7 @@ import torch
 
 from layer_streaming.deepseek_v2_cpu import run_deepseek_v2_lite_cpu
 from layer_streaming.deepseek_v2_weights import deepseek_v2_lite_weight_shapes
-from test_deepseek_v2_weights import tiny_config
+from tests.test_deepseek_v2_weights import tiny_config
 
 
 class DeepSeekV2TowerCPUTest(unittest.TestCase):

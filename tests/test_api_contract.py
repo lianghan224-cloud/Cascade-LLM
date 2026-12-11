@@ -17,7 +17,7 @@ from layer_streaming import (
     core_api_contract,
     core_api_contract_sha256,
 )
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "core_api_v1.json"

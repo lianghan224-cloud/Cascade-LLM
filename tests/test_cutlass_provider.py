@@ -23,7 +23,7 @@ from layer_streaming.providers.cutlass import (
     CutlassW8A16Provider,
     load_cutlass_w8a16_provider,
 )
-from test_tiny_model_e2e import generate_checkpoint
+from tests.test_tiny_model_e2e import generate_checkpoint
 
 
 LIBRARY = (

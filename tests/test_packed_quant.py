@@ -11,8 +11,8 @@ from layer_streaming import ExecutionPolicy, LlamaModelAdapter, MultiDtypeWeight
 from layer_streaming.packed_quant import (
     decode_packed_int4, packed_int4_layout, validate_packed_int4_checkpoint,
 )
-from test_checkpoint_manifest import expected_tensors
-from test_plan import tiny_config
+from tests.test_checkpoint_manifest import expected_tensors
+from tests.test_plan import tiny_config
 from layer_streaming.policy_resolution import resolve_execution_policy
 
 

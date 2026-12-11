@@ -10,7 +10,7 @@ import torch
 from layer_streaming import ExecutionPolicy, LlamaModelAdapter
 from layer_streaming.mixed_vocab import MixedVocabStreamingRuntime
 from layer_streaming.multi_dtype_store import MultiDtypeWeightStore
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 class StartupMetricsTest(unittest.TestCase):

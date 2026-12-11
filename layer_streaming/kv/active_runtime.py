@@ -24,6 +24,56 @@ from .stores import (
 class ActiveTierRuntimeMixin:
     """Location/Execution helpers; this mixin never manages Request refs."""
 
+    def attend(
+        self,
+        requests,
+        layer,
+        query,
+        query_lengths,
+        query_positions=None,
+        causal=True,
+        return_logsumexp=False,
+        phase=None,
+        query_ready=None,
+    ):
+        # Page-table compaction, page pins, launch, and Event recording form a
+        # single lifecycle transaction. A concurrent release can enter only
+        # after the Event exists, so `_drain_handles` has a safe wait target.
+        with self._lock:
+            self._check_open()
+            self.confirm_attention_execution(limit=32)
+            self.execution._engine_returned = False
+            tracing = self._metrics._route_event_sink is not None
+            migration_trace = getattr(self, "_migration_trace", None)
+            if migration_trace is not None:
+                self.execution._attention_call_id = (
+                    self._metrics._route_event_sink.reserve_call_id()
+                )
+            if tracing:
+                before = sum(self._metrics._attention_executions.values())
+                self.execution._route_started = None
+            try:
+                return self.execution.attend(
+                    requests=requests,
+                    layer=layer,
+                    query=query,
+                    query_lengths=query_lengths,
+                    query_positions=query_positions,
+                    causal=causal,
+                    return_logsumexp=return_logsumexp,
+                    phase=phase,
+                    query_ready=query_ready,
+                )
+            except BaseException as error:
+                if tracing and sum(self._metrics._attention_executions.values()) == before:
+                    self.execution.record_unreported_failure(error)
+                raise
+            finally:
+                if tracing:
+                    self.execution._route_started = None
+                if migration_trace is not None:
+                    self.execution._attention_call_id = None
+
     def _initialize_active_tier_state(self):
         self.active_tier = None
         self.cpu_store = None
@@ -255,6 +305,13 @@ class ActiveTierRuntimeMixin:
         last = (transaction.end - 1) // self.page_size
         logicals = tuple(range(first, last + 1))
         reserve = 1 if transaction.start > 0 else 0
+        single_page_continuation = bool(
+            reserve and self.page_count == 1 and logicals == (0,)
+        )
+        if single_page_continuation:
+            key = self._tier_registered_key(state.block_table.handles[0])
+            if key is not None:
+                reserve = 0
         capacity = self.store.gpu_capacity_pages - reserve
         if len(logicals) > capacity:
             raise KVCapacityError(
@@ -291,6 +348,7 @@ class ActiveTierRuntimeMixin:
                         "operation": "append:{}:{}:{}".format(
                             state.request_id, transaction.start, logical
                         ),
+                        "single_page_continuation": single_page_continuation,
                     }
                 )
             all_keys = tuple(item["key"] for item in entries)
@@ -301,6 +359,8 @@ class ActiveTierRuntimeMixin:
                     timeout=self.prefetch_timeout_seconds,
                     exclude_keys=all_keys,
                     operation=item["operation"],
+                    require_resident_idle=single_page_continuation,
+                    required_valid_tokens=transaction.start,
                 )
                 item["slot"] = slot
                 item["operation"] = operation
@@ -326,6 +386,9 @@ class ActiveTierRuntimeMixin:
 
     def _tier_append_slot_mapping(self, state, transaction):
         entries = self._tier_begin_append(state, transaction)
+        if entries[0]["single_page_continuation"]:
+            self.store.begin_single_page_write(entries[0]["key"])
+            entries[0]["write_inflight"] = True
         by_logical = {item["logical"]: item for item in entries}
         slot_ids = [
             self._tier_gpu_slot(
@@ -338,6 +401,9 @@ class ActiveTierRuntimeMixin:
     def _tier_publish_append_layer(self, state, layer, append_fence):
         append_fence.wait(timeout_seconds=self.prefetch_timeout_seconds)
         for item in self._tier_pending_appends[state.request_id]:
+            if item.get("write_inflight", False):
+                self.store.end_single_page_write(item["key"])
+                item["write_inflight"] = False
             location = self.store.location_set(item["key"], int(layer))
             if location.gpu_state == ResidencyState.LOADING:
                 self.store.commit_gpu_layer(
@@ -381,10 +447,17 @@ class ActiveTierRuntimeMixin:
             )
 
     def _tier_abort_append(self, state, *, validate_epoch=True):
-        entries = self._tier_pending_appends.pop(state.request_id, ())
+        entries = self._tier_pending_appends.get(state.request_id, ())
+        for item in entries:
+            if item.get("write_inflight", False):
+                self.ownership.drain_handles((item["handle"],))
+        self._tier_pending_appends.pop(state.request_id, None)
         pending = state.pending_append
         allocated = set(() if pending is None else pending.allocated_handles)
         for item in reversed(tuple(entries)):
+            if item.get("write_inflight", False):
+                self.store.end_single_page_write(item["key"])
+                item["write_inflight"] = False
             try:
                 if validate_epoch:
                     self.active_tier.abort_append(
@@ -414,6 +487,7 @@ class ActiveTierRuntimeMixin:
     def _tier_unregister_state(self, state, *, validate_epoch=True):
         if not self.active_tier_enabled:
             return
+        self.active_tier.recover_completed_attention()
         # Device-selected attention owns no Page reference, but its arena
         # execution guard must reach the recorded CUDA event before Location
         # slots can be removed for reset/release/close.
@@ -427,8 +501,9 @@ class ActiveTierRuntimeMixin:
         self._tier_abort_append(state, validate_epoch=validate_epoch)
         for handle in tuple(state.block_table.handles):
             identity = self._tier_handle_identity(handle)
-            key = self._tier_keys.pop(identity, None)
+            key = self._tier_keys.get(identity)
             if key is not None:
                 self.active_tier.unregister_page(
                     key, validate_epoch=bool(validate_epoch)
                 )
+                self._tier_keys.pop(identity, None)

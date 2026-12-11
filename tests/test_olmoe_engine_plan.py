@@ -12,7 +12,7 @@ from layer_streaming.moe import (ExpertDispatcher, ExpertWeights, MoEFFN,
                                  NaiveExpertBackend, Router)
 from layer_streaming.moe.olmoe_engine import (OlmoeAttentionExecutor,
                                                plan_olmoe_streaming)
-from test_moe_adapter import tiny_olmoe_config
+from tests.test_moe_adapter import tiny_olmoe_config
 
 
 class OlmoeEnginePlanTest(unittest.TestCase):

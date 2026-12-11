@@ -300,7 +300,7 @@ class ReferencePagedExactBackend(PagedAttentionBackend):
 
 
 class PageLocalSDPABackend(ReferencePagedExactBackend):
-    """Use native SDPA within one resident page; retain paged FP32 beyond it."""
+    """Use native SDPA within one resident page; reject unsupported requests."""
 
     name = "page_local_sdpa"
     is_reference = False
@@ -353,9 +353,10 @@ class PageLocalSDPABackend(ReferencePagedExactBackend):
         batch = request.batch_view
         counts = request.block_table_indptr[1:] - request.block_table_indptr[:-1]
         if request.return_logsumexp or bool(torch.any(counts != 1)):
-            result = ReferencePagedExactBackend()._execute(request, phase)
-            result.provider_metrics["page_local_fallback"] = "multi_page_or_logsumexp"
-            return result
+            raise KVUnsupportedError(
+                "page_local_sdpa rejected {}: multi_page_or_logsumexp requires "
+                "an explicitly authorized reference provider".format(phase)
+            )
         groups = request.num_query_heads // request.num_kv_heads
         outputs = []
         for index in range(batch.batch_size):

@@ -85,16 +85,19 @@ class OwnershipManager:
         )
 
     def _remember_fence(self, fence, completed_history=64):
+        self._operation_fences[fence.operation_id] = fence
+        self.prune_completed_fences(completed_history)
+        return fence
+
+    def prune_completed_fences(self, completed_history=64):
         completed = [
             operation_id
             for operation_id, item in self._operation_fences.items()
             if item.status in {"completed", "failed", "cancelled"}
         ]
-        excess = max(0, len(completed) - int(completed_history) + 1)
+        excess = max(0, len(completed) - int(completed_history))
         for operation_id in completed[:excess]:
             self._operation_fences.pop(operation_id, None)
-        self._operation_fences[fence.operation_id] = fence
-        return fence
 
     @property
     def event_count(self):
@@ -127,6 +130,7 @@ class OwnershipManager:
             self.page_pool.unpin(handle)
         self.attention_pins[layer] = []
         fence.mark_completed(self._next_operation_epoch())
+        fence.cuda_event = None
         self.attention_fences[layer] = None
         self._attention_fence_layers.pop(fence.operation_id, None)
 
@@ -741,18 +745,26 @@ class OwnershipManager:
         self.runtime._metrics.release_count += 1
 
     def quiesce(self, timeout_seconds=5.0):
+        if not self.attention_pins:
+            return
         for layer in range(self.layer_count):
             self.drain_layer_append(layer, timeout_seconds=timeout_seconds)
             self.drain_layer_attention(layer, timeout_seconds=timeout_seconds)
         self.page_pool.validate_invariants()
 
     def close(self):
+        if not self.attention_pins:
+            return
         self.quiesce()
         self.attention_events = []
         self.attention_pins = []
         self.attention_fences = []
         self._attention_fence_layers.clear()
-        self._operation_fences.clear()
+        self._operation_fences = {
+            operation_id: fence
+            for operation_id, fence in self._operation_fences.items()
+            if fence.status == "submitted"
+        }
         self.append_events = []
         self.append_pins = []
         self.append_fences = []

@@ -24,3 +24,19 @@ real_results
 *.qdrep
 token
 token.txt
+
+# Local evidence and agent state are never image contents.
+reports
+datasets
+logs
+.codex
+.agents
+.codex-log
+CLEANUP_FILE_INVENTORY.csv
+SOURCE_INTEGRITY_FINAL.json
+
+# Target builds must not inherit locally compiled optional CUDA artifacts.
+*.so
+*.o
+*.a
+**/_build

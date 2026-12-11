@@ -1,3 +1,5 @@
+> Historical record. Current source and qualification status: [STATUS.md](STATUS.md). Archived raw evidence: [index](HISTORY_ARCHIVE_INDEX.md).
+
 # Llama 3.1 8B 真实验证记录（2026-07-30）
 
 ## 结论

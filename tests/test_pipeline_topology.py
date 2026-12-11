@@ -18,10 +18,10 @@ from layer_streaming.parallel_topology import (
     pack_pipeline_handoff, plan_pipeline_ranks, run_rank_cpu_stage,
     slice_pipeline_execution_plan, unpack_pipeline_handoff,
 )
-from test_checkpoint_manifest import expected_tensors
-from test_plan import tiny_config
-from test_mixtral_adapter import tiny_mixtral
-from test_qwen3_moe_adapter import tiny_qwen3_moe
+from tests.test_checkpoint_manifest import expected_tensors
+from tests.test_plan import tiny_config
+from tests.test_mixtral_adapter import tiny_mixtral
+from tests.test_qwen3_moe_adapter import tiny_qwen3_moe
 
 
 class PipelineTopologyTest(unittest.TestCase):

@@ -11,7 +11,7 @@ from layer_streaming import (
     ExecutionPolicy,
     LlamaModelAdapter,
 )
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 DTYPES = {

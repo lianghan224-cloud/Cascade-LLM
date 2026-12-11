@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import torch
 
+from .errors import KVLifecycleError
+
 
 @dataclass(frozen=True)
 class ResolvedSelectedPage:
@@ -56,15 +58,26 @@ class SelectedPageView:
         # tensorized top-k. Pack all selected execution metadata into one
         # transfer; never synchronize once per scalar/page. Ownership still
         # validates each resulting generation handle below.
-        packed = torch.cat(
-            (
-                self.block_table_indptr.to(dtype=torch.int64).reshape(-1),
-                self.flat_page_ids.to(dtype=torch.int64).reshape(-1),
-                self.logical_block_ids.to(dtype=torch.int64).reshape(-1),
-                self.page_valid_tokens.to(dtype=torch.int64).reshape(-1),
-            ),
-            dim=0,
-        ).to(device="cpu").tolist()
+        fields = (
+            self.block_table_indptr,
+            self.flat_page_ids,
+            self.logical_block_ids,
+            self.page_valid_tokens,
+        )
+        device_selected = isinstance(self, DeviceSelectedPageView)
+        if device_selected:
+            fields += (
+                self.expected_generations,
+                self.current_generations,
+                self.expected_epochs,
+                self.current_epochs,
+                self.error_mask,
+                self.staged_tail_mask if self.staged_tail_mask is not None
+                else torch.zeros_like(self.logical_block_ids, dtype=torch.bool),
+            )
+        packed = torch.cat(tuple(
+            item.to(dtype=torch.int64).reshape(-1) for item in fields
+        )).to(device="cpu").tolist()
         boundaries = packed[:boundary_count]
         offset = boundary_count
         physical_ids = packed[offset : offset + count]
@@ -72,6 +85,14 @@ class SelectedPageView:
         logical_ids = packed[offset : offset + count]
         offset += count
         valid_tokens = packed[offset : offset + count]
+        offset += count
+        if device_selected:
+            extra = []
+            for _ in range(6):
+                extra.append(packed[offset : offset + count])
+                offset += count
+            (expected_generations, current_generations, expected_epochs,
+             current_epochs, error_states, staged_tails) = extra
         resolved = []
         seen_logical = set()
         for request_index, state in enumerate(requests):
@@ -87,6 +108,18 @@ class SelectedPageView:
                 seen_logical.add(logical_identity)
                 handle = state.block_table.handles[logical]
                 descriptor = page_pool.descriptor(handle)
+                if device_selected:
+                    if error_states[selected_index]:
+                        raise KVLifecycleError("selected device page metadata is stale")
+                    if (expected_generations[selected_index] != handle.generation
+                            or current_generations[selected_index] != handle.generation):
+                        raise KVLifecycleError("selected page generation mismatch")
+                    if staged_tails[selected_index]:
+                        if state.pending_append is None:
+                            raise KVLifecycleError("selected staged tail has no pending append")
+                    elif (expected_epochs[selected_index] != descriptor.data_version
+                          or current_epochs[selected_index] != descriptor.data_version):
+                        raise KVLifecycleError("selected page data epoch mismatch")
                 physical = int(physical_ids[selected_index])
                 if descriptor.page_id != physical:
                     raise ValueError(
@@ -95,6 +128,9 @@ class SelectedPageView:
                 valid = int(valid_tokens[selected_index])
                 if valid <= 0:
                     raise ValueError("selected page has no valid tokens")
+                if (device_selected and not staged_tails[selected_index]
+                        and valid != descriptor.valid_tokens):
+                    raise KVLifecycleError("selected page valid-token count mismatch")
                 resolved.append(ResolvedSelectedPage(handle, logical, valid))
         return tuple(resolved)
 

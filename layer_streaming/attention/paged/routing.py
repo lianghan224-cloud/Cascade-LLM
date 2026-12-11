@@ -21,26 +21,49 @@ class PagedWorkload(str, Enum):
 def classify_paged_workload(request, phase=None):
     """Classify without treating every Q>1 workload as generic prefill."""
 
-    if isinstance(phase, PagedWorkload):
-        return phase
-    normalized = None if phase is None else str(phase).lower().replace("-", "_")
+    normalized = (
+        phase.value if isinstance(phase, PagedWorkload)
+        else None if phase is None else str(phase).lower().replace("-", "_")
+    )
     explicit = {
         item.value: item for item in PagedWorkload
     }
-    if normalized in explicit:
-        return explicit[normalized]
-    query_lengths = tuple(int(item) for item in request.batch_view.query_lengths.tolist())
-    sequence_lengths = tuple(
-        int(item) for item in request.batch_view.sequence_lengths.tolist()
-    )
+    batch = getattr(request, "batch_view", request)
+    host_query = getattr(batch, "host_query_lengths", None)
+    host_sequence = getattr(batch, "host_sequence_lengths", None)
+    if (host_query is None) != (host_sequence is None):
+        raise ValueError("paged workload requires both host length arrays")
+    if host_query is None:
+        if batch.query_lengths.device.type == "cuda":
+            raise ValueError("CUDA paged workload requires host length metadata")
+        query_lengths = tuple(int(item) for item in batch.query_lengths.tolist())
+        sequence_lengths = tuple(int(item) for item in batch.sequence_lengths.tolist())
+    else:
+        query_lengths = tuple(int(item) for item in host_query)
+        sequence_lengths = tuple(int(item) for item in host_sequence)
+        if len(query_lengths) != len(sequence_lengths) or len(query_lengths) != batch.batch_size:
+            raise ValueError("paged workload host lengths do not match batch")
     if not query_lengths:
         raise ValueError("paged workload requires a non-empty batch")
     maximum = max(query_lengths)
-    if normalized == "decode":
-        if maximum != 1:
-            raise ValueError("decode phase requires exactly one query token")
-        return PagedWorkload.DECODE
-    if all(query == sequence for query, sequence in zip(query_lengths, sequence_lengths)):
+    full_prefill = all(
+        query == sequence for query, sequence in zip(query_lengths, sequence_lengths)
+    )
+    if normalized in explicit:
+        valid = {
+            "full_prefill": full_prefill,
+            "chunked_prefill": not full_prefill and maximum > 4,
+            "decode": not full_prefill and maximum == 1,
+            "short_suffix": not full_prefill and maximum <= 4,
+        }
+        if not valid[normalized]:
+            raise ValueError(
+                "paged workload {} does not match query lengths {} and sequence lengths {}".format(
+                    normalized, query_lengths, sequence_lengths
+                )
+            )
+        return explicit[normalized]
+    if full_prefill:
         return PagedWorkload.FULL_PREFILL
     if maximum == 1 and normalized is None:
         return PagedWorkload.DECODE

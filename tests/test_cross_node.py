@@ -9,7 +9,7 @@ from layer_streaming.cross_node import (
     plan_cross_node_edges,
 )
 from layer_streaming.parallel_grid import plan_parallel_grid
-from test_plan import tiny_config
+from tests.test_plan import tiny_config
 
 
 class CrossNodeTest(unittest.TestCase):

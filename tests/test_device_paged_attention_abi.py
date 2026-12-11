@@ -1,6 +1,7 @@
 import inspect
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
 
 import torch
 
@@ -11,6 +12,8 @@ from layer_streaming.attention.paged import (
     PagedAttentionOutput,
     PagedAttentionRegistry,
     ReferencePagedExactBackend,
+    PagedWorkload,
+    classify_paged_workload,
 )
 from layer_streaming.kv.batch_state import PagedBatchView
 from layer_streaming.kv.errors import KVUnsupportedError
@@ -39,6 +42,8 @@ def _device_request(*, slot_dtype=torch.int32):
         query_positions=torch.tensor((24,), dtype=torch.int32),
         page_size=16,
         layer=0,
+        host_query_lengths=(1,),
+        host_sequence_lengths=(25,),
     )
     selected = DeviceSelectedPageView(
         flat_page_ids=torch.tensor((5, 6), dtype=torch.int32),
@@ -126,6 +131,48 @@ def _dispatcher(backend, *, allow_reference=False):
 
 
 class DevicePagedAttentionABITest(unittest.TestCase):
+    def test_host_length_snapshots_reject_mismatch(self):
+        batch = _device_request().batch_view
+        with self.assertRaisesRegex(ValueError, "query positions"):
+            replace(batch, host_query_lengths=(2,))
+        with self.assertRaisesRegex(ValueError, "populated sequence"):
+            replace(batch, host_sequence_lengths=(0,))
+        with self.assertRaisesRegex(TypeError, "Host integers"):
+            replace(batch, host_query_lengths=(torch.tensor(1),))
+
+    def test_device_dispatch_rejects_forged_decode_before_provider_launch(self):
+        backend = _DeviceBackend()
+        dispatcher = _dispatcher(backend)
+        request = _device_request()
+        one_token_batch = replace(
+            request.batch_view,
+            sequence_lengths=torch.tensor((1,), dtype=torch.int32),
+            query_positions=torch.tensor((0,), dtype=torch.int32),
+            host_sequence_lengths=(1,),
+        )
+        request = replace(request, batch_view=one_token_batch)
+        for label in ("decode", PagedWorkload.DECODE):
+            with self.assertRaisesRegex(ValueError, "decode"):
+                dispatcher.execute_device(request, phase=label)
+        self.assertEqual(backend.device_calls, 0)
+        self.assertEqual(dispatcher.routing_summary()["total_calls"], 0)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA unavailable")
+    def test_cuda_workload_without_host_lengths_rejects_without_readback(self):
+        batch = SimpleNamespace(
+            query_lengths=torch.tensor((1,), device="cuda"),
+            sequence_lengths=torch.tensor((25,), device="cuda"),
+        )
+        with self.assertRaisesRegex(ValueError, "host length metadata"):
+            classify_paged_workload(SimpleNamespace(batch_view=batch), phase="decode")
+        backend = _DeviceBackend()
+        dispatcher = _dispatcher(backend)
+        with self.assertRaisesRegex(ValueError, "host length metadata"):
+            dispatcher.execute_device(
+                replace(_device_request(), batch_view=batch), phase="decode"
+            )
+        self.assertEqual(backend.device_calls, 0)
+
     def test_device_validation_requires_int32_physical_slots(self):
         self.assertIsNotNone(_device_request().validate_device_decode())
         with self.assertRaisesRegex(TypeError, "physical slots must use int32"):

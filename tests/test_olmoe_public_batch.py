@@ -17,7 +17,7 @@ from layer_streaming.moe.olmoe_engine import (
     OlmoeAttentionExecutor, OlmoeStreamingEngine, plan_olmoe_streaming,
 )
 from layer_streaming.moe.runtime import ExpertScheduler
-from test_moe_adapter import tiny_olmoe_config
+from tests.test_moe_adapter import tiny_olmoe_config
 
 
 class FakeEvent:

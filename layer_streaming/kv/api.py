@@ -1,8 +1,12 @@
 """Stable public adapters over the batch-first PagedKVRuntime API."""
 
+import torch
+
 
 class RequestKVCacheV1:
     """Single-request executor adapter over the batch-first runtime ABI."""
+
+    supports_query_readiness = True
 
     def __init__(self, runtime, state):
         self.runtime = runtime
@@ -38,7 +42,8 @@ class RequestKVCacheV1:
             (token_count,),
         )[0]
 
-    def attend(self, layer_index, query, kv_groups=1, position_ids=None):
+    def attend(self, layer_index, query, kv_groups=1, position_ids=None,
+               query_ready=None):
         groups = self.runtime.num_query_heads // self.runtime.num_kv_heads
         if int(kv_groups) != groups:
             raise ValueError("executor KV group count does not match runtime")
@@ -54,6 +59,7 @@ class RequestKVCacheV1:
             query_positions=positions,
             causal=True,
             phase=self._pending_phase,
+            query_ready=query_ready,
         )
         return result.output.transpose(0, 1).unsqueeze(0)
 
@@ -69,6 +75,8 @@ class RequestKVCacheV1:
 
 class FixedBatchKVCache:
     """Equal-length request adapter for one shared Transformer work item."""
+
+    supports_query_readiness = True
 
     def __init__(self, runtime, states):
         self.runtime = runtime
@@ -104,7 +112,12 @@ class FixedBatchKVCache:
             lengths,
         )
 
-    def attend(self, layer_index, query, kv_groups=1, position_ids=None):
+    def attend(self, layer_index, query, kv_groups=1, position_ids=None,
+               query_ready=None):
+        if query_ready is not None and query.device.type == "cuda":
+            from .ready import order_query_readiness
+            order_query_readiness(
+                query_ready, query, torch.cuda.current_stream(query.device))
         batch_size = len(self.states)
         if int(kv_groups) != self.runtime.num_query_heads // self.runtime.num_kv_heads:
             raise ValueError("executor KV group count does not match runtime")

@@ -7,7 +7,7 @@ import torch
 from layer_streaming import ContinuousBatchScheduler, SamplingConfig
 from layer_streaming import batch_scheduler
 from layer_streaming.data_parallel import DataParallelScheduler
-from test_batch_scheduler import FakeKVRuntime
+from tests.test_batch_scheduler import FakeKVRuntime
 
 
 class DataParallelTest(unittest.TestCase):

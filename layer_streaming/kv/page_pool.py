@@ -7,7 +7,7 @@ import time
 import uuid
 
 from .errors import KVCapacityError, KVLifecycleError
-from .types import PageDescriptor, PageHandle, PageState
+from .types import ComputePinToken, PageDescriptor, PageHandle, PageState
 
 
 _BUSY_STATES = {
@@ -145,6 +145,7 @@ class KVPagePoolV1:
             descriptor.data_version = 0
             descriptor.index_version = 0
             descriptor.inflight_compute = 0
+            descriptor.compute_tokens.clear()
             descriptor.inflight_io = 0
             descriptor.dirty = False
             descriptor.error = None
@@ -323,11 +324,65 @@ class KVPagePoolV1:
                         descriptor.page_id, kind
                     )
                 )
+            if kind == "compute" and counter <= len(descriptor.compute_tokens):
+                raise KVLifecycleError("legacy compute unpin would release a token pin")
             descriptor.pin_count -= 1
             if kind == "compute":
                 descriptor.inflight_compute -= 1
             else:
                 descriptor.inflight_io -= 1
+            self._touch(descriptor)
+
+    def acquire_compute_token(self, handle, token):
+        """Acquire one wave-owned compute pin under the page lock."""
+        if not isinstance(token, ComputePinToken):
+            raise TypeError("expected ComputePinToken")
+        with self._lock:
+            descriptor = self.descriptor(handle)
+            if descriptor.state == PageState.FREE or token.resource_uuid is not None:
+                raise KVLifecycleError("compute token cannot be acquired")
+            token.resource_uuid = self.pool_uuid
+            token.resource_id = handle.page_id
+            token.generation = handle.generation
+            descriptor.pin_count += 1
+            descriptor.inflight_compute += 1
+            token.active = True
+            descriptor.compute_tokens.add(token)
+            self._touch(descriptor)
+            return token
+
+    def compute_token_state(self, token):
+        with self._lock:
+            if not isinstance(token, ComputePinToken) or token.resource_uuid != self.pool_uuid:
+                return "unknown"
+            if not isinstance(token.resource_id, int) or not 0 <= token.resource_id < self.page_count:
+                return "unknown"
+            descriptor = self.descriptors[token.resource_id]
+            if token.active and token in descriptor.compute_tokens:
+                if (descriptor.generation == token.generation
+                        and descriptor.pin_count >= len(descriptor.compute_tokens)
+                        and descriptor.inflight_compute >= len(descriptor.compute_tokens)):
+                    return "acquired"
+                return "unknown"
+            if (token.released and not token.active
+                    and token not in descriptor.compute_tokens
+                    and descriptor.generation >= token.generation):
+                return "released"
+            return "unknown"
+
+    def release_compute_token(self, token):
+        with self._lock:
+            state = self.compute_token_state(token)
+            if state == "released":
+                return
+            if state != "acquired":
+                raise KVLifecycleError("page compute token state is unknown")
+            descriptor = self.descriptors[token.resource_id]
+            descriptor.pin_count -= 1
+            descriptor.inflight_compute -= 1
+            descriptor.compute_tokens.remove(token)
+            token.active = False
+            token.released = True
             self._touch(descriptor)
 
     @contextmanager
@@ -415,7 +470,7 @@ class KVPagePoolV1:
         for handle in handles:
             descriptor = self.descriptor(handle)
             reason = None
-            if descriptor.pin_count:
+            if descriptor.pin_count or descriptor.compute_tokens:
                 reason = "pinned"
             elif descriptor.inflight_compute or descriptor.inflight_io:
                 reason = "inflight"

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "scope": "Explicit CPU-only profiles. CUDA availability/count are synthetic false/zero; all real CUDA initialization, Driver and kernel boundaries are denied.",
+  "profiles": {
+    "basic": ["test_plan", "test_quantization_spec", "test_numerical_contract", "test_vocab", "test_policy_resolution", "test_api_contract", "test_run_report", "test_cleanup_contracts"],
+    "dense_fake": ["test_dense_decode_execution", "test_dense_decode_validator", "test_dense_r68_lifecycle", "test_dense_side_stream_contract"],
+    "lifecycle": ["test_active_tier_runtime", "test_active_tier_coordinator", "test_tiered_fences", "test_kv_lifecycle_hardening", "test_pinned_cpu_store", "test_gpu_hot_cache", "test_kv_b21_closure"],
+    "deployment": ["test_docker_contracts", "test_portable_deployment"]
+  },
+  "excluded_from_default": {
+    "test_page_local_sdpa": "GPU_REQUIRED; no real CUDA run in CPU profiles",
+    "test_device_paged_attention_abi": "CONDITIONAL; mixed CPU and actual GPU cases",
+    "test_rgkv_device_attention_gate": "CONDITIONAL; explicit CUDA skip guards and CPU tensorized cases",
+    "test_kv_metrics": "CONDITIONAL; contains one real CUDA Event test",
+    "test_kv_framework_v1": "CONDITIONAL; includes real device cases"
+  }
+}

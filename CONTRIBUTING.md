@@ -21,7 +21,7 @@ Use Python 3.10 and the locked dependencies:
 
 ```bash
 CASCADE_PYTHON_BIN=python3.10 bash scripts/bootstrap_server.sh
-.venv/bin/python -m unittest discover -s tests -p 'test_*.py' -q
+.venv/bin/python tools/run_cpu_profile.py --profile basic --output /tmp/cascade-cpu-basic
 ```
 
 GPU validation is architecture-specific. Run generic CUDA correctness checks

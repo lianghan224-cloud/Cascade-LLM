@@ -11,7 +11,7 @@ from safetensors.torch import save_file
 from layer_streaming.deepseek_v3_weights import (
     deepseek_v3_weight_shapes, preflight_deepseek_v3_checkpoint,
 )
-from test_deepseek_v2_weights import tiny_config
+from tests.test_deepseek_v2_weights import tiny_config
 from tools.preflight_deepseek_v3_text import main as preflight_main
 
 

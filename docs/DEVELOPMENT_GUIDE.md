@@ -246,7 +246,7 @@ WeightStore、resident arena、runtime、vocab runtime、executor 和 KV manager
 ```bash
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c \
   'import layer_streaming; print("framework imports: ok")'
-PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python tools/run_cpu_profile.py --profile basic --output /tmp/cascade-cpu-basic
 git diff --check
 ```
 

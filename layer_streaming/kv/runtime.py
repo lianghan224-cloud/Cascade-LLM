@@ -22,6 +22,7 @@ from .ownership import OwnershipManager
 from .page_pool import KVPagePoolV1
 from .prefix_cache import PrefixCache
 from .request_table import RequestTable
+from .runtime_close import close_stores
 from .runtime_profile import build_runtime_profile
 from .runtime_validation import validate_runtime_provider
 from .reuse import (
@@ -257,15 +258,20 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             )
 
     def commit(self, state):
-        return self.ownership.commit(state)
-
+        with self._lock:
+            self._check_open()
+            return self.ownership.commit(state)
     def wait_attention_fence(self, fence_or_id, timeout_seconds=5.0):
         with self._lock:
-            return self.ownership.wait_attention_fence(fence_or_id, timeout_seconds)
+            fence = self.ownership.wait_attention_fence(
+                fence_or_id, timeout_seconds
+            )
+            self.confirm_attention_execution(fence.operation_id)
+            self.ownership.prune_completed_fences()
+            return fence
 
     def drain_attention_fence(self, fence_or_id, timeout_seconds=5.0):
-        with self._lock:
-            return self.ownership.drain_attention_fence(fence_or_id, timeout_seconds)
+        return self.wait_attention_fence(fence_or_id, timeout_seconds)
 
     def rollback(self, state, target_length, target_version=None):
         with self._lock:
@@ -308,33 +314,6 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
                 page_size=self.page_size,
                 query_positions=query_positions,
                 slot_mappings=slot_mappings,
-            )
-
-    def attend(
-        self,
-        requests,
-        layer,
-        query,
-        query_lengths,
-        query_positions=None,
-        causal=True,
-        return_logsumexp=False,
-        phase=None,
-    ):
-        # Page-table compaction, page pins, launch, and Event recording form a
-        # single lifecycle transaction. A concurrent release can enter only
-        # after the Event exists, so `_drain_handles` has a safe wait target.
-        with self._lock:
-            self._check_open()
-            return self.execution.attend(
-                requests=requests,
-                layer=layer,
-                query=query,
-                query_lengths=query_lengths,
-                query_positions=query_positions,
-                causal=causal,
-                return_logsumexp=return_logsumexp,
-                phase=phase,
             )
 
     def fork(self, state, request_id=None, max_length=None, branch=True):
@@ -441,10 +420,35 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             if self.active_tier_enabled:
                 self._tier_unregister_state(state)
             return self.ownership.release(state)
-
+    def confirm_attention_execution(self, fence_id=None, limit=None):
+        """Confirm one call, or poll pending calls, under the Runtime lock."""
+        with self._lock:
+            if fence_id is not None:
+                return self._metrics.confirm_attention_execution(fence_id)
+            completed = self._metrics.reap_completed_attention(limit=limit)
+            self.ownership.prune_completed_fences()
+            return completed
+    def enable_attention_route_events(self, sink):
+        """Opt in to a host-only diagnostic trace before Attention starts."""
+        with self._lock:
+            self._check_open()
+            self._metrics.enable_attention_route_events(sink)
+    def enable_migration_trace(self, trace):
+        """Attach an optional host-only trace before Attention and migrations."""
+        with self._lock:
+            self._check_open()
+            if not self.active_tier_enabled:
+                raise RuntimeError("migration trace requires Active Tier")
+            if self._metrics._route_event_sink is not trace.attention_routes:
+                raise RuntimeError("attach the trace's Attention route collector first")
+            if self.active_tier.prefetch_count or self.active_tier.eviction_count:
+                raise RuntimeError("attach migration trace before the first migration")
+            self._migration_trace = trace
+            self.active_tier.migration_trace = trace
     def profile_stats(self):
-        return build_runtime_profile(self)
-
+        with self._lock:
+            self.confirm_attention_execution()
+            return build_runtime_profile(self)
     def quiesce(self, timeout_seconds=5.0):
         """Wait for bounded page kernels and release all transient page pins."""
         with self._lock:
@@ -460,23 +464,22 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             self.page_pool.wait_quiescent(timeout_seconds=timeout_seconds)
             self.page_pool.validate_invariants()
             return self.profile_stats()
-
     def close(self):
         with self._lock:
-            if self._closed:
-                return
-            self.ownership.quiesce()
-            for state in tuple(self._requests.values()):
-                self.release(state)
-            self.prefix_cache.close()
-            if self.active_tier_enabled:
-                self.active_tier.close()
-            self.ownership.close()
-            self.store.close()
-            if self.cpu_store is not None:
-                self.cpu_store.close()
-            self._closed = True
-
+            try:
+                if self._closed:
+                    return
+                self.ownership.quiesce()
+                for state in tuple(self._requests.values()):
+                    self.release(state)
+                self.prefix_cache.close()
+                if self.active_tier_enabled:
+                    self.active_tier.close()
+                self.ownership.close()
+                close_stores(self.store, self.cpu_store)
+                self._closed = True
+            finally:
+                self.confirm_attention_execution()
     def __enter__(self):
         self._check_open()
         return self

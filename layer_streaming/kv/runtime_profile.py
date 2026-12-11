@@ -15,6 +15,9 @@ def build_runtime_profile(runtime):
             operations=tier,
         )
     result = runtime._metrics.as_dict()
+    result["actual_attention_execution_summary"] = (
+        runtime._metrics.attention_execution_summary()
+    )
     scorer_stats = (
         None
         if getattr(runtime.selection, "scorer", None) is None
