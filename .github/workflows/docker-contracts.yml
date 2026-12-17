@@ -87,11 +87,11 @@ jobs:
             PROVIDER_ABI=${{ env.PROVIDER_ABI }}
             EXECUTION_PLAN_SCHEMA=${{ env.EXECUTION_PLAN_SCHEMA }}
             RUN_REPORT_SCHEMA=${{ env.RUN_REPORT_SCHEMA }}
-        - name: Smoke the verified image without GPU or network
-          run: |
-            docker run --rm --network none --read-only --no-healthcheck \
-              --cap-drop ALL --security-opt no-new-privileges:true \
-              --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
-              --tmpfs /cache:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
-              --tmpfs /results:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
-              cascade-llm:source-integrity-ci doctor --mode quick
+      - name: Smoke the verified image without GPU or network
+        run: |
+          docker run --rm --network none --read-only --no-healthcheck \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --tmpfs /cache:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
+            --tmpfs /results:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
+            cascade-llm:source-integrity-ci doctor --mode quick
