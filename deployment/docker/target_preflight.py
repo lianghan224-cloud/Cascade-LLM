@@ -1,13 +1,17 @@
-import os,json,ctypes,uuid,subprocess,resource
+import os,json,ctypes,uuid,subprocess,resource,sys
 from pathlib import Path
+
+if not __debug__:
+    raise SystemExit("optimized Python disables required GPU preflight checks")
+subprocess.run([
+    "/usr/bin/python3", "-I", "/usr/local/libexec/cascade-source-integrity.py",
+    "verify", "--root", "/opt/cascade", "--strict", "runtime",
+    "--stamp", "/usr/local/share/cascade/source-attestation.json",
+], check=True)
+sys.path.insert(0, "/opt/cascade")
 expected=os.environ['AUTHORIZED_GPU_UUID']
 assert expected.startswith('GPU-') and 'REPLACE' not in expected
 assert os.environ.get('CUDA_VISIBLE_DEVICES')=='0'
-# Verify image source, not a host editable installation.
-import hashlib
-for line in Path('/opt/cascade/SOURCE_SHA256SUMS').read_text().splitlines():
- digest,rel=line.split('  ',1); p=Path('/opt/cascade')/rel.removeprefix('source/')
- assert p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest()==digest, str(p)
 # Verify transferred full model payload before CUDA initialization.
 r=subprocess.run(['sha256sum','-c','/opt/cascade/deployment/docker/MODEL_SHA256SUMS'],cwd='/models/Llama-3.1-8B-Instruct',capture_output=True,text=True)
 assert r.returncode==0,r.stdout+r.stderr
@@ -15,7 +19,8 @@ inventory=subprocess.run(['nvidia-smi','-i',expected,'--query-gpu=uuid,name,memo
 apps=subprocess.run(['nvidia-smi','-i',expected,'--query-compute-apps=pid,process_name,used_gpu_memory','--format=csv,noheader,nounits'],capture_output=True,text=True,check=True)
 assert not apps.stdout.strip(),'Foreign GPU process: '+apps.stdout
 import torch,layer_streaming
-assert Path(layer_streaming.__file__).resolve().is_relative_to('/opt/cascade')
+if Path(layer_streaming.__file__).resolve() != Path('/opt/cascade/layer_streaming/__init__.py'):
+    raise SystemExit('unexpected Cascade import origin')
 assert torch.__version__=='2.4.1+cu121'
 assert torch.cuda.device_count()==1
 assert torch.cuda.memory.get_allocator_backend()=='native'

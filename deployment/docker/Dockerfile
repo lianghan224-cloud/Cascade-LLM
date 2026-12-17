@@ -22,9 +22,13 @@ WORKDIR /opt/cascade
 
 FROM base AS builder
 
-COPY deployment/docker/requirements.lock ./requirements.lock
-COPY pyproject.toml README.md ./
-COPY deployment/docker/versions.env docker/versions.env
+# Do not install or import Cascade from an unverified build context.
+COPY . /opt/cascade
+RUN install -d /usr/local/share/cascade /usr/local/libexec \
+    && install -m 0555 deployment/docker/source_integrity.py /usr/local/libexec/cascade-source-integrity.py \
+    && python3 -I /usr/local/libexec/cascade-source-integrity.py attest \
+      --root /opt/cascade --strict context --out /usr/local/share/cascade/source-attestation.json
+
 RUN python3 -m venv "${CASCADE_VENV}" \
     && set -a \
     && . docker/versions.env \
@@ -35,9 +39,7 @@ RUN python3 -m venv "${CASCADE_VENV}" \
       "wheel==${WHEEL_VERSION}" \
     && "${CASCADE_VENV}/bin/python" -m pip install -r requirements.lock
 
-COPY . /opt/cascade
-RUN chmod +x docker/scripts/*.sh docker/entrypoint.sh docker/healthcheck.sh \
-    && docker/scripts/install-core.sh
+RUN docker/scripts/install-core.sh
 
 
 FROM builder AS runtime-builder
@@ -53,7 +55,9 @@ RUN docker/scripts/install-provider-bundle.sh "${PROVIDER_BUNDLE}" \
       --git-commit "${GIT_COMMIT}" \
     && find /opt/cascade/layer_streaming/providers \
       -path '*/_build/*.so' -type f -delete \
-    && docker/scripts/validate-image.sh build
+    && docker/scripts/validate-image.sh build \
+    && python3 -I /usr/local/libexec/cascade-source-integrity.py verify \
+      --root /opt/cascade --strict runtime --stamp /usr/local/share/cascade/source-attestation.json
 
 
 ARG CUDA_IMAGE_VERSION=12.1.1
@@ -102,6 +106,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chown -R cascade:cascade /cache /results
 
 COPY --from=runtime-builder /opt/cascade /opt/cascade
+COPY --from=runtime-builder /usr/local/libexec/cascade-source-integrity.py /usr/local/libexec/cascade-source-integrity.py
+COPY --from=runtime-builder /usr/local/share/cascade/source-attestation.json /usr/local/share/cascade/source-attestation.json
 COPY deployment/docker/entrypoint.sh /usr/local/bin/cascade-entrypoint
 COPY docker/healthcheck.sh /usr/local/bin/cascade-healthcheck
 RUN chmod 0555 /usr/local/bin/cascade-entrypoint \

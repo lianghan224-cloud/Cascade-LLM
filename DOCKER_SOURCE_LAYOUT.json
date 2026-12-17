@@ -1,0 +1,1637 @@
+{
+  "paths": {
+    ".dockerignore": {
+      "executable": false
+    },
+    ".env.example": {
+      "target": "deployment/docker/.env.example"
+    },
+    ".github/workflows/docker-contracts.yml": {
+      "executable": false
+    },
+    ".github/workflows/tests.yml": {
+      "executable": false
+    },
+    "README.md": {
+      "executable": false
+    },
+    "benchmarks/README.md": {
+      "executable": false
+    },
+    "benchmarks/ablate_legacy_kv_cache.py": {
+      "executable": false
+    },
+    "compose.dev.yaml": {
+      "executable": false
+    },
+    "compose.yaml": {
+      "target": "deployment/docker/docker-compose.yml"
+    },
+    "configs/llama8b-correctness.json": {
+      "executable": false
+    },
+    "configs/llama8b-smoke.json": {
+      "executable": false
+    },
+    "deployment/docker/.dockerignore": {
+      "target": "../../.dockerignore"
+    },
+    "deployment/docker/.env.example": {
+      "executable": false
+    },
+    "deployment/docker/Dockerfile": {
+      "executable": false
+    },
+    "deployment/docker/MODEL_SHA256SUMS": {
+      "executable": false
+    },
+    "deployment/docker/README.md": {
+      "executable": false
+    },
+    "deployment/docker/build.sh": {
+      "executable": true
+    },
+    "deployment/docker/deploy.sh": {
+      "executable": true
+    },
+    "deployment/docker/docker-compose.yml": {
+      "executable": false
+    },
+    "deployment/docker/entrypoint.sh": {
+      "executable": true
+    },
+    "deployment/docker/export_image.sh": {
+      "executable": true
+    },
+    "deployment/docker/import_image.sh": {
+      "executable": true
+    },
+    "deployment/docker/preflight.sh": {
+      "executable": true
+    },
+    "deployment/docker/requirements.lock": {
+      "executable": false
+    },
+    "deployment/docker/smoke_contract.py": {
+      "executable": false
+    },
+    "deployment/docker/smoke_launcher.py": {
+      "executable": false
+    },
+    "deployment/docker/smoke_test.sh": {
+      "executable": true
+    },
+    "deployment/docker/source_integrity.py": {
+      "executable": false
+    },
+    "deployment/docker/target_preflight.py": {
+      "executable": false
+    },
+    "deployment/docker/versions.env": {
+      "executable": false
+    },
+    "docker/Dockerfile": {
+      "target": "../deployment/docker/Dockerfile"
+    },
+    "docker/entrypoint.sh": {
+      "target": "../deployment/docker/entrypoint.sh"
+    },
+    "docker/healthcheck.sh": {
+      "executable": true
+    },
+    "docker/provider-bundles/generic.json": {
+      "executable": false
+    },
+    "docker/provider-bundles/qualified.json": {
+      "executable": false
+    },
+    "docker/provider-bundles/sm75.json": {
+      "executable": false
+    },
+    "docker/provider-bundles/sm80.json": {
+      "executable": false
+    },
+    "docker/provider-bundles/sm86.json": {
+      "executable": false
+    },
+    "docker/provider-bundles/sm89.json": {
+      "executable": false
+    },
+    "docker/provider-bundles/sm90.json": {
+      "executable": false
+    },
+    "docker/scripts/generate-image-manifest.py": {
+      "executable": true
+    },
+    "docker/scripts/install-core.sh": {
+      "executable": true
+    },
+    "docker/scripts/install-provider-bundle.sh": {
+      "executable": true
+    },
+    "docker/scripts/validate-image.sh": {
+      "executable": true
+    },
+    "docker/versions.env": {
+      "target": "../deployment/docker/versions.env"
+    },
+    "layer_streaming/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/adapter.py": {
+      "executable": false
+    },
+    "layer_streaming/advanced_preflight.py": {
+      "executable": false
+    },
+    "layer_streaming/advanced_text_cpu.py": {
+      "executable": false
+    },
+    "layer_streaming/aligned_bf16.py": {
+      "executable": false
+    },
+    "layer_streaming/api_contract.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/abi.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/base.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/capability.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/dispatcher.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/flash2_bf16.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/native_flash_sdpa.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/numerical_contract.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/reference.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/routing.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/tiered_streaming.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/workspace.py": {
+      "executable": false
+    },
+    "layer_streaming/backend_capability.py": {
+      "executable": false
+    },
+    "layer_streaming/backends.py": {
+      "executable": false
+    },
+    "layer_streaming/batch_generation.py": {
+      "executable": false
+    },
+    "layer_streaming/batch_scheduler.py": {
+      "executable": false
+    },
+    "layer_streaming/benchmarking.py": {
+      "executable": false
+    },
+    "layer_streaming/capability_state.py": {
+      "executable": false
+    },
+    "layer_streaming/chat.py": {
+      "executable": false
+    },
+    "layer_streaming/checkpoint.py": {
+      "executable": false
+    },
+    "layer_streaming/cli.py": {
+      "executable": false
+    },
+    "layer_streaming/config_cli.py": {
+      "executable": false
+    },
+    "layer_streaming/container_contracts.py": {
+      "executable": false
+    },
+    "layer_streaming/cpu_reference.py": {
+      "executable": false
+    },
+    "layer_streaming/cross_node.py": {
+      "executable": false
+    },
+    "layer_streaming/data_parallel.py": {
+      "executable": false
+    },
+    "layer_streaming/deepseek_fp8.py": {
+      "executable": false
+    },
+    "layer_streaming/deepseek_mla.py": {
+      "executable": false
+    },
+    "layer_streaming/deepseek_moe.py": {
+      "executable": false
+    },
+    "layer_streaming/deepseek_routing.py": {
+      "executable": false
+    },
+    "layer_streaming/deepseek_v2_cpu.py": {
+      "executable": false
+    },
+    "layer_streaming/deepseek_v2_weights.py": {
+      "executable": false
+    },
+    "layer_streaming/deepseek_v3_cpu.py": {
+      "executable": false
+    },
+    "layer_streaming/deepseek_v3_weights.py": {
+      "executable": false
+    },
+    "layer_streaming/engine.py": {
+      "executable": false
+    },
+    "layer_streaming/execution_plan.py": {
+      "executable": false
+    },
+    "layer_streaming/experimental/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/experimental/legacy_kv_cache.py": {
+      "executable": false
+    },
+    "layer_streaming/expert_parallel.py": {
+      "executable": false
+    },
+    "layer_streaming/generation_session.py": {
+      "executable": false
+    },
+    "layer_streaming/hardware/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/hardware/build_metadata.py": {
+      "executable": false
+    },
+    "layer_streaming/hardware/capability.py": {
+      "executable": false
+    },
+    "layer_streaming/hardware/compatibility.py": {
+      "executable": false
+    },
+    "layer_streaming/hardware/detector.py": {
+      "executable": false
+    },
+    "layer_streaming/hardware/profile.py": {
+      "executable": false
+    },
+    "layer_streaming/hardware/registry.py": {
+      "executable": false
+    },
+    "layer_streaming/hardware/report.py": {
+      "executable": false
+    },
+    "layer_streaming/hybrid_state.py": {
+      "executable": false
+    },
+    "layer_streaming/int8.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/active_runtime.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/allocator.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/api.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/batch_state.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/block_table.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/contract.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/cow.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/device_metadata.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/errors.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/execution.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/fence.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/kernel_backend.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/lifecycle.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/metrics.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/ownership.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/page_pool.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/page_view.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/policy.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/prefix_cache.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/ragged_api.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/ready.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/reports.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/request_state.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/request_table.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/resource_audit.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/reuse/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/reuse/base.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/reuse/prefix_index.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/reuse/prefix_memory.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/reuse/request.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/reuse/session.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/runtime.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/runtime_close.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/runtime_profile.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/runtime_validation.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/scheduler.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/base.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/common.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/dense.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/hierarchical.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/quest_cpu.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/quest_flat.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/quest_gpu.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/rgkv.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/rgkv_cpu_reference.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/rgkv_gpu.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/selection/rgkv_index.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/slot_mapping.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/stores/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/stores/active_tier.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/stores/base.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/stores/gpu.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/stores/hot_cache.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/stores/nvme.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/stores/pinned_cpu.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/stores/tensor_migration.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/stores/tiered.py": {
+      "executable": false
+    },
+    "layer_streaming/kv/types.py": {
+      "executable": false
+    },
+    "layer_streaming/kv_policy.py": {
+      "executable": false
+    },
+    "layer_streaming/llama31.py": {
+      "executable": false
+    },
+    "layer_streaming/memory.py": {
+      "executable": false
+    },
+    "layer_streaming/mixed_runtime.py": {
+      "executable": false
+    },
+    "layer_streaming/mixed_vocab.py": {
+      "executable": false
+    },
+    "layer_streaming/model_config.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/adapters.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/backends.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/cache.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/config.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/dispatch.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/hf_runtime.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/memory.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/objects.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/olmoe_engine.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/policy_benchmark.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/residency.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/routing.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/runtime.py": {
+      "executable": false
+    },
+    "layer_streaming/multi_dtype_store.py": {
+      "executable": false
+    },
+    "layer_streaming/numerical_contract.py": {
+      "executable": false
+    },
+    "layer_streaming/numerical_contracts/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/numerical_contracts/kv_v2.py": {
+      "executable": false
+    },
+    "layer_streaming/numerical_contracts/registry.py": {
+      "executable": false
+    },
+    "layer_streaming/packed_quant.py": {
+      "executable": false
+    },
+    "layer_streaming/parallel_grid.py": {
+      "executable": false
+    },
+    "layer_streaming/parallel_topology.py": {
+      "executable": false
+    },
+    "layer_streaming/pipeline.py": {
+      "executable": false
+    },
+    "layer_streaming/pipeline_batch.py": {
+      "executable": false
+    },
+    "layer_streaming/pipeline_batch_runtime.py": {
+      "executable": false
+    },
+    "layer_streaming/pipeline_n_runtime.py": {
+      "executable": false
+    },
+    "layer_streaming/placement.py": {
+      "executable": false
+    },
+    "layer_streaming/plan.py": {
+      "executable": false
+    },
+    "layer_streaming/plugin_builtins.py": {
+      "executable": false
+    },
+    "layer_streaming/plugins.py": {
+      "executable": false
+    },
+    "layer_streaming/policy_resolution.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/base.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/cutlass/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/cutlass/binding.h": {
+      "executable": false
+    },
+    "layer_streaming/providers/cutlass/build.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/cutlass/kernels.cu": {
+      "executable": false
+    },
+    "layer_streaming/providers/cutlass/provider.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/generic_cuda/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/generic_cuda/cuda_source.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/generic_cuda/lm_head.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/generic_cuda/lm_head_source.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/generic_cuda/nvrtc.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/generic_cuda/paged_attention.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/registry.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/sm80/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/sm80/paged_attention.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/sm86/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/sm86/paged_attention.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/sm89/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/sm89/paged_attention.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/sm90/__init__.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/sm90/paged_attention.py": {
+      "executable": false
+    },
+    "layer_streaming/py.typed": {
+      "executable": false
+    },
+    "layer_streaming/qualification_status.py": {
+      "executable": false
+    },
+    "layer_streaming/quantization_cache.py": {
+      "executable": false
+    },
+    "layer_streaming/qwen3.py": {
+      "executable": false
+    },
+    "layer_streaming/qwen35_decoder_cpu.py": {
+      "executable": false
+    },
+    "layer_streaming/qwen35_delta.py": {
+      "executable": false
+    },
+    "layer_streaming/qwen35_full_attention.py": {
+      "executable": false
+    },
+    "layer_streaming/qwen35_moe_cpu.py": {
+      "executable": false
+    },
+    "layer_streaming/qwen35_text_cpu.py": {
+      "executable": false
+    },
+    "layer_streaming/qwen35_text_weights.py": {
+      "executable": false
+    },
+    "layer_streaming/reference_server.py": {
+      "executable": false
+    },
+    "layer_streaming/reporting.py": {
+      "executable": false
+    },
+    "layer_streaming/runtime.py": {
+      "executable": false
+    },
+    "layer_streaming/service.py": {
+      "executable": false
+    },
+    "layer_streaming/specs.py": {
+      "executable": false
+    },
+    "layer_streaming/stability.py": {
+      "executable": false
+    },
+    "layer_streaming/tensor_parallel.py": {
+      "executable": false
+    },
+    "layer_streaming/timeline.py": {
+      "executable": false
+    },
+    "layer_streaming/timing.py": {
+      "executable": false
+    },
+    "layer_streaming/validation_data.py": {
+      "executable": false
+    },
+    "layer_streaming/version.py": {
+      "executable": false
+    },
+    "layer_streaming/vocab.py": {
+      "executable": false
+    },
+    "layer_streaming/weight_store.py": {
+      "executable": false
+    },
+    "providers/cascade_provider_w8a16_sm86/cascade_provider/__init__.py": {
+      "executable": false
+    },
+    "providers/cascade_provider_w8a16_sm86/cascade_provider/_version.py": {
+      "executable": false
+    },
+    "providers/cascade_provider_w8a16_sm86/cascade_provider/build_metadata.json": {
+      "executable": false
+    },
+    "providers/cascade_provider_w8a16_sm86/cascade_provider/capability.json": {
+      "executable": false
+    },
+    "providers/cascade_provider_w8a16_sm86/cascade_provider/lib/.gitkeep": {
+      "executable": false
+    },
+    "providers/cascade_provider_w8a16_sm86/cascade_provider/numerical_contracts/.gitkeep": {
+      "executable": false
+    },
+    "providers/cascade_provider_w8a16_sm86/cascade_provider/provider.py": {
+      "executable": false
+    },
+    "providers/cascade_provider_w8a16_sm86/pyproject.toml": {
+      "executable": false
+    },
+    "providers/cascade_provider_w8a16_sm86/setup.py": {
+      "executable": false
+    },
+    "pyproject.toml": {
+      "executable": false
+    },
+    "requirements.cpu.lock": {
+      "executable": false
+    },
+    "requirements.lock": {
+      "target": "deployment/docker/requirements.lock"
+    },
+    "scripts/activate_env.sh": {
+      "executable": true
+    },
+    "scripts/bootstrap_server.sh": {
+      "executable": true
+    },
+    "scripts/cascade-docker.sh": {
+      "executable": true
+    },
+    "scripts/chat_llama31_70b.sh": {
+      "executable": true
+    },
+    "scripts/download_codellama34b_bf16.sh": {
+      "executable": true
+    },
+    "scripts/download_llama31_8b.sh": {
+      "executable": true
+    },
+    "scripts/verify_server.sh": {
+      "executable": true
+    },
+    "tests/__init__.py": {
+      "executable": false
+    },
+    "tests/contract/__init__.py": {
+      "executable": false
+    },
+    "tests/contract/test_kv_framework_contract.py": {
+      "executable": false
+    },
+    "tests/cpu_profiles.json": {
+      "executable": false
+    },
+    "tests/fixtures/core_api_v1.json": {
+      "executable": false
+    },
+    "tests/fixtures/fused_w8a16_sm86_golden_v1.json": {
+      "executable": false
+    },
+    "tests/fixtures/kv_framework_v1.json": {
+      "executable": false
+    },
+    "tests/fixtures/kv_framework_v2.json": {
+      "executable": false
+    },
+    "tests/fixtures/kv_numerical_sm86_bf16_abi1_v2.json": {
+      "executable": false
+    },
+    "tests/fixtures/kv_quality_suite_v1.json": {
+      "executable": false
+    },
+    "tests/numerical/__init__.py": {
+      "executable": false
+    },
+    "tests/numerical/test_kv_numerical_v2.py": {
+      "executable": false
+    },
+    "tests/numerical/test_kv_quality_tool.py": {
+      "executable": false
+    },
+    "tests/qualification/README.md": {
+      "executable": false
+    },
+    "tests/soak/README.md": {
+      "executable": false
+    },
+    "tests/test_active_tier_cli.py": {
+      "executable": false
+    },
+    "tests/test_active_tier_coordinator.py": {
+      "executable": false
+    },
+    "tests/test_active_tier_qualification_runner.py": {
+      "executable": false
+    },
+    "tests/test_active_tier_runtime.py": {
+      "executable": false
+    },
+    "tests/test_adapter_geometry.py": {
+      "executable": false
+    },
+    "tests/test_advanced_preflight.py": {
+      "executable": false
+    },
+    "tests/test_advanced_text_cpu.py": {
+      "executable": false
+    },
+    "tests/test_aligned_streaming.py": {
+      "executable": false
+    },
+    "tests/test_api_contract.py": {
+      "executable": false
+    },
+    "tests/test_b_independent_p0.py": {
+      "executable": false
+    },
+    "tests/test_backend_capability.py": {
+      "executable": false
+    },
+    "tests/test_batch_scheduler.py": {
+      "executable": false
+    },
+    "tests/test_batch_work_item.py": {
+      "executable": false
+    },
+    "tests/test_batch_work_item_cpu.py": {
+      "executable": false
+    },
+    "tests/test_benchmark_request_lifecycle.py": {
+      "executable": false
+    },
+    "tests/test_benchmarking.py": {
+      "executable": false
+    },
+    "tests/test_capability_state.py": {
+      "executable": false
+    },
+    "tests/test_chat_generation_lifecycle.py": {
+      "executable": false
+    },
+    "tests/test_chat_session_load.py": {
+      "executable": false
+    },
+    "tests/test_checkpoint_manifest.py": {
+      "executable": false
+    },
+    "tests/test_checkpoint_validation.py": {
+      "executable": false
+    },
+    "tests/test_cleanup_contracts.py": {
+      "executable": false
+    },
+    "tests/test_cli.py": {
+      "executable": false
+    },
+    "tests/test_compare_reference_diagnostics.py": {
+      "executable": false
+    },
+    "tests/test_compare_step_topk.py": {
+      "executable": false
+    },
+    "tests/test_compatibility_report.py": {
+      "executable": false
+    },
+    "tests/test_compatibility_resolver.py": {
+      "executable": false
+    },
+    "tests/test_compressed_tensors_checkpoint.py": {
+      "executable": false
+    },
+    "tests/test_config_cli.py": {
+      "executable": false
+    },
+    "tests/test_cpu_reference_entry.py": {
+      "executable": false
+    },
+    "tests/test_cross_node.py": {
+      "executable": false
+    },
+    "tests/test_cutlass_provider.py": {
+      "executable": false
+    },
+    "tests/test_data_parallel.py": {
+      "executable": false
+    },
+    "tests/test_deepseek_fp8.py": {
+      "executable": false
+    },
+    "tests/test_deepseek_mla.py": {
+      "executable": false
+    },
+    "tests/test_deepseek_moe.py": {
+      "executable": false
+    },
+    "tests/test_deepseek_routing.py": {
+      "executable": false
+    },
+    "tests/test_deepseek_text_tokens_cpu.py": {
+      "executable": false
+    },
+    "tests/test_deepseek_v2_tower_cpu.py": {
+      "executable": false
+    },
+    "tests/test_deepseek_v2_weights.py": {
+      "executable": false
+    },
+    "tests/test_deepseek_v3_tower_cpu.py": {
+      "executable": false
+    },
+    "tests/test_deepseek_v3_weights.py": {
+      "executable": false
+    },
+    "tests/test_dense_cli_eos.py": {
+      "executable": false
+    },
+    "tests/test_dense_decode_execution.py": {
+      "executable": false
+    },
+    "tests/test_dense_decode_validator.py": {
+      "executable": false
+    },
+    "tests/test_dense_r68_lifecycle.py": {
+      "executable": false
+    },
+    "tests/test_dense_side_stream_contract.py": {
+      "executable": false
+    },
+    "tests/test_device_kv_metadata.py": {
+      "executable": false
+    },
+    "tests/test_device_paged_attention_abi.py": {
+      "executable": false
+    },
+    "tests/test_docker_contracts.py": {
+      "executable": false
+    },
+    "tests/test_docker_source_integrity.py": {
+      "executable": false
+    },
+    "tests/test_engine_resources.py": {
+      "executable": false
+    },
+    "tests/test_expert_parallel.py": {
+      "executable": false
+    },
+    "tests/test_fixed_batch_kv.py": {
+      "executable": false
+    },
+    "tests/test_foreign_lifecycle.py": {
+      "executable": false
+    },
+    "tests/test_fused_provider_dispatch.py": {
+      "executable": false
+    },
+    "tests/test_gather_sdpa_absolute_positions.py": {
+      "executable": false
+    },
+    "tests/test_gather_sdpa_prefill_qualification.py": {
+      "executable": false
+    },
+    "tests/test_generation_session.py": {
+      "executable": false
+    },
+    "tests/test_generation_session_active_tier.py": {
+      "executable": false
+    },
+    "tests/test_generation_timing.py": {
+      "executable": false
+    },
+    "tests/test_gloo_batch_service.py": {
+      "executable": false
+    },
+    "tests/test_gloo_ragged_model.py": {
+      "executable": false
+    },
+    "tests/test_gloo_transport.py": {
+      "executable": false
+    },
+    "tests/test_gpu_hot_cache.py": {
+      "executable": false
+    },
+    "tests/test_hardware_profile.py": {
+      "executable": false
+    },
+    "tests/test_hardware_provider_registry.py": {
+      "executable": false
+    },
+    "tests/test_humaneval_isolation.py": {
+      "executable": false
+    },
+    "tests/test_hybrid_state.py": {
+      "executable": false
+    },
+    "tests/test_int4_pack_unpack.py": {
+      "executable": false
+    },
+    "tests/test_kv_b21_closure.py": {
+      "executable": false
+    },
+    "tests/test_kv_cache.py": {
+      "executable": false
+    },
+    "tests/test_kv_cuda_async_harness.py": {
+      "executable": false
+    },
+    "tests/test_kv_framework_v1.py": {
+      "executable": false
+    },
+    "tests/test_kv_lifecycle_hardening.py": {
+      "executable": false
+    },
+    "tests/test_kv_long_stability.py": {
+      "executable": false
+    },
+    "tests/test_kv_metrics.py": {
+      "executable": false
+    },
+    "tests/test_kv_policy.py": {
+      "executable": false
+    },
+    "tests/test_kv_remediation.py": {
+      "executable": false
+    },
+    "tests/test_kv_resource_audit.py": {
+      "executable": false
+    },
+    "tests/test_linear_backends.py": {
+      "executable": false
+    },
+    "tests/test_llama3_rope_initialization.py": {
+      "executable": false
+    },
+    "tests/test_llama70b_qualification_runner.py": {
+      "executable": false
+    },
+    "tests/test_llama70b_single_gpu_benchmark.py": {
+      "executable": false
+    },
+    "tests/test_llama_reference.py": {
+      "executable": false
+    },
+    "tests/test_memory_metadata_only.py": {
+      "executable": false
+    },
+    "tests/test_memory_planner.py": {
+      "executable": false
+    },
+    "tests/test_mixed_dtype_plan.py": {
+      "executable": false
+    },
+    "tests/test_mixtral_adapter.py": {
+      "executable": false
+    },
+    "tests/test_moe_adapter.py": {
+      "executable": false
+    },
+    "tests/test_moe_backends.py": {
+      "executable": false
+    },
+    "tests/test_moe_continuous_ready.py": {
+      "executable": false
+    },
+    "tests/test_moe_policy_benchmark.py": {
+      "executable": false
+    },
+    "tests/test_moe_residency_cache.py": {
+      "executable": false
+    },
+    "tests/test_moe_routing_dispatch.py": {
+      "executable": false
+    },
+    "tests/test_moe_streaming_cuda.py": {
+      "executable": false
+    },
+    "tests/test_moe_weight_objects.py": {
+      "executable": false
+    },
+    "tests/test_native_flash_2k_decode.py": {
+      "executable": false
+    },
+    "tests/test_native_flash_sdpa_decode.py": {
+      "executable": false
+    },
+    "tests/test_native_profile_admission.py": {
+      "executable": false
+    },
+    "tests/test_no_prefetch_runtime.py": {
+      "executable": false
+    },
+    "tests/test_numerical_contract.py": {
+      "executable": false
+    },
+    "tests/test_numerical_contract_registry_hardware.py": {
+      "executable": false
+    },
+    "tests/test_olmoe_engine_plan.py": {
+      "executable": false
+    },
+    "tests/test_olmoe_native_mha.py": {
+      "executable": false
+    },
+    "tests/test_olmoe_ordered_combine.py": {
+      "executable": false
+    },
+    "tests/test_olmoe_public_batch.py": {
+      "executable": false
+    },
+    "tests/test_olmoe_service_batch.py": {
+      "executable": false
+    },
+    "tests/test_olmoe_stream_handoff.py": {
+      "executable": false
+    },
+    "tests/test_orca_llama_differential.py": {
+      "executable": false
+    },
+    "tests/test_orca_paged_contract.py": {
+      "executable": false
+    },
+    "tests/test_packed_output_selection.py": {
+      "executable": false
+    },
+    "tests/test_packed_quant.py": {
+      "executable": false
+    },
+    "tests/test_page_invariance.py": {
+      "executable": false
+    },
+    "tests/test_page_local_sdpa.py": {
+      "executable": false
+    },
+    "tests/test_paged_query_boundaries.py": {
+      "executable": false
+    },
+    "tests/test_parallel_grid.py": {
+      "executable": false
+    },
+    "tests/test_phase2_adapter_config_contract.py": {
+      "executable": false
+    },
+    "tests/test_pinned_cpu_store.py": {
+      "executable": false
+    },
+    "tests/test_pipeline_batch.py": {
+      "executable": false
+    },
+    "tests/test_pipeline_idle.py": {
+      "executable": false
+    },
+    "tests/test_pipeline_n_failure.py": {
+      "executable": false
+    },
+    "tests/test_pipeline_ragged_cpu.py": {
+      "executable": false
+    },
+    "tests/test_pipeline_topology.py": {
+      "executable": false
+    },
+    "tests/test_plan.py": {
+      "executable": false
+    },
+    "tests/test_policy_resolution.py": {
+      "executable": false
+    },
+    "tests/test_portable_deployment.py": {
+      "executable": false
+    },
+    "tests/test_prefix_cache_budget.py": {
+      "executable": false
+    },
+    "tests/test_provider_build_metadata.py": {
+      "executable": false
+    },
+    "tests/test_public_config_admission.py": {
+      "executable": false
+    },
+    "tests/test_qualification_mechanical.py": {
+      "executable": false
+    },
+    "tests/test_qualify_llama_pp2_nccl.py": {
+      "executable": false
+    },
+    "tests/test_quantization_cache.py": {
+      "executable": false
+    },
+    "tests/test_quantization_spec.py": {
+      "executable": false
+    },
+    "tests/test_quest_compact.py": {
+      "executable": false
+    },
+    "tests/test_quest_quality_gate.py": {
+      "executable": false
+    },
+    "tests/test_quest_tensorized.py": {
+      "executable": false
+    },
+    "tests/test_qwen35_decoder_cpu.py": {
+      "executable": false
+    },
+    "tests/test_qwen35_delta.py": {
+      "executable": false
+    },
+    "tests/test_qwen35_full_attention.py": {
+      "executable": false
+    },
+    "tests/test_qwen35_moe_cpu.py": {
+      "executable": false
+    },
+    "tests/test_qwen35_text_tokens_cpu.py": {
+      "executable": false
+    },
+    "tests/test_qwen35_text_tower_cpu.py": {
+      "executable": false
+    },
+    "tests/test_qwen35_text_weights.py": {
+      "executable": false
+    },
+    "tests/test_qwen3_adapter.py": {
+      "executable": false
+    },
+    "tests/test_qwen3_moe_adapter.py": {
+      "executable": false
+    },
+    "tests/test_qwen3_public_cpu.py": {
+      "executable": false
+    },
+    "tests/test_qwen3_rope_initialization.py": {
+      "executable": false
+    },
+    "tests/test_qwen_single_cuda_service.py": {
+      "executable": false
+    },
+    "tests/test_reference_rotary_precision.py": {
+      "executable": false
+    },
+    "tests/test_reference_service_http.py": {
+      "executable": false
+    },
+    "tests/test_replay_validation_service.py": {
+      "executable": false
+    },
+    "tests/test_requestwise_linear.py": {
+      "executable": false
+    },
+    "tests/test_rgkv_active_tier.py": {
+      "executable": false
+    },
+    "tests/test_rgkv_api.py": {
+      "executable": false
+    },
+    "tests/test_rgkv_device_attention_gate.py": {
+      "executable": false
+    },
+    "tests/test_rgkv_device_attention_runner.py": {
+      "executable": false
+    },
+    "tests/test_rgkv_e2e_runner.py": {
+      "executable": false
+    },
+    "tests/test_rgkv_hot_path_audit.py": {
+      "executable": false
+    },
+    "tests/test_rgkv_index.py": {
+      "executable": false
+    },
+    "tests/test_rgkv_lifecycle_transactions.py": {
+      "executable": false
+    },
+    "tests/test_rgkv_quality_runner.py": {
+      "executable": false
+    },
+    "tests/test_run_report.py": {
+      "executable": false
+    },
+    "tests/test_runtime_failure.py": {
+      "executable": false
+    },
+    "tests/test_runtime_order.py": {
+      "executable": false
+    },
+    "tests/test_runtime_unit_selection.py": {
+      "executable": false
+    },
+    "tests/test_serve_entry.py": {
+      "executable": false
+    },
+    "tests/test_serve_pp3_integration.py": {
+      "executable": false
+    },
+    "tests/test_service_sse.py": {
+      "executable": false
+    },
+    "tests/test_single_token_prefill.py": {
+      "executable": false
+    },
+    "tests/test_stability.py": {
+      "executable": false
+    },
+    "tests/test_stale_parent.py": {
+      "executable": false
+    },
+    "tests/test_startup_metrics.py": {
+      "executable": false
+    },
+    "tests/test_static_placement.py": {
+      "executable": false
+    },
+    "tests/test_tensor_migration.py": {
+      "executable": false
+    },
+    "tests/test_tensor_parallel.py": {
+      "executable": false
+    },
+    "tests/test_tiered_fences.py": {
+      "executable": false
+    },
+    "tests/test_tiered_streaming_attention.py": {
+      "executable": false
+    },
+    "tests/test_timeline.py": {
+      "executable": false
+    },
+    "tests/test_tiny_model_e2e.py": {
+      "executable": false
+    },
+    "tests/test_tiny_ragged_batch_e2e.py": {
+      "executable": false
+    },
+    "tests/test_tool_kv_lifecycle.py": {
+      "executable": false
+    },
+    "tests/test_validation_data.py": {
+      "executable": false
+    },
+    "tests/test_vocab.py": {
+      "executable": false
+    },
+    "tests/test_weight_store.py": {
+      "executable": false
+    },
+    "tests/unit/README.md": {
+      "executable": false
+    },
+    "tools/__init__.py": {
+      "executable": false
+    },
+    "tools/accept_checkpoint.py": {
+      "executable": false
+    },
+    "tools/attribute_kv_numerics.py": {
+      "executable": false
+    },
+    "tools/audit_rgkv_hot_path.py": {
+      "executable": false
+    },
+    "tools/benchmark.py": {
+      "executable": false
+    },
+    "tools/benchmark_hf_reference.py": {
+      "executable": false
+    },
+    "tools/benchmark_kv_real8b_modes.py": {
+      "executable": false
+    },
+    "tools/benchmark_kv_v1.py": {
+      "executable": false
+    },
+    "tools/benchmark_m6a.py": {
+      "executable": false
+    },
+    "tools/benchmark_moe_backends.py": {
+      "executable": false
+    },
+    "tools/benchmark_rgkv_e2e.py": {
+      "executable": false
+    },
+    "tools/build_kv_current_mechanism_report.py": {
+      "executable": true
+    },
+    "tools/build_kv_mode_report.py": {
+      "executable": false
+    },
+    "tools/build_provider.py": {
+      "executable": false
+    },
+    "tools/build_result_manifest.py": {
+      "executable": false
+    },
+    "tools/capture_environment.py": {
+      "executable": true
+    },
+    "tools/chat_llama31_70b_int8.py": {
+      "executable": true
+    },
+    "tools/check_backends.py": {
+      "executable": false
+    },
+    "tools/check_compatibility.py": {
+      "executable": false
+    },
+    "tools/check_fused_diagnostic.py": {
+      "executable": false
+    },
+    "tools/compare_cascade_paths.py": {
+      "executable": false
+    },
+    "tools/compare_generation_reports.py": {
+      "executable": false
+    },
+    "tools/compare_olmoe_stages.py": {
+      "executable": false
+    },
+    "tools/compare_reference.py": {
+      "executable": false
+    },
+    "tools/compare_step_topk.py": {
+      "executable": false
+    },
+    "tools/create_tiny_llama_checkpoint.py": {
+      "executable": false
+    },
+    "tools/diagnose_fused_reference.py": {
+      "executable": false
+    },
+    "tools/export_compatibility_report.py": {
+      "executable": false
+    },
+    "tools/generate_kv_capability_matrix.py": {
+      "executable": false
+    },
+    "tools/generate_tiny_checkpoint.py": {
+      "executable": false
+    },
+    "tools/inspect_hardware.py": {
+      "executable": false
+    },
+    "tools/kv_validation_cases.py": {
+      "executable": false
+    },
+    "tools/plan_kv_exclusive_qualification.py": {
+      "executable": false
+    },
+    "tools/plan_metadata.py": {
+      "executable": false
+    },
+    "tools/preflight_deepseek_fp8.py": {
+      "executable": false
+    },
+    "tools/preflight_deepseek_v2_lite.py": {
+      "executable": false
+    },
+    "tools/preflight_deepseek_v3_text.py": {
+      "executable": false
+    },
+    "tools/preflight_qwen35_text.py": {
+      "executable": false
+    },
+    "tools/prepare_validation_samples.py": {
+      "executable": false
+    },
+    "tools/qualification_common.py": {
+      "executable": false
+    },
+    "tools/qualify_backend.py": {
+      "executable": false
+    },
+    "tools/qualify_gather_sdpa_prefill.py": {
+      "executable": false
+    },
+    "tools/qualify_hardware.py": {
+      "executable": false
+    },
+    "tools/qualify_kv_quality.py": {
+      "executable": false
+    },
+    "tools/qualify_kv_v2.py": {
+      "executable": false
+    },
+    "tools/qualify_llama70b_single_request.py": {
+      "executable": false
+    },
+    "tools/qualify_llama_pp2_nccl.py": {
+      "executable": false
+    },
+    "tools/qualify_paged_hardware.py": {
+      "executable": false
+    },
+    "tools/qualify_rgkv_device_attention.py": {
+      "executable": false
+    },
+    "tools/qualify_rgkv_quality.py": {
+      "executable": false
+    },
+    "tools/qualify_tiny_nccl.py": {
+      "executable": false
+    },
+    "tools/quantize_llama_checkpoint.py": {
+      "executable": false
+    },
+    "tools/qwen_single_cuda_service.py": {
+      "executable": false
+    },
+    "tools/replay_llama_layer0_attention.py": {
+      "executable": false
+    },
+    "tools/replay_olmoe_combine.py": {
+      "executable": false
+    },
+    "tools/replay_olmoe_head.py": {
+      "executable": false
+    },
+    "tools/replay_validation_service.py": {
+      "executable": false
+    },
+    "tools/run_automated_tests.py": {
+      "executable": false
+    },
+    "tools/run_cpu_file.py": {
+      "executable": false
+    },
+    "tools/run_cpu_profile.py": {
+      "executable": false
+    },
+    "tools/run_fused_golden.py": {
+      "executable": false
+    },
+    "tools/run_llama31.py": {
+      "executable": false
+    },
+    "tools/run_llama70b_single_gpu_benchmark.py": {
+      "executable": false
+    },
+    "tools/score_humaneval_isolated.py": {
+      "executable": false
+    },
+    "tools/serve_gloo_pp_cpu.py": {
+      "executable": false
+    },
+    "tools/serve_hf_reference.py": {
+      "executable": false
+    },
+    "tools/soak_kv_lifecycle_v1.py": {
+      "executable": false
+    },
+    "tools/soak_kv_v1.py": {
+      "executable": false
+    },
+    "tools/soak_tiny.py": {
+      "executable": false
+    },
+    "tools/summarize_llama70b_single_gpu_benchmark.py": {
+      "executable": false
+    },
+    "tools/validate_active_tier.py": {
+      "executable": false
+    },
+    "tools/validate_kv_cuda_async.py": {
+      "executable": false
+    },
+    "tools/validate_kv_long_stability.py": {
+      "executable": false
+    },
+    "tools/validate_kv_stack.py": {
+      "executable": false
+    },
+    "tools/validate_long_generation_hf.py": {
+      "executable": false
+    },
+    "tools/validate_quest_tensorized.py": {
+      "executable": false
+    },
+    "tools/validate_rgkv_gpu.py": {
+      "executable": false
+    },
+    "tools/validate_rgkv_tiered_production.py": {
+      "executable": false
+    },
+    "tools/validate_tiered_attention_operator.py": {
+      "executable": false
+    },
+    "tools/validate_tiered_long_decode.py": {
+      "executable": false
+    }
+  },
+  "schema": 1
+}

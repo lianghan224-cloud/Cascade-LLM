@@ -1,6 +1,7 @@
 name: docker-contracts
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "docker/**"
@@ -11,27 +12,60 @@ on:
       - "compose*.yaml"
       - "pyproject.toml"
       - "requirements.lock"
+      - ".dockerignore"
+      - "SOURCE_SHA256SUMS"
+      - "TEST_SHA256SUMS"
+      - "DOCKER_SOURCE_LAYOUT.json"
       - ".github/workflows/docker-contracts.yml"
   push:
-    branches: [work/cascade-maintenance]
+    branches: [work/cascade-maintenance, candidate/docker-integrity-20261217]
 
 jobs:
   compose-and-contracts:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - name: Verify source and test inventory
+        run: python3 -I deployment/docker/source_integrity.py verify --root .
       - name: Validate Compose
         run: CASCADE_SOURCE_ROOT="$PWD" docker compose --env-file deployment/docker/.env.example -f deployment/docker/docker-compose.yml config
       - name: Validate shell scripts
-        run: bash -n deployment/docker/*.sh docker/*.sh docker/scripts/*.sh scripts/cascade-docker.sh
+        shell: bash
+        run: |
+          for script in deployment/docker/*.sh docker/*.sh docker/scripts/*.sh scripts/cascade-docker.sh; do
+            bash -n "$script" || exit 1
+          done
 
   generic-image:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - name: Verify source and test inventory
+        run: python3 -I deployment/docker/source_integrity.py verify --root .
       - uses: docker/setup-buildx-action@v3
       - name: Load centralized versions
-        run: cat docker/versions.env >> "$GITHUB_ENV"
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import os, re
+          from pathlib import Path
+          keys = ("CUDA_IMAGE_VERSION", "UBUNTU_VERSION", "CASCADE_VERSION",
+                  "PYTORCH_VERSION", "CUDA_VERSION", "PROVIDER_ABI",
+                  "EXECUTION_PLAN_SCHEMA", "RUN_REPORT_SCHEMA")
+          values = {}
+          for line in Path("docker/versions.env").read_text().splitlines():
+              key, sep, val = line.partition("=")
+              if key not in keys:
+                  continue
+              if not sep or key in values or not re.fullmatch(r"[A-Za-z0-9_.+-]+", val):
+                  raise SystemExit("invalid build variable: " + key)
+              values[key] = val
+          if set(values) != set(keys):
+              raise SystemExit("missing allowed build variable")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              for key in keys:
+                  output.write(key + "=" + values[key] + "\n")
+          PY
       - name: Build generic runtime without publishing
         uses: docker/build-push-action@v6
         with:
@@ -39,6 +73,8 @@ jobs:
           file: deployment/docker/Dockerfile
           target: runtime
           push: false
+          load: true
+          tags: cascade-llm:source-integrity-ci
           build-args: |
             CUDA_IMAGE_VERSION=${{ env.CUDA_IMAGE_VERSION }}
             UBUNTU_VERSION=${{ env.UBUNTU_VERSION }}
@@ -51,5 +87,11 @@ jobs:
             PROVIDER_ABI=${{ env.PROVIDER_ABI }}
             EXECUTION_PLAN_SCHEMA=${{ env.EXECUTION_PLAN_SCHEMA }}
             RUN_REPORT_SCHEMA=${{ env.RUN_REPORT_SCHEMA }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+        - name: Smoke the verified image without GPU or network
+          run: |
+            docker run --rm --network none --read-only --no-healthcheck \
+              --cap-drop ALL --security-opt no-new-privileges:true \
+              --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+              --tmpfs /cache:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
+              --tmpfs /results:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
+              cascade-llm:source-integrity-ci doctor --mode quick

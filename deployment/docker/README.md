@@ -8,7 +8,7 @@ Status: deployment materials CPU/static-checked; image NOT_BUILT. Docker was not
 
 ```bash
 cd /path/to/Cascade-LLM
-sha256sum -c SOURCE_SHA256SUMS
+python3 -I deployment/docker/source_integrity.py verify --root .
 ./deployment/docker/build.sh
 ./deployment/docker/export_image.sh /absolute/path/cascade-llm.tar
 ```
@@ -30,7 +30,7 @@ The target administrator installs Docker Engine/Compose v2, an appropriate NVIDI
 
 ```bash
 cd /srv/cascade/Cascade-LLM
-sha256sum -c SOURCE_SHA256SUMS
+python3 -I deployment/docker/source_integrity.py verify --root .
 (cd /srv/cascade/models/Llama-3.1-8B-Instruct && sha256sum -c /srv/cascade/Cascade-LLM/deployment/docker/MODEL_SHA256SUMS)
 ./deployment/docker/import_image.sh /srv/cascade/images/cascade-llm.tar
 mkdir -p /srv/cascade/{config,results,logs,cache}
@@ -51,6 +51,33 @@ Recommended first rented host (estimate): single RTX3090 24GB or compatible sm86
 
 ## Verification and recovery
 
-`SOURCE_SHA256SUMS` binds executable production/deployment source; `TEST_SHA256SUMS` binds tests. Regenerate identity manifests deliberately after source changes before building. A mismatched manifest blocks deployment. Historical evidence/backup remains outside the image; see docs/HISTORY_ARCHIVE_INDEX.md.
+The Python verifier checks both content and completeness. `SOURCE_SHA256SUMS`
+owns Docker build/deployment and executable source; `TEST_SHA256SUMS` owns
+`tests/`. `DOCKER_SOURCE_LAYOUT.json` binds executable bits and portable
+in-tree relative symlinks. The Docker context is deny-by-default. Runtime
+verifies those same inputs against a build-time stamp outside the source tree
+before dispatch, including when hardware preflight is intentionally disabled.
+Direct Dockerfile/Buildx builds enforce the same gate before package
+installation or project import. The CUDA/model preflight is still separate:
+it requires the existing GPU, model-hash, memory and allocator checks, rejects
+optimized Python, and continues to use machine-wide MemAvailable, not a
+replacement for checking the job's cgroup memory budget.
+
+For a newly reviewed source candidate only, from a clean checkout intended
+for distribution, deliberately regenerate using:
+
+```bash
+python3 -I deployment/docker/source_integrity.py generate --root . --replace
+python3 -I deployment/docker/source_integrity.py verify --root .
+```
+
+Review scope and manifest diffs before committing. CI and Docker builds never
+regenerate manifests. The stamp detects source drift within an identified
+image; trust the separately verified image digest/archive rather than an
+untrusted image's self-reported manifest. An optional provider-bundle build
+needs its own qualified binary and is not the generic image smoke.
+Do not confuse passing checksum, source CPU tests, or the CPU-only container
+smoke with NVIDIA target, numerical, service or performance qualification.
+Historical evidence remains outside the image; see docs/HISTORY_ARCHIVE_INDEX.md.
 
 Root aliases remain for compatibility. compose.dev.yaml is an explicit development override, not a second default. Optional provider bundle helpers do not grant qualification to R6.8 Dense.

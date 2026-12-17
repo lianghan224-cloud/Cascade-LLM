@@ -2,4 +2,4 @@
 set -euo pipefail
 
 OUTPUT="${TMPDIR:-/tmp}/cascade-healthcheck.json"
-cascade doctor --mode quick --require-cuda --output "${OUTPUT}" >/dev/null
+exec /usr/local/bin/cascade-entrypoint doctor --mode quick --require-cuda --output "${OUTPUT}" >/dev/null

@@ -2,7 +2,7 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
-sha256sum -c SOURCE_SHA256SUMS
+python3 -I deployment/docker/source_integrity.py verify --root "$root"
 set -a
 source deployment/docker/versions.env
 set +a
