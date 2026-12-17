@@ -206,7 +206,8 @@ class OlmoeServiceBatchTest(unittest.TestCase):
                   patch("layer_streaming.moe.olmoe_engine.SelectedExpertHostBridge",
                         return_value=SimpleNamespace(
                             copy=lambda ids: tuple(ids.reshape(-1).tolist()))),
-                  patch.object(torch.cuda, "set_device"),
+                  patch.object(torch.cuda, "device_count", return_value=1),
+                  patch.object(torch.cuda, "set_device") as select_device,
                   patch.object(torch.cuda, "mem_get_info", return_value=(1 << 30, 1 << 30)),
                   patch.object(torch.cuda, "empty_cache"),
                   patch.object(torch.cuda, "synchronize"),
@@ -215,6 +216,7 @@ class OlmoeServiceBatchTest(unittest.TestCase):
                   patch.object(torch.cuda, "Event", side_effect=FakeEvent),
                   redirect_stdout(StringIO())):
                 main(args)
+            select_device.assert_called_once_with(torch.device("cuda:0"))
             self.assertEqual(len(engines), 1)
             self.assertTrue(engines[0].closed)
             self.assertTrue(transfer.closed)

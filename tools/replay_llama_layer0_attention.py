@@ -19,6 +19,16 @@ from layer_streaming.kv_policy import KVPolicy
 from layer_streaming.llama31 import _rms_norm
 
 
+def token_ids(value):
+    try:
+        ids = [int(item) for item in value.split(",")]
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected comma-separated token IDs") from error
+    if not ids or min(ids) < 0:
+        raise argparse.ArgumentTypeError("token IDs must be nonnegative")
+    return ids
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
@@ -26,6 +36,8 @@ def main():
     parser.add_argument("--tensors", type=Path, required=True)
     parser.add_argument("--attention-backend", default="generic_cuda")
     parser.add_argument("--prefill-backend", default="reference_paged_exact")
+    parser.add_argument("--input-ids", type=token_ids, default=[128000, 9906])
+    parser.add_argument("--decode-id", type=int, default=11)
     args = parser.parse_args()
     config = AutoConfig.from_pretrained(args.checkpoint, local_files_only=True)
     index = json.loads((args.checkpoint / "model.safetensors.index.json").read_text())
@@ -39,7 +51,13 @@ def main():
             if rows is not None:
                 value = value[rows]
             return value.to(device)
-    embedding = load("model.embed_tokens.weight", [128000, 9906, 11])
+    all_ids = args.input_ids + [args.decode_id]
+    if min(all_ids) < 0 or max(all_ids) >= config.vocab_size:
+        parser.error("token IDs must fit the model vocabulary")
+    if len(all_ids) > min(256, config.max_position_embeddings):
+        parser.error("layer replay supports at most 256 total tokens")
+    embedding = load("model.embed_tokens.weight", all_ids)
+    out_weight = load("model.layers.0.self_attn.o_proj.weight")
     norm_weight = load("model.layers.0.input_layernorm.weight")
     weights = {op: load("model.layers.0.self_attn.{}.weight".format(op))
                for op in ("q_proj", "k_proj", "v_proj")}
@@ -81,7 +99,7 @@ def main():
         scores.masked_fill_(~valid[None, None, :, :], -float("inf"))
         probs = torch.softmax(scores, dim=-1)
         return torch.matmul(probs, v.float()).to(q.dtype)
-    report = {"input_ids": [128000, 9906], "decode_ids": [11],
+    report = {"input_ids": args.input_ids, "decode_ids": [args.decode_id],
               "torch": torch.__version__, "cuda": torch.version.cuda,
               "hf_attention": "LlamaSdpaAttention/torch.scaled_dot_product_attention",
               "tf32_matmul": torch.backends.cuda.matmul.allow_tf32,
@@ -93,16 +111,19 @@ def main():
     runtime = PagedKVRuntime(
         layer_count=1, num_query_heads=config.num_attention_heads,
         num_kv_heads=config.num_key_value_heads, head_dim=head_dim,
-        page_count=1, page_size=16, dtype=torch.bfloat16, device=device,
+        page_count=(len(all_ids) + 15) // 16, page_size=16, dtype=torch.bfloat16, device=device,
         policy=KVPolicy(attention_backend=args.attention_backend, page_size=16, dtype="bf16"),
         prefill_backend=args.prefill_backend,
-        allow_reference=args.attention_backend in {
-            "reference_paged_exact", "legacy_gather_sdpa_reference"})
-    cache = RequestKVCacheV1(runtime, runtime.create_request(3))
+        allow_reference=any(backend in {
+            "reference_paged_exact", "legacy_gather_sdpa_reference"}
+            for backend in (args.attention_backend, args.prefill_backend)))
+    cache = RequestKVCacheV1(runtime, runtime.create_request(len(all_ids)))
     try:
         report["kv_capability"] = runtime.capability()
-        for phase, rows, positions in (("prefill", [0, 1], [0, 1]),
-                                       ("decode_0", [2], [2])):
+        prefill = list(range(len(args.input_ids)))
+        decode = [len(prefill)]
+        for phase, rows in (("prefill", prefill), ("decode_0", decode)):
+            positions = rows
             with torch.inference_mode():
                 q, k, v, pos = project(rows, positions, phase)
                 past = cache.sequence_length()
@@ -110,8 +131,12 @@ def main():
                 page = cache.state.block_table.physical_page_ids()[0]
                 key_pool, value_pool = runtime.store.layer_view(0)
                 length = past + len(rows)
-                read_k = key_pool[page, :, :length, :].unsqueeze(0)
-                read_v = value_pool[page, :, :length, :].unsqueeze(0)
+                pages = cache.state.block_table.physical_page_ids()
+                def read_history(pool):
+                    return torch.cat(tuple(pool[index] for index in pages), dim=1)[
+                        :, :length, :].unsqueeze(0)
+                read_k = read_history(key_pool)
+                read_v = read_history(value_pool)
                 save(phase + "/read_k", read_k)
                 save(phase + "/read_v", read_v)
                 wanted_k = (k if past == 0 else torch.cat((previous_k, k), dim=2))
@@ -126,7 +151,13 @@ def main():
                 fp32 = explicit(q, repeated_k, repeated_v, pos[0])
                 for name, value in (("hf", hf), ("cascade", cascade), ("fp32", fp32)):
                     save(phase + "/attention_" + name, value)
+                def output_projection(attention):
+                    return F.linear(attention.transpose(1, 2).contiguous().flatten(2),
+                                    out_weight)
+                hf_out = output_projection(hf)
+                cascade_out = output_projection(cascade)
                 report["phases"][phase] = {
+                    "output_projection_cascade_vs_hf": stats(cascade_out, hf_out),
                     "position_ids": positions, "past_length": past,
                     "effective_kv_length": length, "page_id": page,
                     "gqa_groups": groups, "scale": 1 / math.sqrt(head_dim),

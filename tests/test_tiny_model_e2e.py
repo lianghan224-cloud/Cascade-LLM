@@ -133,6 +133,7 @@ class SyntheticCheckpointTest(unittest.TestCase):
                             Llama31DecodeExecutor(
                                 config,
                                 resident,
+                                kv_prefill_backend="gather_sdpa_prefill",
                                 vocab_runtime=vocab,
                                 max_cache_length=8,
                                 return_full_logits=True,
@@ -223,6 +224,7 @@ class SyntheticCheckpointTest(unittest.TestCase):
                             Llama31DecodeExecutor(
                                 config,
                                 resident,
+                                kv_prefill_backend="gather_sdpa_prefill",
                                 max_cache_length=16,
                                 return_full_logits=True,
                             )
@@ -313,6 +315,7 @@ class SyntheticCheckpointTest(unittest.TestCase):
                     Llama31DecodeExecutor(
                         config,
                         resident,
+                        kv_prefill_backend="gather_sdpa_prefill",
                         max_cache_length=16,
                         kv_dtype=torch.float16,
                         return_full_logits=True,
@@ -412,6 +415,7 @@ class SyntheticCheckpointTest(unittest.TestCase):
                     Llama31DecodeExecutor(
                         config,
                         resident,
+                        kv_prefill_backend="gather_sdpa_prefill",
                         vocab_runtime=vocab,
                         max_cache_length=16,
                         return_full_logits=True,

@@ -95,26 +95,31 @@ def _rank_worker(rank, init_file, result_queue):
             torch.testing.assert_close(actual, torch.nn.functional.linear(hidden, weight))
         work = None
         if rank == 0:
+            # Experts 0 and 2 are local; expert 1 keeps one real remote assignment.
             routing = RoutingResult(
-                torch.tensor([[0, 1], [0, 0], [0, 0]], dtype=torch.long),
+                torch.tensor([[0, 1], [0, 2], [0, 2]], dtype=torch.long),
                 torch.tensor([[0.5, 0.5], [0.25, 0.75], [0.4, 0.6]]),
             )
             work = dispatch_expert_parallel(
-                routing, torch.tensor([[1., 2.], [3., 4.], [5., 6.]]), (0, 1),
+                routing, torch.tensor([[1., 2.], [3., 4.], [5., 6.]]), (0, 1, 0),
             )
+            if work.split_sizes != (5, 1):
+                raise AssertionError(work.split_sizes)
         combined = execute_expert_parallel_gloo(
             work, lambda local_rank, values, experts: values * (experts[:, None] + 1),
         )
         if rank == 0:
             torch.testing.assert_close(
-                combined, torch.tensor([[1.5, 3.], [3., 4.], [5., 6.]]),
+                combined, torch.tensor([[1.5, 3.], [7.5, 10.], [11., 13.2]]),
             )
         empty_remote = None
         if rank == 0:
             empty_remote = dispatch_expert_parallel(
                 RoutingResult(torch.zeros(1, 1, dtype=torch.long), torch.ones(1, 1)),
-                torch.tensor([[2., 3.]]), (0, 1),
+                torch.tensor([[2., 3.]]), (0, 1, 0),
             )
+            if empty_remote.split_sizes != (1, 0):
+                raise AssertionError(empty_remote.split_sizes)
         result = execute_expert_parallel_gloo(
             empty_remote,
             lambda local_rank, values, experts: values * (experts[:, None] + 1),
@@ -138,7 +143,7 @@ def _rank_worker(rank, init_file, result_queue):
             work, lambda local_rank, values, experts: values * (experts[:, None] + 1),
         )
         if rank == 0:
-            torch.testing.assert_close(retry, torch.tensor([[1.5, 3.], [3., 4.], [5., 6.]]))
+            torch.testing.assert_close(retry, torch.tensor([[1.5, 3.], [7.5, 10.], [11., 13.2]]))
         return_edge = CrossNodeEdge("pp_result", 1, 0, "node-b", "node-a")
         batch_transport = GlooActivationTransport((edge, return_edge))
         activations = torch.arange(24, dtype=torch.float32).reshape(4, 2, 3)

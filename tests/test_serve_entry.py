@@ -69,7 +69,8 @@ class ServeEntryTest(unittest.TestCase):
                              "cuda_nccl_pending_device_validation")
             self.assertEqual(json.loads(out.getvalue())["weight_mode"], "pinned_staging")
             self.assertGreater(json.loads(out.getvalue())["ranks"][0]["streaming_budget"]["host_pinned_bytes"], 0)
-            with (patch.object(torch.cuda, "set_device"),
+            with (patch.object(torch.cuda, "device_count", return_value=1),
+                  patch.object(torch.cuda, "set_device") as select_device,
                   patch.object(torch.cuda, "mem_get_info", return_value=(0, 1024)),
                   self.assertRaisesRegex(RuntimeError, "CUDA free bytes")):
                 main(["--checkpoint", str(checkpoint), "--mode", "single",
@@ -81,7 +82,8 @@ class ServeEntryTest(unittest.TestCase):
                 def __exit__(self, *_):
                     return False
 
-            with (patch.object(torch.cuda, "set_device"),
+            with (patch.object(torch.cuda, "device_count", return_value=1),
+                  patch.object(torch.cuda, "set_device") as select_device,
                   patch.object(torch.cuda, "mem_get_info", return_value=(1 << 35, 1 << 35)),
                   patch.object(torch.cuda, "empty_cache"),
                   patch("tools.serve_gloo_pp_cpu.PagedKVRuntime", return_value=FakeManager()),
@@ -90,6 +92,7 @@ class ServeEntryTest(unittest.TestCase):
                   self.assertRaisesRegex(RuntimeError, "streaming engine entered")):
                 main(["--checkpoint", str(checkpoint), "--mode", "single",
                       "--device", "cuda"])
+            select_device.assert_called_once_with(torch.device("cuda:0"))
             engine.assert_called_once()
             next(checkpoint.glob("*.safetensors")).unlink()
             with self.assertRaises(FileNotFoundError):

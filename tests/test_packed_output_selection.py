@@ -22,6 +22,7 @@ class PackedOutputSelectionTest(unittest.TestCase):
         executor.vocab_runtime = None
         executor.top_k = 2
         executor.return_full_logits = False
+        executor.logits_observer = None
         executor.trace_callback = None
         executor.stage_profile_callback = None
         return executor

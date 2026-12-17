@@ -6,6 +6,32 @@ from pathlib import Path
 import sys
 
 
+def parse_cuda_device(raw):
+    """Require a lossless ordinal: some PyTorch builds wrap e.g. cuda:256 to cuda:0."""
+    import torch
+
+    prefix, sep, ordinal = raw.partition(":")
+    if prefix == "cuda" and sep and ordinal.isascii() and ordinal.isdecimal():
+        try:
+            index = int(ordinal)
+            parsed = torch.device(raw)
+            if parsed.index == index and str(parsed) == raw:
+                return raw
+        except (ValueError, RuntimeError, OverflowError):
+            pass
+    raise argparse.ArgumentTypeError("expected an exact CUDA device cuda:N, got {!r}".format(raw))
+
+
+def require_visible_cuda(devices):
+    """Check process-local ordinals only at execution time, never in offline planning."""
+    import torch
+
+    count = torch.cuda.device_count()
+    for device in devices:
+        if int(device.partition(":")[2]) >= count:
+            raise SystemExit("{} is not visible ({} local CUDA devices)".format(device, count))
+
+
 def parse_with_config(parser, argv=None):
     """Parse defaults, a JSON config, then explicit CLI options in that order."""
     parser.allow_abbrev = False

@@ -84,9 +84,16 @@ def plan_dense_rank_budget(plan, rank, config, *, slots, page_count, page_size,
                            max_batch_tokens, gpu_weight_budget_bytes,
                            pinned_budget_bytes, host_budget_bytes=None,
                            gpu_free_bytes=None,
-                           safety_margin_bytes=0):
+                           safety_margin_bytes=0, requestwise_linear=False,
+                           numerics="native"):
     """Reject impossible minimum slots before any host or GPU allocation."""
     local = slice_pipeline_execution_plan(plan, rank)
+    if numerics not in {"native", "aligned_bf16"}:
+        raise ValueError("unknown numerical execution profile")
+    if numerics == "aligned_bf16":
+        from .aligned_bf16 import check_plan
+        check_plan(plan, rank, config, page_size=page_size, requestwise_linear=requestwise_linear,
+                   max_batch_tokens=max_batch_tokens)
     slots = int(slots)
     if slots < 1 or max_batch_tokens < 1:
         raise ValueError("streaming slots and batch tokens must be positive")
@@ -109,6 +116,17 @@ def plan_dense_rank_budget(plan, rank, config, *, slots, page_count, page_size,
           * config.num_key_value_heads
           * (config.hidden_size // config.num_attention_heads) * 2 * 2)
     activation = max_batch_tokens * config.hidden_size * 4 * 2
+    if requestwise_linear:
+        # Per-request linear results coexist with their packed concatenation.
+        wide = max(config.hidden_size, config.intermediate_size)
+        activation += max_batch_tokens * wide * DTYPE_BYTES["bfloat16"] * 2
+    if numerics == "aligned_bf16":
+        from .attention.paged.flash2_bf16 import Flash2PagedBF16
+        # Merged gate/up has twice the normal projection width. Include both
+        # individual and packed outputs, FA2 scratch and the BF16 RoPE table.
+        activation += max_batch_tokens * config.intermediate_size * 4
+        activation += Flash2PagedBF16.scratch_limit
+        activation += config.max_position_embeddings * 128 * 2
     total = gpu_weight + kv + activation + int(safety_margin_bytes)
     loading_temp = max((spec.storage_nbytes for spec in local.weights.values()
                         if spec.alias_of is None), default=0)
@@ -135,7 +153,8 @@ class DenseRankStreamingEngine:
                  page_count, page_size, gpu_weight_budget_bytes,
                  pinned_budget_bytes, host_budget_bytes=None,
                  gpu_free_bytes=None,
-                 safety_margin_bytes=0):
+                 safety_margin_bytes=0, requestwise_linear=False,
+                 profile=False, logits_observer=None, numerics="native"):
         self.local_plan, self.budget = plan_dense_rank_budget(
             plan, rank, config, slots=slots, page_count=page_count,
             page_size=page_size, max_batch_tokens=max_batch_tokens,
@@ -143,6 +162,7 @@ class DenseRankStreamingEngine:
             pinned_budget_bytes=pinned_budget_bytes,
             host_budget_bytes=host_budget_bytes, gpu_free_bytes=gpu_free_bytes,
             safety_margin_bytes=safety_margin_bytes,
+            requestwise_linear=requestwise_linear, numerics=numerics,
         )
         self.device = torch.device(device)
         if self.device.type != "cuda":
@@ -162,17 +182,27 @@ class DenseRankStreamingEngine:
                 self.stack, self.local_plan, checkpoint, self.device,
                 slots=slots, prefetch_depth=prefetch_depth,
                 embedding_staging_rows=max_batch_tokens,
-                transformer_placement=placement, allow_extra=True,
+                transformer_placement=placement, allow_extra=True, profile=profile,
             )
             self.store = opened.store
             self.resident = opened.resident
             self.runtime = opened.runtime
             self.vocab_runtime = opened.vocab_runtime
             self.timings_seconds.update(opened.timings_seconds)
-            self.executor = self.stack.enter_context(Llama31DecodeExecutor(
+            executor_type = Llama31DecodeExecutor
+            if numerics == "aligned_bf16":
+                from .aligned_bf16 import AlignedLlamaBF16
+                executor_type = AlignedLlamaBF16
+            self.executor = self.stack.enter_context(executor_type(
                 config, self.resident, vocab_runtime=self.vocab_runtime,
                 kv_cache=kv_runtime, top_k=top_k,
+                requestwise_linear=requestwise_linear,
+                logits_observer=logits_observer,
             ))
+            if numerics == "aligned_bf16" and profile:
+                self.runtime.register_grouped_linear_events(
+                    self.executor._matrix_key(u.layer_index, u.operation)
+                    for u in self.local_plan.units if u.operation in ("qkv", "gate_up"))
             self.timings_seconds["runtime_ready"] = perf_counter() - started
         except BaseException:
             self.stack.close()

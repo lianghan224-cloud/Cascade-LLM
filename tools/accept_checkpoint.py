@@ -102,6 +102,28 @@ def parse_args():
     parser.add_argument("--norm-dtype", choices=("auto", "bf16", "fp16"), default="auto")
     parser.add_argument("--vocab-chunk-mib", type=float)
     parser.add_argument("--slots", type=int, default=2)
+    parser.add_argument(
+        "--kv-attention-backend",
+        choices=(
+            "generic_cuda",
+            "sm80",
+            "sm86",
+            "sm89",
+            "sm90",
+            "reference_paged_exact",
+            "legacy_gather_sdpa_reference",
+            "page_local_sdpa",
+        ),
+        default="generic_cuda",
+    )
+    parser.add_argument(
+        "--allow-kv-reference",
+        action="store_true",
+        help="Explicitly permit a diagnostic reference paged provider.",
+    )
+    parser.add_argument("--kv-prefill-backend", default="reference_paged_exact")
+    parser.add_argument("--diagnostic-reinject-layer0-attention", action="store_true")
+    parser.add_argument("--diagnostic-reinject-all-attention", action="store_true")
     parser.add_argument("--atol", type=float, default=5e-2)
     parser.add_argument("--rtol", type=float, default=5e-2)
     parser.add_argument("--top-k", type=int, default=10)
@@ -173,6 +195,57 @@ def default_ids(tokenizer, geometry):
     ]
     decode = [min(9, geometry.vocab_size - 1)]
     return candidates, decode
+
+
+def _comparison_outputs(args, policy, config, device, prefill, decode, inferred):
+    reference = reference_outputs(
+        args.checkpoint,
+        config,
+        device,
+        prefill,
+        decode,
+        inferred,
+        capture_all_attention_inputs=args.diagnostic_reinject_all_attention,
+    )
+    compare_args = Namespace(
+        checkpoint=args.checkpoint,
+        weight_format=args.weight_format,
+        quant_granularity=args.quant_granularity,
+        group_size=args.group_size,
+        scale_dtype=args.scale_dtype,
+        embedding_dtype=args.embedding_dtype,
+        lm_head_dtype=args.lm_head_dtype,
+        norm_dtype=args.norm_dtype,
+        backend=args.backend,
+        granularity=args.granularity,
+        weight_store=args.weight_store,
+        embedding_mode=policy.embedding_mode.value,
+        lm_head_mode=policy.lm_head_mode.value,
+        slots=args.slots,
+        prefetch_depth=policy.prefetch_depth,
+        vocab_chunk_bytes=policy.vocab_chunk_bytes,
+        gpu_resident_weight_budget=args.gpu_resident_weight_budget,
+        block_size=16,
+        kv_prefill_backend=args.kv_prefill_backend,
+        kv_attention_backend=args.kv_attention_backend,
+        allow_kv_reference=args.allow_kv_reference,
+        diagnostic_reinject_layer0_attention=args.diagnostic_reinject_layer0_attention,
+        diagnostic_reinject_all_attention=args.diagnostic_reinject_all_attention,
+        top_k=args.top_k,
+        profile=True,
+        provider=args.provider,
+        provider_library=args.provider_library,
+    )
+    if args.diagnostic_reinject_layer0_attention or args.diagnostic_reinject_all_attention:
+        compare_args.reinjection_reference = reference
+    candidate = streaming_outputs(
+        compare_args,
+        config,
+        device,
+        prefill,
+        decode,
+    )
+    return reference, candidate
 
 
 def main():
@@ -289,44 +362,8 @@ def main():
             torch.tensor([[token]], dtype=torch.long, device=device)
             for token in decode_ids
         ]
-        reference = reference_outputs(
-            args.checkpoint,
-            config,
-            device,
-            prefill,
-            decode,
-            inferred,
-        )
-        compare_args = Namespace(
-            checkpoint=args.checkpoint,
-            weight_format=args.weight_format,
-            quant_granularity=args.quant_granularity,
-            group_size=args.group_size,
-            scale_dtype=args.scale_dtype,
-            embedding_dtype=args.embedding_dtype,
-            lm_head_dtype=args.lm_head_dtype,
-            norm_dtype=args.norm_dtype,
-            backend=args.backend,
-            granularity=args.granularity,
-            weight_store=args.weight_store,
-            embedding_mode=policy.embedding_mode.value,
-            lm_head_mode=policy.lm_head_mode.value,
-            slots=args.slots,
-            prefetch_depth=policy.prefetch_depth,
-            vocab_chunk_bytes=policy.vocab_chunk_bytes,
-            gpu_resident_weight_budget=args.gpu_resident_weight_budget,
-            block_size=16,
-            top_k=args.top_k,
-            profile=True,
-            provider=args.provider,
-            provider_library=args.provider_library,
-        )
-        candidate = streaming_outputs(
-            compare_args,
-            config,
-            device,
-            prefill,
-            decode,
+        reference, candidate = _comparison_outputs(
+            args, policy, config, device, prefill, decode, inferred
         )
         comparison_ok, comparisons = compare(
             reference,
@@ -368,6 +405,11 @@ def main():
         "memory_preflight": preflight.as_dict(),
         "input_ids": input_ids,
         "decode_ids": decode_ids,
+        "kv_prefill_backend": args.kv_prefill_backend,
+        "kv_attention_backend": args.kv_attention_backend,
+        "allow_kv_reference": args.allow_kv_reference,
+        "diagnostic_reinject_layer0_attention": args.diagnostic_reinject_layer0_attention,
+        "diagnostic_reinject_all_attention": args.diagnostic_reinject_all_attention,
         "comparison": comparison,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

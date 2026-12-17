@@ -31,7 +31,9 @@ from layer_streaming.cross_node import (  # noqa: E402
     CrossNodeEdge, GlooActivationTransport, NCCLActivationTransport,
 )
 from layer_streaming.checkpoint import CheckpointManifest  # noqa: E402
+from layer_streaming.config_cli import parse_cuda_device, require_visible_cuda  # noqa: E402
 from layer_streaming.kv import PagedKVRuntime  # noqa: E402
+from layer_streaming.kv_policy import KVPolicy  # noqa: E402
 from layer_streaming.parallel_topology import (  # noqa: E402
     load_rank_host_arena, plan_pipeline_ranks,
 )
@@ -42,6 +44,7 @@ from layer_streaming.pipeline_n_runtime import (  # noqa: E402
     PipelineBatchRuntime, pipeline_edges, serve_pipeline_batch_rank,
 )
 from layer_streaming.service import StreamingBatchService, make_http_server  # noqa: E402
+from layer_streaming.chat import collect_stop_token_ids  # noqa: E402
 from layer_streaming.model_config import load_local_model_config  # noqa: E402
 from layer_streaming.moe.adapters import OlmoeModelAdapter  # noqa: E402
 from layer_streaming.moe.olmoe_engine import (  # noqa: E402
@@ -204,7 +207,7 @@ def serve_olmoe(args, config, parser, safety_margin_mib):
     torch.cuda.empty_cache()
 
 
-def main(argv=None):
+def main(argv=None, *, on_listening=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--host", default="127.0.0.1")
@@ -213,7 +216,7 @@ def main(argv=None):
     parser.add_argument("--page-size", type=int, default=16)
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--mode", choices=("single", "pp2", "pp"), default="pp2")
-    parser.add_argument("--pp", type=int, default=2)
+    parser.add_argument("--pp", type=int, help="rank count; must match single or pp2 if specified")
     parser.add_argument("--devices", help="Comma-separated physical devices in rank order")
     parser.add_argument("--layer-counts", help="Comma-separated layer counts in rank order")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
@@ -238,6 +241,23 @@ def main(argv=None):
     parser.add_argument("--host-budget-mib", type=int, default=1048576)
     parser.add_argument("--work-timeout-seconds", type=int, default=10)
     parser.add_argument("--idle-lease-seconds", type=int, default=30)
+    parser.add_argument("--requestwise-numerics", action="store_true",
+                        help="single CUDA Llama with gathered SDPA and per-request GEMM shapes")
+    parser.add_argument("--aligned-bf16", action="store_true",
+                        help="Llama 3.1 8B, SM86, streamed BF16 and request-wise FlashAttention2")
+    parser.add_argument("--resident-lm-head", action="store_true",
+                        help="Budget the entire BF16 output layer for a fixed projection shape")
+    parser.add_argument("--chat-template-date",
+                        help="Pass this date_string to the checkpoint chat template for reproducibility")
+    parser.add_argument(
+        "--kv-attention-backend",
+        choices=("native_flash_sdpa_decode", "native_flash_sdpa_decode_2k"),
+        help="explicit bounded Qwen3 single-CUDA Decode provider",
+    )
+    parser.add_argument(
+        "--kv-prefill-backend", choices=("gather_sdpa_prefill",),
+        help="explicit full-request Qwen3 single-CUDA Prefill provider",
+    )
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args(argv)
     if (min(args.page_count, args.page_size, args.top_k, args.max_queued,
@@ -260,12 +280,59 @@ def main(argv=None):
         parser.error("NCCL PP requires at least 1024 MiB free-memory safety margin")
     if (args.dp, args.ep, args.tp) != (1, 1, 1):
         parser.error("service supports DP=EP=TP=1 only; other topology is not connected")
-    world_size = 1 if args.mode == "single" else 2 if args.mode == "pp2" else args.pp
+    world_size = 1 if args.mode == "single" else 2
+    if args.mode == "pp" and args.pp is not None:
+        world_size = args.pp
+    if args.pp is not None and args.pp != world_size:
+        parser.error("explicit PP count conflicts with --mode {}".format(args.mode))
     if world_size < 1 or (args.mode == "pp" and world_size < 2):
         parser.error("PP requires at least two ranks")
     if not args.plan_only and int(os.environ.get("WORLD_SIZE", "1")) != world_size:
         parser.error("{} requires {} process(es)".format(args.mode, world_size))
+    devices = None
+    if args.devices is not None:
+        devices = tuple(args.devices.split(","))
+        if (len(devices) != world_size or len(set(devices)) != world_size
+                or any(not item.startswith(args.device + ":") for item in devices)):
+            parser.error("--devices must list one unique device per PP rank")
+        if args.device == "cuda":
+            try:
+                for item in devices:
+                    parse_cuda_device(item)
+            except argparse.ArgumentTypeError as error:
+                parser.error("--devices: {}".format(error))
+            if not args.plan_only:
+                require_visible_cuda(devices)
+    elif args.device == "cuda":
+        # The inferred list is contiguous, so the last ordinal validates the
+        # assignment without building a potentially huge rank tuple.
+        try:
+            last_device = parse_cuda_device("cuda:{}".format(world_size - 1))
+        except argparse.ArgumentTypeError as error:
+            parser.error("implicit CUDA devices: {}".format(error))
+        if not args.plan_only:
+            require_visible_cuda((last_device,))
     metadata = json.loads((args.checkpoint / "config.json").read_text(encoding="utf-8"))
+    if metadata.get("model_type") == "qwen3":
+        from tools.qwen_single_cuda_service import serve_qwen3
+        return serve_qwen3(args, parser, safety_margin_mib=safety_margin_mib, on_listening=on_listening)
+    if args.kv_attention_backend is not None or args.kv_prefill_backend is not None:
+        parser.error("explicit KV backend flags currently apply only to Qwen3 single CUDA serve")
+    if args.resident_lm_head and not args.aligned_bf16:
+        parser.error("--resident-lm-head requires --aligned-bf16")
+    if args.aligned_bf16:
+        if args.requestwise_numerics or args.device != "cuda" or args.mode != "single":
+            parser.error("--aligned-bf16 requires single CUDA and selects its own attention provider")
+        if (metadata.get("model_type") != "llama" or args.page_size != 16
+                or args.max_batch_size > 16 or args.prefill_chunk_tokens != 512
+                or args.vocab_chunk_mib != 4):
+            parser.error("aligned BF16 requires Llama, 16-token pages, 512-token chunks, "
+                         "4 MiB vocabulary chunks and at most 16 requests per step")
+    numerics = "aligned_bf16" if args.aligned_bf16 else "native"
+    if args.requestwise_numerics and (
+        args.mode != "single" or args.device != "cuda" or metadata.get("model_type") != "llama"
+    ):
+        parser.error("--requestwise-numerics requires single CUDA Llama")
     if metadata.get("model_type") == "olmoe":
         return serve_olmoe(args, load_local_model_config(args.checkpoint),
                            parser, safety_margin_mib)
@@ -284,7 +351,7 @@ def main(argv=None):
                                if args.device == "cuda" else 4096),
             embedding_mode=(PlacementMode.STREAMED if args.device == "cuda"
                             else PlacementMode.RESIDENT),
-            lm_head_mode=(PlacementMode.STREAMED if args.device == "cuda"
+            lm_head_mode=(PlacementMode.STREAMED if args.device == "cuda" and not args.resident_lm_head
                           else PlacementMode.RESIDENT),
             slot_count=args.slots,
         )
@@ -292,11 +359,8 @@ def main(argv=None):
     CheckpointManifest.from_path(args.checkpoint, aliases=plan.aliases).validate(
         plan.weights.values(), allow_extra=True,
     ).raise_for_error()
-    devices = (tuple(args.devices.split(",")) if args.devices else
-               tuple("{}:{}".format(args.device, i) for i in range(world_size)))
-    if (len(devices) != world_size or len(set(devices)) != world_size
-            or any(not item.startswith(args.device + ":") for item in devices)):
-        parser.error("--devices must list one unique device per PP rank")
+    if devices is None:
+        devices = tuple("{}:{}".format(args.device, i) for i in range(world_size))
     try:
         layer_counts = (tuple(int(item) for item in args.layer_counts.split(","))
                         if args.layer_counts else None)
@@ -323,11 +387,15 @@ def main(argv=None):
                 pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
                 host_budget_bytes=args.host_budget_mib * 1024 ** 2,
                 safety_margin_bytes=safety_margin_mib * 1024 ** 2,
+                requestwise_linear=args.requestwise_numerics or args.aligned_bf16,
+                numerics=numerics,
             )
             rank_budgets.append(budget)
     if args.plan_only:
         print(json.dumps({
             "mode": args.mode, "device": args.device,
+            "numerics": numerics,
+            "lm_head": policy.lm_head_mode.value,
             "capability": ("cpu_reference" if args.device == "cpu"
                            else "cuda_nccl_pending_device_validation"),
             "checkpoint": str(args.checkpoint.resolve()),
@@ -341,7 +409,8 @@ def main(argv=None):
                           "max_batch_size": args.max_batch_size,
                           "top_k": args.top_k},
             "kv": {"page_count": args.page_count, "page_size": args.page_size,
-                   "capacity_tokens_per_request": args.page_count * args.page_size},
+                   "capacity_tokens_per_request": min(args.page_count * args.page_size,
+                                                      16384 if args.aligned_bf16 else config.max_position_embeddings)},
             "ranks": [{"rank": rank.rank, "layers": [rank.layer_start, rank.layer_stop],
                        "host_weight_bytes": rank.host_weight_bytes,
                        "resident_weight_bytes": rank.resident_weight_bytes,
@@ -419,13 +488,20 @@ def main(argv=None):
                                   "runtime_ready": perf_counter() - started,
                               }, "c6_initialization": timing.initialization()}), flush=True)
 
+        aligned_backend = "flash2_paged_bf16"
+        attention_name = aligned_backend if args.aligned_bf16 else "legacy_gather_sdpa_reference"
         with PagedKVRuntime(
             layer_count=rank.layer_stop - rank.layer_start,
             num_query_heads=config.num_attention_heads,
             num_kv_heads=config.num_key_value_heads,
             head_dim=config.hidden_size // config.num_attention_heads,
             page_count=args.page_count, page_size=args.page_size,
-            dtype=torch.bfloat16, device=device, allow_reference=True,
+            dtype=torch.bfloat16, device=device, allow_reference=not args.aligned_bf16,
+            policy=(KVPolicy(attention_backend=attention_name, page_size=args.page_size)
+                    if args.requestwise_numerics or args.aligned_bf16 else None),
+            prefill_backend=(aligned_backend if args.aligned_bf16 else
+                             "gather_sdpa_prefill" if args.requestwise_numerics
+                             else "reference_paged_exact"),
         ) as manager:
             engine = None
             if args.device == "cuda":
@@ -440,6 +516,8 @@ def main(argv=None):
                     host_budget_bytes=args.host_budget_mib * 1024 ** 2,
                     gpu_free_bytes=free_bytes,
                     safety_margin_bytes=safety_margin_mib * 1024 ** 2,
+                    requestwise_linear=args.requestwise_numerics or args.aligned_bf16,
+                    numerics=numerics,
                 )
                 resident = engine.resident
                 executor = engine.executor
@@ -495,6 +573,7 @@ def main(argv=None):
                         server = None
                         service = StreamingBatchService(
                             scheduler, timing=timing,
+                            chat_template_date=args.chat_template_date,
                             timing_sink=lambda request_id, record: print(json.dumps({
                                 "event": "request_timing", "request_id": request_id,
                                 "timing": record}), flush=True))
@@ -503,6 +582,7 @@ def main(argv=None):
                                 args.checkpoint, local_files_only=True,
                             )
                             service.tokenizer = tokenizer
+                            service.default_eos_token_ids = collect_stop_token_ids(config, tokenizer)
                             server = make_http_server(
                                 service,
                                 host=args.host, port=args.port,
@@ -511,6 +591,8 @@ def main(argv=None):
                             print("{} {} SSE listening on {}:{}".format(
                                 args.device, args.mode, args.host, server.server_port,
                             ), flush=True)
+                            if on_listening is not None:
+                                on_listening(server, service)
                             server.serve_forever()
                         except KeyboardInterrupt:
                             pass

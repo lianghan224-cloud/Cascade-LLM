@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 from transformers import AutoConfig
 
+from .adapter import _required_int
+
 
 def load_local_model_config(checkpoint):
     path = Path(checkpoint) / "config.json"
@@ -13,10 +15,12 @@ def load_local_model_config(checkpoint):
         values = json.load(source)
     if values.get("model_type") not in {"qwen3", "qwen3_moe"}:
         return AutoConfig.from_pretrained(checkpoint, local_files_only=True)
-    # shortcut: only local Qwen3 Dense metadata, use native config when the pinned
-    # Transformers version gains Qwen3 support and its reference path is tested.
+    # Read Qwen metadata locally until native config support is qualified.
+    hidden = _required_int(values, "hidden_size")
+    heads = _required_int(values, "num_attention_heads")
     values.setdefault("rope_scaling", None)
-    values.setdefault("head_dim", values["hidden_size"] // values["num_attention_heads"])
+    if "head_dim" not in values:
+        values["head_dim"] = hidden // heads
     values["_name_or_path"] = str(checkpoint)
     return SimpleNamespace(**values)
 

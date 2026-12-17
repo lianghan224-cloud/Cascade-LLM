@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+import math
 
 import torch
 
@@ -22,6 +23,14 @@ class SamplingConfig:
     max_new_tokens: int = 64
 
     def validate(self):
+        for name in ("top_k", "repetition_window", "min_new_tokens", "max_new_tokens"):
+            if type(getattr(self, name)) is not int:
+                raise ValueError(f"{name} must be an integer")
+        for name in ("temperature", "top_p", "min_p", "repetition_penalty",
+                     "presence_penalty", "frequency_penalty"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
         if self.temperature < 0:
             raise ValueError("temperature must be non-negative")
         if self.top_k < 1:
@@ -137,6 +146,8 @@ def select_next_token(
         raise ValueError("top-k tensors must not be empty")
 
     logits = topk_values.float().clone()
+    if not torch.isfinite(logits).all():
+        raise ValueError("non-finite sampler input")
     history = list(token_history or ())
     if repetition_window:
         history = history[-repetition_window:]

@@ -1,5 +1,7 @@
 """Model-family-neutral MoE configuration sidecar."""
 
+import math
+from numbers import Integral
 from dataclasses import dataclass
 from typing import Optional
 
@@ -23,6 +25,15 @@ class MoEConfig:
     group_topk: Optional[int] = None
 
     def __post_init__(self):
+        if type(self.normalize_topk) is not bool:
+            raise ValueError("normalize_topk must be boolean")
+        for field in ("num_experts", "experts_per_token", "expert_intermediate_size",
+                      "num_shared_experts", "expert_groups", "experts_per_group", "group_topk"):
+            raw = getattr(self, field)
+            if raw is None and field in ("experts_per_group", "group_topk"):
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, Integral):
+                raise ValueError(f"{field} must be an integer")
         for name in ("num_experts", "experts_per_token", "expert_intermediate_size"):
             value = int(getattr(self, name))
             if value <= 0:
@@ -36,8 +47,10 @@ class MoEConfig:
         layout = str(self.expert_weight_layout).strip()
         if layout not in {"gate_up_down", "w1_w3_w2"}:
             raise ValueError("unsupported expert_weight_layout {}".format(layout))
-        if float(self.routed_scaling_factor) <= 0:
+        scale = float(self.routed_scaling_factor)
+        if not math.isfinite(scale) or scale <= 0:
             raise ValueError("routed_scaling_factor must be positive")
+        object.__setattr__(self, "routed_scaling_factor", scale)
         shared = int(self.num_shared_experts)
         if shared < 0 or bool(self.has_shared_expert) != (shared > 0):
             raise ValueError("shared-expert flag/count mismatch")

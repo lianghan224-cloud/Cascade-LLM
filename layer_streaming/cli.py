@@ -210,7 +210,7 @@ Stable commands:
   run         run Llama-family prefill/decode
   chat        interactive or single-prompt chat
   benchmark   execute the unified benchmark suite
-  serve       run Llama single/N-rank PP or OLMoE single-card batch SSE service
+  serve       run the batch SSE service or an explicit HF reference HTTP service
   qualify     create a hardware qualification worksheet
   quantize    convert a checkpoint with a quantization plugin
   shell       open an interactive container shell
@@ -290,6 +290,8 @@ def main(argv=None):
         )
         return run_tool("benchmark.py", arguments)
     if command == "serve":
+        if _option_value(arguments, "--engine") == "hf-reference":
+            return run_tool("serve_hf_reference.py", arguments)
         return run_tool("serve_gloo_pp_cpu.py", arguments)
     if command == "qualify":
         arguments = _ensure_option(

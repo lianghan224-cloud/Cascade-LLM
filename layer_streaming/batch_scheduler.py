@@ -12,6 +12,10 @@ from .kv.allocator import decide_admission, pages_for_tokens
 from .kv.ragged_api import RaggedBatchKVCache
 
 
+class BatchAdmissionQueueFull(RuntimeError):
+    """Admission was refused before creating a request or reserving KV."""
+
+
 @dataclass
 class BatchRequest:
     request_id: int
@@ -34,7 +38,7 @@ class ContinuousBatchScheduler:
     """Fair round-robin batch steps with full-context page reservations."""
 
     def __init__(self, kv_runtime, executor, model_runtime, *, max_queued=32,
-                 max_active=8, prefill_chunk_tokens=128, max_batch_size=8):
+                 max_active=8, prefill_chunk_tokens=128, max_batch_size=8, max_context_tokens=None):
         self.kv_runtime = kv_runtime
         self.executor = executor
         self.model_runtime = model_runtime
@@ -42,6 +46,9 @@ class ContinuousBatchScheduler:
         self.max_active = int(max_active)
         self.prefill_chunk_tokens = int(prefill_chunk_tokens)
         self.max_batch_size = int(max_batch_size)
+        if max_context_tokens is not None and (type(max_context_tokens) is not int or max_context_tokens < 2):
+            raise ValueError("max_context_tokens must be an integer >= 2")
+        self.max_context_tokens = max_context_tokens
         self.max_work_item_tokens = getattr(model_runtime, "max_work_item_tokens", None)
         self.max_work_item_requests = getattr(model_runtime, "max_work_item_requests", None)
         if min(self.max_queued, self.max_active, self.prefill_chunk_tokens, self.max_batch_size) < 1:
@@ -75,10 +82,20 @@ class ContinuousBatchScheduler:
             ):
                 raise ValueError("batch prompt token is outside model vocabulary")
             context_limit = getattr(model_config, "max_position_embeddings", None)
+            profile_limit = getattr(self.executor, "max_context_tokens", None)
+            if profile_limit is not None:
+                context_limit = min(profile_limit, context_limit or profile_limit)
+            if self.max_context_tokens is not None:
+                context_limit = min(self.max_context_tokens, context_limit or self.max_context_tokens)
             if context_limit is not None and len(prompt) + config.max_new_tokens > context_limit:
                 raise ValueError("batch request exceeds model context length")
+            eos = frozenset(int(token) for token in eos_token_ids)
+            if any(t < 0 or (vocab_size is not None and t >= vocab_size) for t in eos):
+                raise ValueError("end token is outside model vocabulary")
+            if config.min_new_tokens and len(eos) >= self.executor.top_k:
+                raise ValueError("executor top_k needs at least one non-EOS candidate")
             if len(self.queued) >= self.max_queued:
-                raise RuntimeError("batch admission queue is full")
+                raise BatchAdmissionQueueFull("batch admission queue is full")
             if request_id in self.requests:
                 raise ValueError("duplicate batch request ID")
             if pages_for_tokens(len(prompt) + config.max_new_tokens, self.kv_runtime.page_size) > pool.page_count - pool.reserved_free_pages:
@@ -88,11 +105,19 @@ class ContinuousBatchScheduler:
             generator = torch.Generator(device=self.model_runtime.device).manual_seed(int(seed))
             request = BatchRequest(
                 request_id, prompt, config,
-                frozenset(int(token) for token in eos_token_ids), generator,
+                eos, generator,
             )
             self.requests[request_id] = request
             self.queued.append(request)
             return request
+
+    def next_single_request_id(self):
+        """Read-only demand selector for an explicitly single-request consumer."""
+        with self._lock:
+            if self.max_active != 1 or self.max_batch_size != 1:
+                raise RuntimeError("consumer demand requires a single-request scheduler")
+            head = self.active or self.queued
+            return head[0].request_id if head else None
 
     def admit(self):
         with self._lock:
@@ -261,6 +286,13 @@ class ContinuousBatchScheduler:
                             emitted[item.request_id] = None
                             continue
                     values, indices = outputs[item.request_id]
+                    if len(item.generated) < item.sampling.min_new_tokens and item.eos_token_ids:
+                        # Exclude disallowed stop tokens before truncation, so
+                        # greedy top_k=1 can select the next legal candidate.
+                        allowed = torch.ones_like(indices, dtype=torch.bool)
+                        for stop in item.eos_token_ids:
+                            allowed &= indices != stop
+                        values, indices = values[allowed], indices[allowed]
                     values = values[..., : item.sampling.top_k]
                     indices = indices[..., : item.sampling.top_k]
                     token = int(select_next_token(
@@ -272,10 +304,6 @@ class ContinuousBatchScheduler:
                         frequency_penalty=item.sampling.frequency_penalty,
                         token_history=item.prompt + tuple(item.generated),
                         repetition_window=item.sampling.repetition_window,
-                        banned_token_ids=(
-                            item.eos_token_ids
-                            if len(item.generated) < item.sampling.min_new_tokens else None
-                        ),
                         generator=item.generator,
                     ).item())
                     item.generated.append(token)

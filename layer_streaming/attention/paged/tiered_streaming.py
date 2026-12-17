@@ -40,6 +40,12 @@ class TieredStreamingExactAttention:
             raise NotImplementedError(
                 "tiered streaming exact attention currently supports batch 1"
             )
+        # Explicit FP32 operands alone do not protect einsum under autocast.
+        with torch.autocast(device_type=request.query.device.type, enabled=False):
+            return self._execute_fp32(request, page_loader, page_metadata)
+
+    def _execute_fp32(self, request, page_loader, page_metadata):
+        batch = request.batch_view
         page_count = int(request.flat_block_table.numel())
         if page_count <= 0:
             raise RuntimeError("tiered attention selection is empty")

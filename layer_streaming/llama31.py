@@ -1,5 +1,6 @@
 """Llama-3.1 8B/70B matrix-wise decode executor."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import math
 
@@ -8,6 +9,7 @@ import torch.nn.functional as F
 
 from .kv.api import RequestKVCacheV1
 from .kv.ready import capture_query_readiness
+from .kv.ragged_api import RaggedBatchKVCache
 from .kv.runtime import PagedKVRuntime
 from .providers.generic_cuda import deterministic_lm_head
 from .vocab import deterministic_topk
@@ -78,6 +80,8 @@ class Llama31DecodeExecutor:
         linear_trace_callback=None,
         kv_prefill_backend="reference_paged_exact",
         kv_prefetch_timeout_ms=10000,
+        requestwise_linear=False,
+        logits_observer=None,
     ):
         try:
             from transformers.models.llama.modeling_llama import (
@@ -109,6 +113,9 @@ class Llama31DecodeExecutor:
         self.vocab_runtime = vocab_runtime
         self.top_k = int(top_k)
         self.return_full_logits = bool(return_full_logits)
+        if logits_observer is not None and not callable(logits_observer):
+            raise TypeError("logits_observer must be callable")
+        self.logits_observer = logits_observer
         if self.top_k < 1:
             raise ValueError("top_k must be positive")
         self._owned_kv_manager = None
@@ -156,6 +163,7 @@ class Llama31DecodeExecutor:
                 request_state,
             )
         self.kv_cache = kv_cache
+        self.requestwise_linear = bool(requestwise_linear)
         self.trace_callback = trace_callback
         self.linear_trace_callback = linear_trace_callback
         self.linear_profile_callback = None
@@ -167,8 +175,25 @@ class Llama31DecodeExecutor:
             config.num_attention_heads // config.num_key_value_heads
         )
         device = resident.device
-        self.rotary = LlamaRotaryEmbedding(config=config, device=device)
+        self.rotary = self._build_rotary_embedding(LlamaRotaryEmbedding, device)
         self._apply_rotary_pos_emb = apply_rotary_pos_emb
+
+    def _build_rotary_embedding(self, factory, device):
+        scaling = getattr(self.config, "rope_scaling", None)
+        if (getattr(self.config, "model_type", None) == "llama"
+                and isinstance(scaling, Mapping)
+                and scaling.get("rope_type", scaling.get("type")) == "llama3"):
+            # HF initializes the static Llama 3 frequencies in FP32 on the
+            # host; constructing them on CUDA may change rounding before RoPE.
+            return self._build_host_rotary_embedding(factory, device)
+        return factory(config=self.config, device=device)
+
+    def _build_host_rotary_embedding(self, factory, device):
+        rotary = factory(config=self.config, device=torch.device("cpu"))
+        rotary.to(device=device)
+        # Module.to moves the buffer, but not its ordinary Python alias.
+        rotary.original_inv_freq = rotary.inv_freq
+        return rotary
 
     def set_linear_profiler(self, callback):
         """Install a runtime-owned CUDA event recorder for Transformer GEMMs."""
@@ -188,11 +213,26 @@ class Llama31DecodeExecutor:
         key = self._matrix_key(layer_index, operation)
         if self.linear_profile_callback is not None:
             self.linear_profile_callback("start", key)
-        output = (
-            weight.execute(hidden_states)
-            if callable(getattr(weight, "execute", None))
-            else _linear(hidden_states, weight)
-        )
+        execute = getattr(weight, "execute", None)
+        if not callable(execute):
+            def execute(value):
+                return _linear(value, weight)
+
+        cache = self.kv_cache
+        lengths = (cache.query_lengths
+                   if self.requestwise_linear and isinstance(cache, RaggedBatchKVCache)
+                   else None)
+        if lengths is not None and len(lengths) > 1:
+            # Keep each request's GEMM shape independent of the other requests.
+            # The current streaming slot holds the weights for all these calls.
+            if hidden_states.ndim != 3 or hidden_states.shape[:2] != (1, sum(lengths)):
+                raise ValueError("request-wise GEMM needs packed ragged activations")
+            output = torch.cat(
+                [execute(chunk) for chunk in hidden_states.split(lengths, dim=-2)],
+                dim=-2,
+            )
+        else:
+            output = execute(hidden_states)
         if self.linear_profile_callback is not None:
             self.linear_profile_callback("end", key)
         if self.linear_trace_callback is not None:
@@ -299,6 +339,10 @@ class Llama31DecodeExecutor:
             ),
         }
 
+    def _rotate(self, state, query, key, value):
+        cos, sin = self.rotary(value, state.position_ids)
+        return self._apply_rotary_pos_emb(query, key, cos, sin)
+
     def _attention_output(self, layer_index, state):
         values = state.layer_values
         query = values["q"]
@@ -323,13 +367,7 @@ class Llama31DecodeExecutor:
             self.config.num_key_value_heads,
             self.head_dim,
         ).transpose(1, 2)
-        cos, sin = self.rotary(value, state.position_ids)
-        query, key = self._apply_rotary_pos_emb(
-            query,
-            key,
-            cos,
-            sin,
-        )
+        query, key = self._rotate(state, query, key, value)
         had_past = self.kv_cache.sequence_length() > 0
         if callable(getattr(self.kv_cache, "attend", None)):
             self._profile_stage("start", "kv_append", layer_index)
@@ -498,12 +536,21 @@ class Llama31DecodeExecutor:
             state,
         )
 
-    def finish(self, state):
-        normalized = _rms_norm(
+    def _final_norm(self, state):
+        return _rms_norm(
             state.hidden_states,
             self.resident["model.norm.weight"],
             self.config.rms_norm_eps,
         )
+
+    def _resident_logits(self, hidden):
+        weight = self.resident["lm_head.weight"]
+        if hidden.is_cuda:
+            return deterministic_lm_head(hidden, weight)
+        return _linear(hidden, weight).float()
+
+    def finish(self, state):
+        normalized = self._final_norm(state)
         self._trace("final_norm", None, normalized)
         selected = state.output_positions is not None
         lm_head_input = (
@@ -518,16 +565,7 @@ class Llama31DecodeExecutor:
                 self.vocab_runtime is None
                 or not self.vocab_runtime.vocab.stream_lm_head
             ):
-                if lm_head_input.is_cuda:
-                    state.logits = deterministic_lm_head(
-                        lm_head_input,
-                        self.resident["lm_head.weight"],
-                    )
-                else:
-                    state.logits = _linear(
-                        lm_head_input,
-                        self.resident["lm_head.weight"],
-                    ).float()
+                state.logits = self._resident_logits(lm_head_input)
                 state.topk_values, state.topk_indices = deterministic_topk(
                     state.logits if selected else state.logits[:, -1:, :],
                     min(self.top_k, self.config.vocab_size),
@@ -536,7 +574,7 @@ class Llama31DecodeExecutor:
                 result = self.vocab_runtime.lm_head_topk(
                     lm_head_input,
                     top_k=self.top_k,
-                    return_full_logits=self.return_full_logits,
+                    return_full_logits=(self.return_full_logits or self.logits_observer is not None),
                 )
                 state.topk_values = (
                     result["values"] if selected else result["values"][:, -1:, :]
@@ -547,6 +585,12 @@ class Llama31DecodeExecutor:
                 state.logits = result["logits"]
         finally:
             self._profile_stage("end", "lm_head", None)
+        if self.logits_observer is not None:
+            if state.logits is None:
+                raise RuntimeError("selected logits missing from projection")
+            self.logits_observer(state.logits.detach())
+            if not self.return_full_logits and self.vocab_runtime is not None and self.vocab_runtime.vocab.stream_lm_head:
+                state.logits = None
         if state.logits is not None:
             self._trace("logits", None, state.logits)
         return state

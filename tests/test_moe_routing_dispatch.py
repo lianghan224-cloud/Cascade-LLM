@@ -116,6 +116,22 @@ class ExpertDispatcherTest(unittest.TestCase):
                 token_count * 2,
             )
 
+    def test_dispatch_rejects_duplicate_experts_and_distinguishes_invalid_data(self):
+        dispatcher = ExpertDispatcher(4)
+        cases = (
+            ((1, 1), (0.4, 0.6), "duplicate expert within a token"),
+            ((1, 4), (0.4, 0.6), "routing refers to unknown expert"),
+            ((-1, 2), (0.4, 0.6), "routing refers to unknown expert"),
+            ((1, 2), (0.4, -0.6), "invalid expert weight"),
+            ((1, 2), (0.4, float("nan")), "invalid expert weight"),
+        )
+        for ids, weights, message in cases:
+            for force_general in (False, True):
+                with self.subTest(ids=ids, weights=weights, force_general=force_general):
+                    routing = RoutingResult(torch.tensor([ids]), torch.tensor([weights]))
+                    with self.assertRaisesRegex(ValueError, "^" + message + "$"):
+                        dispatcher(routing, force_general=force_general)
+
     def test_combine_validates_assignment_shape(self):
         plan = ExpertDispatcher(5)(self._routing(2))
         with self.assertRaisesRegex(ValueError, "count mismatch"):

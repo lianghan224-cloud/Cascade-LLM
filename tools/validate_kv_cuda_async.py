@@ -339,10 +339,11 @@ def _attention_double_drain(device="cpu"):
     runtime = _make_runtime(device)
     try:
         state = runtime.create_request(32, request_id=104)
+        # Seed one prefix token before the query so Q=1 is decode.
         key = torch.ones(
-            1, 1, 4, dtype=runtime.dtype, device=runtime.device
+            2, 1, 4, dtype=runtime.dtype, device=runtime.device
         )
-        runtime.append((state,), 0, key, key, (1,))
+        runtime.append((state,), 0, key, key, (2,))
         query = torch.ones(
             1, 2, 4, dtype=runtime.dtype, device=runtime.device
         )
@@ -472,10 +473,11 @@ def _cuda_attention_release_reset(device):
         stream = torch.cuda.Stream(device=runtime.device)
         for operation, request_id in (("release", 201), ("reset", 202)):
             state = runtime.create_request(32, request_id=request_id)
+            # Seed one prefix token before the query so Q=1 is decode.
             key = torch.ones(
-                1, 1, 4, dtype=runtime.dtype, device=runtime.device
+                2, 1, 4, dtype=runtime.dtype, device=runtime.device
             )
-            runtime.append((state,), 0, key, key, (1,))
+            runtime.append((state,), 0, key, key, (2,))
             query = torch.ones(
                 1, 2, 4, dtype=runtime.dtype, device=runtime.device
             )

@@ -132,7 +132,7 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             allow_reference=allow_reference,
             prefill_provider_name=prefill_backend,
         )
-        validate_runtime_provider(self, allow_reference=allow_reference)
+        self._provider_admission = validate_runtime_provider(self, allow_reference=allow_reference)
         self._initialize_active_tier_state()
         self._logical_page_bytes = self._kv_logical_page_bytes()
         if self.policy.storage == KVStoragePolicy.GPU_CPU:
@@ -235,6 +235,8 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
     ):
         with self._lock:
             self._check_open()
+            if self._provider_admission is not None:
+                self._provider_admission.validate_request_length(max_length)
             self._active_tier_admit(max_length)
             return self.request_table.create(
                 max_length=max_length,
@@ -247,6 +249,7 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         return self.request_table.request(request_id)
     def abort_append(self, state):
         with self._lock:
+            self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 self._tier_abort_append(state)
             return self.ownership.abort_append(state)
@@ -254,11 +257,12 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         with self._lock:
             self._check_open()
             return self.execution.append(
-                requests, layer, key, value, query_lengths
+                self.request_table.owned_batch(requests), layer, key, value, query_lengths
             )
 
     def commit(self, state):
         with self._lock:
+            self.request_table.owned_batch((state,))
             self._check_open()
             return self.ownership.commit(state)
     def wait_attention_fence(self, fence_or_id, timeout_seconds=5.0):
@@ -275,6 +279,7 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
 
     def rollback(self, state, target_length, target_version=None):
         with self._lock:
+            self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 raise KVUnsupportedError(
                     "Active Tier rollback is not implemented in the minimal "
@@ -285,7 +290,6 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
                 target_length=target_length,
                 target_version=target_version,
             )
-
     def commit_speculative(self, state, draft_start, accepted_tokens):
         draft_start = int(draft_start)
         accepted_tokens = int(accepted_tokens)
@@ -306,6 +310,7 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
     ):
         with self._lock:
             self._check_open()
+            requests = self.request_table.owned_batch(requests)
             return build_paged_batch_view(
                 requests=requests,
                 query_lengths=query_lengths,
@@ -318,6 +323,7 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
 
     def fork(self, state, request_id=None, max_length=None, branch=True):
         with self._lock:
+            self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 raise KVUnsupportedError(
                     "Active Tier fork/COW is outside request_only support"
@@ -328,37 +334,38 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
                 max_length=max_length,
                 branch=branch,
             )
-
     def session_fork(self, state, request_id=None, max_length=None):
-        if self.active_tier_enabled:
-            raise KVUnsupportedError(
-                "Active Tier session fork is outside request_only support"
+        with self._lock:
+            self.request_table.owned_batch((state,))
+            if self.active_tier_enabled:
+                raise KVUnsupportedError(
+                    "Active Tier session fork is outside request_only support"
+                )
+            return self.reuse.fork(
+                self,
+                state,
+                request_id=request_id,
+                max_length=max_length,
             )
-        return self.reuse.fork(
-            self,
-            state,
-            request_id=request_id,
-            max_length=max_length,
-        )
-
     def commit_branch(self, parent, branch):
         with self._lock:
+            self.request_table.owned_batch((parent, branch))
             if self.active_tier_enabled:
                 raise KVUnsupportedError(
                     "Active Tier branch commit is outside request_only support"
                 )
             return self.ownership.commit_branch(parent, branch)
-
     def discard_branch(self, branch):
         self.release(branch)
 
     def register_prefix(self, state, token_ids):
-        if self.active_tier_enabled:
-            raise KVUnsupportedError(
-                "Active Tier prefix reuse is outside request_only support"
-            )
-        return self.reuse.register_prefix(self, state, token_ids)
-
+        with self._lock:
+            self.request_table.owned_batch((state,))
+            if self.active_tier_enabled:
+                raise KVUnsupportedError(
+                    "Active Tier prefix reuse is outside request_only support"
+                )
+            return self.reuse.register_prefix(self, state, token_ids)
     def _register_prefix_impl(self, state, token_ids):
         with self._lock:
             return self.prefix_cache.register(state, token_ids)
@@ -412,11 +419,15 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             return result
     def reset(self, state):
         with self._lock:
+            self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 self._tier_unregister_state(state)
             return self.ownership.reset(state)
     def release(self, state):
         with self._lock:
+            if state.lifecycle_state == RequestLifecycleState.RELEASED:
+                return
+            self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 self._tier_unregister_state(state)
             return self.ownership.release(state)

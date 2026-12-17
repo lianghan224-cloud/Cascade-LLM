@@ -68,7 +68,7 @@ class RGKVDeviceAttentionGateTest(unittest.TestCase):
             for phase in ("decode", PagedWorkload.DECODE):
                 with self.assertRaisesRegex(ValueError, "decode"):
                     runtime.attend((state,), 0, query, (1,), phase=phase)
-        self.assertEqual(runtime.profile_stats()["actual_attention_execution_summary"]["total_calls"], 0)
+        self.assertEqual(runtime.profile_stats()["actual_attention_execution_summary"], "unavailable")
 
         runtime.append((state,), 0, key, key, (1,))
         with patch.object(runtime.active_tier, "begin_hot_cache_execution",
@@ -85,6 +85,9 @@ class RGKVDeviceAttentionGateTest(unittest.TestCase):
 
         def execute_device(request, *, phase):
             self.assertEqual(phase, PagedWorkload.DECODE)
+            runtime.dispatcher._engine_invoked = True
+            runtime.dispatcher.last_decision = dict(
+                attention_backend="test_cuda_device", workload="decode", selected_view="device")
             return PagedAttentionOutput(request.query.clone(), None,
                                         {"provider": "test_cuda_device", "workspace_bytes": 0})
 
@@ -104,7 +107,8 @@ class RGKVDeviceAttentionGateTest(unittest.TestCase):
         self.assertEqual(summary["total_calls"], 1)
         self.assertEqual(summary["last"], {
             "engine": "test_cuda_device", "workload": "decode",
-            "execution_path": "active_tier_device_selected", "selected_view": "device",
+            "execution_path": "active_tier_device_selected", "status": "submitted",
+            "fallback_reason": None, "residency_path": None, "error": None,
         })
         self.assertEqual(runtime.profile_stats()["provider_routing_summary"]["total_calls"], 0)
         runtime.close()

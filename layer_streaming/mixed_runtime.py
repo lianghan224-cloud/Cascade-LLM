@@ -555,6 +555,16 @@ class MixedDtypeRuntime:
                 ready.record(self.copy_stream)
         return ready
 
+    def register_grouped_linear_events(self, names):
+        """Allocate profiling pairs once for fused projections, never per token."""
+        if not self.profile:
+            return
+        for name in names:
+            if name in self._linear_events:
+                raise ValueError("duplicate linear profiling key " + name)
+            self._linear_events[name] = (torch.cuda.Event(enable_timing=True),
+                                         torch.cuda.Event(enable_timing=True))
+
     def _raw_views(self, unit, slot):
         result = {}
         for item in unit.tensors:

@@ -77,12 +77,14 @@ class CPUReferenceEntryTest(unittest.TestCase):
                         run_llama31.main()
                     with (patch("sys.argv", cuda_args),
                           patch.object(torch.cuda, "is_available", return_value=True),
-                          patch.object(torch.cuda, "set_device"),
+                          patch.object(torch.cuda, "device_count", return_value=8),
+                          patch.object(torch.cuda, "set_device") as select_device,
                           patch.object(torch.cuda, "mem_get_info", return_value=(1 << 30, 1 << 30)),
                           patch("layer_streaming.moe.olmoe_engine.OlmoeStreamingEngine",
                                 side_effect=RuntimeError("OLMoE engine entered")) as engine,
                           self.assertRaisesRegex(RuntimeError, "OLMoE engine entered")):
                         run_llama31.main()
+                    select_device.assert_called_once_with(torch.device("cuda:7"))
                     engine.assert_called_once()
 
 

@@ -2,6 +2,8 @@
 
 import torch
 
+from .batch_state import snapshot_host_lengths
+
 
 class RaggedBatchKVCache:
     """Map one packed [1, head, total_token, dim] work item to KV requests."""
@@ -17,7 +19,7 @@ class RaggedBatchKVCache:
         self._phase = None
 
     def set_work_item(self, query_lengths):
-        lengths = tuple(int(item) for item in query_lengths)
+        lengths = snapshot_host_lengths(query_lengths)
         if len(lengths) != len(self.states) or any(length <= 0 for length in lengths):
             raise ValueError("ragged query lengths must be positive per request")
         self.query_lengths = lengths

@@ -1,7 +1,7 @@
 """Qwen3 Dense metadata adapter; execution uses the generic weight plan."""
 
 from .adapter import (
-    ExecutionPolicy, LlamaModelAdapter, ModelGeometry, _config_value,
+    ExecutionPolicy, LlamaModelAdapter, ModelGeometry, _config_bool, _config_value,
     _required_int,
 )
 from .specs import WeightSpec
@@ -23,8 +23,12 @@ class Qwen3ModelAdapter(LlamaModelAdapter):
             raise ValueError("Qwen3 rope_scaling is not implemented")
         hidden = _required_int(config, "hidden_size")
         heads = _required_int(config, "num_attention_heads")
-        kv_heads = _config_value(config, "num_key_value_heads") or heads
-        head_dim = _config_value(config, "head_dim") or hidden // heads
+        kv_heads = _required_int(
+            config, "num_key_value_heads", default=heads, none_means_default=True
+        )
+        head_dim = _required_int(
+            config, "head_dim", default=hidden // heads, none_means_default=True
+        )
         return ModelGeometry(
             model_id=str(_config_value(config, "_name_or_path") or "local-qwen3"),
             model_type="qwen3",
@@ -32,13 +36,13 @@ class Qwen3ModelAdapter(LlamaModelAdapter):
             intermediate_size=_required_int(config, "intermediate_size"),
             num_hidden_layers=_required_int(config, "num_hidden_layers"),
             num_attention_heads=heads,
-            num_key_value_heads=int(kv_heads),
-            head_dim=int(head_dim),
+            num_key_value_heads=kv_heads,
+            head_dim=head_dim,
             vocab_size=_required_int(config, "vocab_size"),
             max_position_embeddings=_required_int(config, "max_position_embeddings"),
             rms_norm_eps=float(_config_value(config, "rms_norm_eps", 1e-6)),
             rope_theta=float(_config_value(config, "rope_theta", 1000000.0)),
-            tie_word_embeddings=bool(_config_value(config, "tie_word_embeddings", False)),
+            tie_word_embeddings=_config_bool(config, "tie_word_embeddings"),
             hidden_act=str(_config_value(config, "hidden_act", "silu")),
         )
 
@@ -70,6 +74,12 @@ class Qwen3DecodeExecutor(Llama31DecodeExecutor):
             raise ValueError("Qwen3 executor requires qwen3 config")
         Qwen3ModelAdapter().build_geometry(config)
         super().__init__(config, resident, **kwargs)
+
+    def _build_rotary_embedding(self, factory, device):
+        # Qwen3 supports default RoPE only. Its reference loader forms the
+        # non-persistent FP32 frequencies on CPU before moving them to CUDA.
+        # Forming them on CUDA instead can round pow/reciprocal differently.
+        return self._build_host_rotary_embedding(factory, device)
 
     def _attention_output(self, layer_index, state):
         values = state.layer_values

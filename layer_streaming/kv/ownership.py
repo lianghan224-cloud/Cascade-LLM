@@ -583,6 +583,7 @@ class OwnershipManager:
             child.tail_valid_tokens = state.tail_valid_tokens
             child.layer_lengths[:] = list(state.layer_lengths)
             child.parent_request_id = state.request_id
+            child._parent_generation = state._generation
             child.fork_position = state.sequence_length
             child.version = state.version
             if hasattr(self.runtime.selection, "fork_request"):
@@ -594,7 +595,8 @@ class OwnershipManager:
             raise
 
     def commit_branch(self, parent, branch):
-        if branch.parent_request_id != parent.request_id:
+        if (branch.parent_request_id != parent.request_id
+                or branch._parent_generation is not parent._generation):
             raise KVLifecycleError("branch does not belong to parent")
         if branch.pending_append is not None or parent.pending_append is not None:
             raise KVLifecycleError("cannot commit branch during append")
@@ -645,6 +647,13 @@ class OwnershipManager:
         state.sequence_length = 0
         state.tail_valid_tokens = 0
         state.layer_lengths[:] = [0] * self.layer_count
+        state._generation = object()
+        # A reset discards the forked prefix. Detach both ends of its lineage.
+        state._parent_generation = None
+        state.parent_request_id = None
+        state.fork_position = None
+        if state.lifecycle_state == RequestLifecycleState.BRANCH:
+            state.lifecycle_state = RequestLifecycleState.ACTIVE
         state.version += 1
         if hasattr(self.runtime.selection, "release_request"):
             self.runtime.selection.release_request(state)

@@ -158,8 +158,9 @@ class PagedAttentionInput:
         }.get(str(self.kv_dtype))
         if expected_dtype is None:
             raise ValueError("unsupported executable KV dtype {}".format(self.kv_dtype))
-        if self.key_pool_view.dtype != expected_dtype:
-            raise ValueError("KV dtype does not match page pool")
+        if (self.key_pool_view.dtype != expected_dtype
+                or self.value_pool_view.dtype != expected_dtype):
+            raise ValueError("KV dtype does not match key/value page pools")
         if self.query.dtype not in {torch.bfloat16, torch.float16, torch.float32}:
             raise ValueError("unsupported query dtype")
         if not math.isfinite(float(self.softmax_scale)) or float(self.softmax_scale) <= 0:
@@ -252,8 +253,9 @@ class DevicePagedAttentionInput(PagedAttentionInput):
         }.get(str(self.kv_dtype))
         if expected_dtype is None:
             raise ValueError("unsupported executable KV dtype {}".format(self.kv_dtype))
-        if self.key_pool_view.dtype != expected_dtype:
-            raise ValueError("KV dtype does not match page pool")
+        if (self.key_pool_view.dtype != expected_dtype
+                or self.value_pool_view.dtype != expected_dtype):
+            raise ValueError("KV dtype does not match key/value page pools")
         if self.query.dtype not in {torch.bfloat16, torch.float16, torch.float32}:
             raise ValueError("unsupported query dtype")
         if not math.isfinite(float(self.softmax_scale)) or float(self.softmax_scale) <= 0:

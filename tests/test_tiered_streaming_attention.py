@@ -110,6 +110,12 @@ class TieredStreamingAttentionTest(unittest.TestCase):
         self.assertEqual(visits, list(range(page_count)) * 2)
         self.assertFalse(actual.provider_metrics["full_kv_workspace"])
 
+        # Serving applications may wrap the engine in an outer autocast region.
+        with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+            autocast_result = TieredStreamingExactAttention().execute(request, loader)
+        torch.testing.assert_close(autocast_result.output, actual.output, atol=0, rtol=0)
+        torch.testing.assert_close(autocast_result.logsumexp, actual.logsumexp, atol=0, rtol=0)
+
     def test_batch_greater_than_one_fails_explicitly(self):
         batch, selected = self.make_request(page_count=1, page_size=2, query_length=2)
         object.__setattr__(batch, "request_ids", (1, 2))

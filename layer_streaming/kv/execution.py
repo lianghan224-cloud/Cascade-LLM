@@ -11,11 +11,9 @@ from ..attention.paged import (
     PagedKVAppendInput,
     PagedWorkload,
     classify_paged_workload,
-    PagedWorkload,
-    classify_paged_workload,
 )
 from .errors import KVLifecycleError
-from .batch_state import PagedBatchViewV2
+from .batch_state import PagedBatchViewV2, snapshot_host_lengths
 from .page_view import DeviceSelectedPageView
 from .ready import order_query_readiness, validate_query_readiness
 from .slot_mapping import SlotMapping
@@ -744,16 +742,6 @@ class KVExecutionCoordinator:
             raise
         return result
 
-    @staticmethod
-    def _attention_workload(state, query_lengths, phase):
-        if phase == "decode" or (phase is None and max(query_lengths) == 1):
-            return "decode"
-        sequence_length = (state.pending_append.end if state.pending_append is not None
-                           else state.sequence_length)
-        if max(query_lengths) == sequence_length:
-            return "full_prefill"
-        return "short_suffix" if max(query_lengths) <= 4 else "chunked_prefill"
-
     def _route_context(self, states, layer, host_execute_ms=None, dispatched=False):
         if self.runtime._metrics._route_event_sink is None:
             return None
@@ -838,9 +826,13 @@ class KVExecutionCoordinator:
     def append(self, requests, layer, key, value, query_lengths):
         runtime = self.runtime
         requests = tuple(requests)
-        query_lengths = tuple(int(item) for item in query_lengths)
+        query_lengths = snapshot_host_lengths(query_lengths)
         if len(requests) != len(query_lengths) or not requests:
             raise ValueError("append batch metadata is invalid")
+        admission = runtime._provider_admission
+        if admission is not None:
+            admission.admit_append(requests, query_lengths)
+            admission.admit_stream(runtime.device)
         if runtime.active_tier_enabled and len(requests) != 1:
             raise NotImplementedError(
                 "Active Tier append currently supports batch 1"
@@ -1058,39 +1050,12 @@ class KVExecutionCoordinator:
             raise NotImplementedError(
                 "Active Tier attention currently supports batch 1"
             )
-        query_lengths = tuple(query_lengths)
-        if any(isinstance(item, torch.Tensor) and item.device.type == "cuda"
-               for item in query_lengths):
-            raise TypeError("query lengths must be Host values")
-        query_lengths = tuple(int(item) for item in query_lengths)
+        query_lengths = snapshot_host_lengths(query_lengths)
         total_tokens = sum(query_lengths)
-        # U-1: validate and order the ready-Q dependency before *any* operation
-        # that can read Q (the 4D view transforms are metadata-only, but the
-        # contiguous copy and every adapter flatten/copy are not).  This runs
-        # before the scope gates too, so an invalid explicit declaration cannot
-        # fall through to Tiered just because another reason is ineligible, and
-        # a valid declaration also orders Q for a documented Tiered fallback.
-        dense_target = (runtime.active_tier_enabled
-                        and runtime.selection.name == "dense")
-        dense_reason = None
-        dense_readiness = "unproven"
-        if dense_target:
-            if query_ready is not None:
-                self._dense_validate_query_readiness(query, query_ready)
-                bound = (torch.cuda.current_stream(query.device)
-                         if query.device.type == "cuda" else None)
-                dense_readiness = self._dense_apply_query_readiness(
-                    query, bound, query_ready)
-            dense_reason = self._dense_scope_reason(
-                requests, query, query_lengths, phase)
-            if dense_reason is None and query_ready is None:
-                # Missing proof is ordinary Dense ineligibility (documented
-                # legacy Tiered policy), never labeled proven or repaired.
-                self._dense_ineligible("readiness")
-                dense_reason = "readiness"
+        normalized_query = query
         if query.ndim == 4 and query.shape[0] == 1 and len(requests) == 1:
-            query = query.squeeze(0).transpose(0, 1)
-        if query.ndim != 3 or tuple(query.shape) != (
+            normalized_query = query.squeeze(0).transpose(0, 1)
+        if normalized_query.ndim != 3 or tuple(normalized_query.shape) != (
             total_tokens,
             runtime.num_query_heads,
             runtime.head_dim,
@@ -1098,12 +1063,20 @@ class KVExecutionCoordinator:
             raise ValueError(
                 "query must be flattened [token, query_head, head_dim]"
             )
-        query = query.contiguous()
+        dense_target = (runtime.active_tier_enabled
+                        and runtime.selection.name == "dense")
+        dense_readiness = "unproven"
+        if dense_target and query_ready is not None:
+            self._dense_validate_query_readiness(query, query_ready)
+            bound = (torch.cuda.current_stream(query.device)
+                     if query.device.type == "cuda" else None)
+            dense_readiness = self._dense_apply_query_readiness(
+                query, bound, query_ready)
         dense_position = None
-        if (runtime.active_tier_enabled and runtime.selection.name == "dense"
-                and phase == "decode" and query_lengths == (1,)
-                and query_positions is not None):
+        if query_positions is not None:
             query_positions = tuple(query_positions)
+        if (dense_target and phase in ("decode", PagedWorkload.DECODE)
+                and query_lengths == (1,) and query_positions is not None):
             if len(query_positions) != 1:
                 raise ValueError("query_positions must match the request batch")
             positions = query_positions[0]
@@ -1113,13 +1086,43 @@ class KVExecutionCoordinator:
                     runtime._metrics.query_positions_d2h_bytes += (
                         positions.numel() * positions.element_size())
                     runtime._metrics.host_scalar_readbacks += 1
-                # Move, rather than duplicate, the existing Batch V2 Host bridge.
                 positions = positions.detach().reshape(-1).tolist()
-            positions = tuple(int(value) for value in positions)
+            positions = snapshot_host_lengths(positions, "query positions")
             if len(positions) != 1:
                 raise ValueError("Decode query position count must be one")
             dense_position = positions[0]
             query_positions = (positions,)
+        admission = runtime._provider_admission
+        if admission is not None:
+            admission.admit_stream(runtime.device)
+        batch = runtime.prepare_batch(
+            requests,
+            query_lengths,
+            layer,
+            query_positions=query_positions,
+        )
+        workload = classify_paged_workload(batch, phase=phase)
+        if admission is not None:
+            admission.admit_attention(
+                batch, normalized_query, runtime.device,
+                causal, return_logsumexp, workload.value, runtime.page_count,
+            )
+        # U-1: validate and order the ready-Q dependency before *any* operation
+        # that can read Q (the 4D view transforms are metadata-only, but the
+        # contiguous copy and every adapter flatten/copy are not).  This runs
+        # before the scope gates too, so an invalid explicit declaration cannot
+        # fall through to Tiered just because another reason is ineligible, and
+        # a valid declaration also orders Q for a documented Tiered fallback.
+        dense_reason = None
+        if dense_target:
+            dense_reason = self._dense_scope_reason(
+                requests, query, query_lengths, phase)
+            if dense_reason is None and query_ready is None:
+                # Missing proof is ordinary Dense ineligibility (documented
+                # legacy Tiered policy), never labeled proven or repaired.
+                self._dense_ineligible("readiness")
+                dense_reason = "readiness"
+        query = normalized_query.contiguous()
         if dense_target:
             if dense_reason is None:
                 requests[0].ensure_active()
@@ -1134,13 +1137,6 @@ class KVExecutionCoordinator:
                     return dense_result
             elif dense_reason != "readiness":
                 self._dense_ineligible(dense_reason)
-        batch = runtime.prepare_batch(
-            requests,
-            query_lengths,
-            layer,
-            query_positions=query_positions,
-        )
-        workload = classify_paged_workload(batch, phase=phase)
         device_guard = None
         rgkv_decode = (
             runtime.active_tier_enabled
@@ -1309,7 +1305,7 @@ class KVExecutionCoordinator:
         if runtime._metrics._route_event_sink is not None:
             self._route_started = (
                 "paged_dispatcher",
-                self._attention_workload(requests[0], query_lengths, phase),
+                workload.value,
                 requests, layer, started,
             )
         try:
@@ -1317,7 +1313,7 @@ class KVExecutionCoordinator:
             self._engine_returned = True
         except BaseException as original_error:
             self._record_dispatch_execution(
-                self._attention_workload(requests[0], query_lengths, phase),
+                workload.value,
                 "paged_dispatcher", "failed", original_error,
                 states=requests, layer=layer,
                 host_execute_ms=(time.perf_counter() - started) * 1000.0,
@@ -1357,7 +1353,7 @@ class KVExecutionCoordinator:
             result, "attention_call"
         )
         self._record_dispatch_execution(
-            self._attention_workload(requests[0], query_lengths, phase),
+            workload.value,
             "paged_dispatcher",
             "submitted" if completion_fence is not None else "completed",
             completion_fence=completion_fence,

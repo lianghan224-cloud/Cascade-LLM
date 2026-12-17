@@ -29,7 +29,9 @@ from layer_streaming import (  # noqa: E402
     first_stop_string,
     render_chat_prompt,
 )
-from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.config_cli import (  # noqa: E402
+    parse_cuda_device, parse_with_config, require_visible_cuda,
+)
 from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 from layer_streaming.policy_resolution import (  # noqa: E402
@@ -104,7 +106,7 @@ def parse_args():
         type=Path,
         help="Overwrite this JSON file with the latest completed turn report",
     )
-    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--device", type=parse_cuda_device, default="cuda:0")
     parser.add_argument("--cpu-threads", type=int, default=32)
     parser.add_argument("--min-new-tokens", type=int, default=0)
     parser.add_argument("--max-new-tokens", type=int, default=64)
@@ -706,6 +708,7 @@ def validate_args(args):
         )
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable")
+    require_visible_cuda((args.device,))
 
 
 def _allocate_runtime(

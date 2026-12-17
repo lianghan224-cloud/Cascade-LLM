@@ -12,6 +12,7 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 from safetensors.torch import save_file
+from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
 from transformers import AutoConfig, LlamaForCausalLM
 
 
@@ -185,7 +186,6 @@ def load_checkpoint_tensors(checkpoint):
 
 
 def explicit_reference_model(checkpoint, config, policy):
-    tensors = load_checkpoint_tensors(checkpoint)
     adapter = adapter_for_config(config)
     plan = adapter.build_execution_plan(config, policy)
     compute_dtype = next(
@@ -196,7 +196,23 @@ def explicit_reference_model(checkpoint, config, policy):
     torch_dtype = (
         torch.bfloat16 if compute_dtype == "bfloat16" else torch.float16
     )
-    model = LlamaForCausalLM(config).to(torch_dtype).eval()
+    if policy.quantization is None:
+        # The supported HF checkpoint loader casts parameters to the requested
+        # dtype while keeping RoPE inverse-frequency buffers in FP32.
+        return LlamaForCausalLM.from_pretrained(
+            checkpoint, config=config, torch_dtype=torch_dtype,
+            local_files_only=True, use_safetensors=True,
+        ).eval()
+    tensors = load_checkpoint_tensors(checkpoint)
+    model = LlamaForCausalLM(config)
+    rotary_buffers = [
+        (module, module.inv_freq)
+        for module in model.modules()
+        if isinstance(module, LlamaRotaryEmbedding)
+    ]
+    model.to(torch_dtype).eval()
+    for module, frequencies in rotary_buffers:
+        module.inv_freq = frequencies
     reference_state = {}
     for key in model.state_dict():
         spec = plan.weights[key]

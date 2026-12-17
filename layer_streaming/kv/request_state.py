@@ -42,6 +42,11 @@ class RequestKVState:
     pending_append: Optional[PendingAppend] = field(default=None, repr=False)
     token_block_hashes: list = field(default_factory=list, repr=False)
 
+    def __post_init__(self):
+        # Runtime identity must not enter the serialized request ABI.
+        self._generation = object()
+        self._parent_generation = None
+
     def ensure_active(self):
         if self.lifecycle_state in {
             RequestLifecycleState.RELEASING,

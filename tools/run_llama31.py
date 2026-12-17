@@ -41,7 +41,12 @@ from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
     resolve_execution_policy,
 )
-from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.attention.paged.native_flash_sdpa import (  # noqa: E402
+    NATIVE_FLASH_SDPA_MHA_DECODE,
+)
+from layer_streaming.config_cli import (  # noqa: E402
+    parse_cuda_device, parse_with_config, require_visible_cuda,
+)
 from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.model_config import (  # noqa: E402
     load_local_model_config, require_dense_executor,
@@ -147,6 +152,10 @@ def parse_args():
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--prompt", default="The meaning of life is")
     parser.add_argument("--max-new-tokens", type=int, default=8)
+    parser.add_argument(
+        "--stop-on-eos", action="store_true",
+        help="Dense CUDA only. Stop after emitting any generation_config.json EOS ID.",
+    )
     parser.add_argument(
         "--weight-format",
         choices=("auto",) + tuple(item.value for item in WeightFormat),
@@ -340,8 +349,13 @@ def parse_args():
             "sm90",
             "reference_paged_exact",
             "legacy_gather_sdpa_reference",
+            "flash2_paged_bf16",
+            "native_flash_sdpa_decode",
+            "native_flash_sdpa_decode_2k",
+            NATIVE_FLASH_SDPA_MHA_DECODE,
         ),
         default="generic_cuda",
+        help="Explicit attention backend (native Flash SDPA Decode profiles are experimental)",
     )
     parser.add_argument(
         "--allow-kv-reference",
@@ -380,14 +394,19 @@ def parse_args():
                         help="OLMoE total host weight/load limit in MiB")
     parser.add_argument("--gpu-memory-budget-mib", type=int,
                         help="OLMoE total GPU memory limit in MiB, also capped by free memory")
-    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--device", default="cuda:0",
+                        type=lambda value: value if value == "cpu" else parse_cuda_device(value))
     parser.add_argument(
         "--gpu-resident-weight-budget",
         type=parse_byte_size,
         default=0,
     )
     parser.add_argument("--output", type=Path)
-    return parse_with_config(parser)
+    args = parse_with_config(parser)
+    if (args.kv_attention_backend == "flash2_paged_bf16"
+            and args._option_sources["kv_prefill_backend"] in {"cli", "config"}):
+        parser.error("flash2_paged_bf16 supplies both phases; omit --kv-prefill-backend")
+    return args
 
 
 def _compatibility_weight_format(weight):
@@ -452,6 +471,36 @@ def _build_compatibility_requests(plan, selection, prompt_m):
     return tuple(requests)
 
 
+def checkpoint_eos_ids(checkpoint, vocab_size):
+    path = checkpoint / "generation_config.json"
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"--stop-on-eos cannot read {path}: {error}") from error
+    value = config.get("eos_token_id") if isinstance(config, dict) else None
+    ids = value if isinstance(value, list) else [value]
+    if not ids or any(type(t) is not int or not 0 <= t < vocab_size for t in ids):
+        raise SystemExit(f"--stop-on-eos requires valid eos_token_id in {path}")
+    return tuple(dict.fromkeys(ids))
+
+
+def dense_stop_reason(session):
+    # close() clears the current generation turn, including finish_reason.
+    if session.finish_reason == "eos_token":
+        return "eos"
+    if session.finish_reason is None and len(session.generated_tokens) == session.generation_config.max_new_tokens:
+        return "length"
+    raise RuntimeError("unexpected dense generation termination")
+
+
+def remaining_decode_steps(session, max_new_tokens):
+    """The first token has already been sampled from prefill."""
+    for step in range(1, max_new_tokens):
+        if session.finish_reason is not None:
+            break
+        yield step
+
+
 def main():
     args = parse_args()
     if args.max_new_tokens <= 0:
@@ -493,10 +542,24 @@ def main():
                             "vocab_chunk_mib", "expert_cache_mib",
                             "cuda_safety_margin_mib", "pinned_budget_mib",
                             "host_budget_mib", "gpu_memory_budget_mib",
-                            "capture_step_topk"}, "OLMoE streaming")
-        from layer_streaming.moe.olmoe_engine import OlmoeStreamingEngine
+                            "capture_step_topk", "kv_attention_backend",
+                            "kv_prefill_backend"}, "OLMoE streaming")
+        from layer_streaming.kv.errors import KVUnsupportedError
+        from layer_streaming.moe.olmoe_engine import (
+            OlmoeStreamingEngine, olmoe_native_attention_plan,
+        )
 
-        if not torch.cuda.is_available():
+        explicit_kv = {
+            name: getattr(args, name)
+            for name in ("kv_attention_backend", "kv_prefill_backend")
+            if args._option_sources.get(name) in {"cli", "config"}
+        }
+        if len(explicit_kv) == 1:
+            raise SystemExit(
+                "OLMoE streaming does not support explicit option(s): {} without the paired selector"
+                .format(next(iter(explicit_kv)))
+            )
+        if not explicit_kv and not torch.cuda.is_available():
             raise SystemExit("OLMoE CUDA streaming requires an available GPU")
         if (args.expert_cache_mib < 0 or any(
                 item is not None and item < 1 for item in
@@ -516,6 +579,16 @@ def main():
             vocab_chunk_bytes=int((4 if args.vocab_chunk_mib is None
                                    else args.vocab_chunk_mib) * 1024 ** 2),
         )
+        try:
+            olmoe_native_attention_plan(
+                config, policy, context,
+                explicit_kv.get("kv_attention_backend"), explicit_kv.get("kv_prefill_backend"),
+            )
+        except KVUnsupportedError as error:
+            raise SystemExit("KV policy rejected before allocation: {}".format(error)) from error
+        if explicit_kv and not torch.cuda.is_available():
+            raise SystemExit("OLMoE CUDA streaming requires an available GPU")
+        require_visible_cuda((args.device,))
         device = torch.device(args.device)
         torch.cuda.set_device(device)
         free_bytes, _ = torch.cuda.mem_get_info(device)
@@ -538,6 +611,7 @@ def main():
             host_budget_bytes=(None if args.host_budget_mib is None else
                                args.host_budget_mib * 1024 ** 2),
             safety_margin_bytes=args.cuda_safety_margin_mib * 1024 ** 2,
+            **explicit_kv,
         ) as engine:
             timing.ready()
             request_timing = timing.request()
@@ -575,6 +649,8 @@ def main():
                 "timings": {"c6": {"initialization": timing.initialization(),
                                     "request": c6_request}},
             }
+            if explicit_kv:
+                result["pipeline"] = {"kv": engine.executor.kv_cache.profile_stats()}
             if args.capture_step_topk:
                 result["diagnostic_step_topk"] = step_topk
         rendered = json.dumps(result, indent=2, ensure_ascii=False)
@@ -583,11 +659,14 @@ def main():
             args.output.write_text(rendered + "\n", encoding="utf-8")
         print(rendered)
         return
+    if args.kv_attention_backend == NATIVE_FLASH_SDPA_MHA_DECODE:
+        raise SystemExit("native Flash MHA CLI profile currently applies only to OLMoE")
     if any(getattr(args, name) is not None for name in
            ("pinned_budget_mib", "host_budget_mib", "gpu_memory_budget_mib")):
         raise SystemExit("OLMoE memory budget options apply only to OLMoE CUDA streaming")
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable")
+    require_visible_cuda((args.device,))
     if args.provider == "cutlass":
         from layer_streaming.providers.cutlass import (
             load_cutlass_w8a16_provider,
@@ -602,6 +681,10 @@ def main():
     tokenizer = AutoTokenizer.from_pretrained(
         args.checkpoint,
         local_files_only=True,
+    )
+    eos_ids = (
+        checkpoint_eos_ids(args.checkpoint, config.vocab_size)
+        if args.stop_on_eos else ()
     )
     inferred = ExecutionPolicy.from_config(config)
     weight_format = (
@@ -787,6 +870,28 @@ def main():
             )
         )
     device = torch.device(args.device)
+    native_decode_workspace = 0
+    if kv_policy.attention_backend in {
+        "native_flash_sdpa_decode", "native_flash_sdpa_decode_2k",
+    }:
+        from layer_streaming.attention.paged.native_flash_sdpa import (
+            NATIVE_FLASH_SDPA_PROFILES, validate_native_flash_profile,
+        )
+        profile = NATIVE_FLASH_SDPA_PROFILES[kv_policy.attention_backend]()
+        from layer_streaming.kv.errors import KVUnsupportedError
+        try:
+            profile.validate_request_length(cache_length)
+            if (policy.weight_format != WeightFormat.BF16
+                    or policy.embedding_dtype != "bfloat16" or policy.norm_dtype != "bfloat16"):
+                raise KVUnsupportedError("native Flash SDPA decode requires BF16 execution")
+            validate_native_flash_profile(
+                kv_policy, args.kv_prefill_backend, device,
+                (geometry.num_attention_heads, geometry.num_key_value_heads, geometry.head_dim),
+                args.allow_kv_reference,
+            )
+        except KVUnsupportedError as error:
+            raise SystemExit("KV policy rejected before allocation: {}".format(error))
+        native_decode_workspace = profile.workspace_bytes
     torch.cuda.set_device(device)
     compatibility_report = None
     if phase_selection is not None:
@@ -840,6 +945,16 @@ def main():
         if phase_selection is not None
         else None
     )
+    aligned = args.kv_attention_backend == "flash2_paged_bf16"
+    if aligned:
+        from layer_streaming.aligned_bf16 import AlignedLlamaBF16, check_plan
+        from layer_streaming.attention.paged.flash2_bf16 import Flash2PagedBF16
+        if (not args.allow_kv_reference or args.kv_selection not in {"none", "dense"}
+                or args.kv_storage != "gpu" or kv_dtype_name != "bf16"
+                or args.experimental_dense_decode or cache_length > 16384):
+            raise SystemExit("Flash2 alignment requires explicit reference permission, dense GPU BF16 and at most 16384 tokens")
+        check_plan(plan, None, config, page_size=args.kv_block_size,
+                   requestwise_linear=True, max_batch_tokens=int(encoded.input_ids.shape[1]))
     preflight = MemoryPlanner(
         plan,
         geometry,
@@ -849,10 +964,12 @@ def main():
         kv_block_size=args.kv_block_size,
         embedding_staging_rows=max(1, int(encoded.input_ids.numel())),
         return_full_logits=args.return_full_logits,
+        temporary_workspace_bytes=native_decode_workspace,
         cuda_safety_margin_bytes=args.cuda_safety_margin_mib * 1024 ** 2,
         transformer_placement=transformer_placement,
         kv_policy=kv_policy,
-        kv_prefill_backend=args.kv_prefill_backend,
+        kv_prefill_backend=(Flash2PagedBF16.name if aligned else args.kv_prefill_backend),
+        kv_prefill_provider=Flash2PagedBF16() if aligned else None,
     ).preflight(device=device, raise_on_error=False)
     if args.ignore_memlock_limit:
         memlock_errors = tuple(
@@ -902,6 +1019,8 @@ def main():
             Qwen3DecodeExecutor if getattr(config, "model_type", None) == "qwen3"
             else Llama31DecodeExecutor
         )
+        if aligned:
+            executor_type = AlignedLlamaBF16
         executor = resources.enter_context(executor_type(
             config,
             resident,
@@ -913,9 +1032,14 @@ def main():
             kv_dtype=kv_tensor_dtype(kv_policy),
             kv_policy=kv_policy,
             allow_kv_reference=args.allow_kv_reference,
-            kv_prefill_backend=args.kv_prefill_backend,
+            kv_prefill_backend=(Flash2PagedBF16.name if aligned else args.kv_prefill_backend),
+            requestwise_linear=aligned,
             kv_prefetch_timeout_ms=args.kv_prefetch_timeout_ms,
         ))
+        if aligned and args.profile:
+            runtime.register_grouped_linear_events(
+                executor._matrix_key(u.layer_index, u.operation)
+                for u in plan.units if u.operation in ("qkv", "gate_up"))
         input_ids = encoded.input_ids.to(device)
         torch.cuda.synchronize(device)
         runtime_ready_seconds = (
@@ -978,7 +1102,7 @@ def main():
             executor,
             runtime,
             SamplingConfig(top_k=args.top_k, max_new_tokens=args.max_new_tokens),
-            eos_token_ids=(),
+            eos_token_ids=eos_ids,
             input_device=device,
             finish_step=lambda state: finish_profiled(state, current_phase),
         )
@@ -1004,7 +1128,7 @@ def main():
             first_token_seconds = time.perf_counter() - prefill_started
             generated.append(next_token)
 
-            for _ in range(args.max_new_tokens - 1):
+            for _ in remaining_decode_steps(session, args.max_new_tokens):
                 started = time.perf_counter()
                 current_phase = "decode"
                 next_token = session.decode_one()
@@ -1025,6 +1149,7 @@ def main():
         text_output = tokenizer.decode(
             generated_ids[0], skip_special_tokens=True
         )
+        stop_reason = dense_stop_reason(session)
         session.close()
         kv_profile = executor.kv_cache.profile_stats()
         post_close_resources = {
@@ -1063,7 +1188,7 @@ def main():
                 "first_token": first_token_seconds,
             },
             prompt_tokens=int(input_ids.numel()),
-            generated_tokens=args.max_new_tokens,
+            generated_tokens=len(generated),
             generation_wall_seconds=generation_wall_seconds,
             time_to_first_token_ms=time_to_first_token_ms,
             decode_token_latencies_ms=token_latencies,
@@ -1078,6 +1203,9 @@ def main():
             device=device,
         )
         result = report.as_dict()
+        if aligned:
+            result["numerics"] = {"mode": "aligned_bf16", "torch": str(torch.__version__),
+                                  "operators": "vllm 0.10.1", "status": "experimental"}
         result["pipeline"]["kv"]["post_session_close_resources"] = (
             post_close_resources
         )
@@ -1101,6 +1229,8 @@ def main():
             "input_ids": encoded.input_ids[0].tolist(),
             "generated_text": text_output,
             "generated_token_ids": generated_ids[0].tolist(),
+            "eos_token_ids": list(eos_ids),
+            "stop_reason": stop_reason,
             "top_k": args.top_k,
             "return_full_logits": args.return_full_logits,
         }

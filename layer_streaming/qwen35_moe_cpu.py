@@ -25,7 +25,10 @@ def qwen35_packed_moe_cpu(hidden, weights, top_k):
             or tuple(shared_down.shape) != (width, shared_width)
             or tuple(weights["mlp.shared_expert_gate.weight"].shape) != (1, width)):
         raise ValueError("Qwen3.5 shared expert shape is invalid")
-    probs = F.softmax(F.linear(hidden.float(), gate.float()), dim=-1)
+    logits = F.linear(hidden.float(), gate.float())
+    if not torch.isfinite(logits).all():
+        raise ValueError("nonfinite router logits")
+    probs = F.softmax(logits, dim=-1)
     scores, indices = probs.topk(top_k, dim=-1)
     scores = scores / scores.sum(dim=-1, keepdim=True)
     result = torch.zeros_like(hidden, dtype=torch.float32)

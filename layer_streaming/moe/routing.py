@@ -41,6 +41,8 @@ class Router:
     """Linear Top-K Router whose weight is expected to be GPU resident."""
 
     def __init__(self, config: MoEConfig, weight=None):
+        if config.router_type != "linear_topk":
+            raise ValueError("linear Router cannot execute grouped routing")
         self.config = config
         self.weight = weight
 
@@ -61,6 +63,8 @@ class Router:
         logits = self._linear(hidden, weight)
         if logits.shape[-1] != self.config.num_experts:
             raise ValueError("Router output does not match num_experts")
+        if not torch.isfinite(logits).all():
+            raise ValueError("nonfinite router logits")
         probabilities = F.softmax(logits, dim=-1, dtype=torch.float32)
         routing_weights, expert_ids = torch.topk(
             probabilities, self.config.experts_per_token, dim=-1

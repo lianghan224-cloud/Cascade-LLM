@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import Enum
+from numbers import Integral
 from typing import Mapping, Optional, Tuple
 
 from .plan import Granularity, MIB, build_llama_plan
@@ -396,13 +397,24 @@ def _config_value(config, name, default=None):
     return getattr(config, name, default)
 
 
-def _required_int(config, name):
-    value = _config_value(config, name)
-    if value is None:
+def _required_int(config, name, *, default=None, none_means_default=False):
+    value = _config_value(config, name, default)
+    if value is None and none_means_default:
+        value = default
+    if value is None and default is None:
         raise ValueError("config is missing {}".format(name))
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise ValueError(f"config {name} must be an integer")
     value = int(value)
     if value <= 0:
         raise ValueError("config {} must be positive".format(name))
+    return value
+
+
+def _config_bool(config, name, default=False):
+    value = _config_value(config, name, default)
+    if type(value) is not bool:
+        raise ValueError(f"config {name} must be boolean")
     return value
 
 
@@ -416,14 +428,9 @@ class LlamaModelAdapter(ModelAdapter):
             raise ValueError("expected a Llama config, got {!r}".format(model_type))
         hidden = _required_int(config, "hidden_size")
         attention_heads = _required_int(config, "num_attention_heads")
-        kv_heads = int(
-            _config_value(config, "num_key_value_heads", attention_heads)
-        )
-        configured_head_dim = _config_value(config, "head_dim")
-        head_dim = (
-            int(configured_head_dim)
-            if configured_head_dim is not None
-            else hidden // attention_heads
+        kv_heads = _required_int(config, "num_key_value_heads", default=attention_heads)
+        head_dim = _required_int(
+            config, "head_dim", default=hidden // attention_heads, none_means_default=True
         )
         if hidden != attention_heads * head_dim:
             raise ValueError(
@@ -452,9 +459,7 @@ class LlamaModelAdapter(ModelAdapter):
             rms_norm_eps=float(_config_value(config, "rms_norm_eps", 1e-5)),
             rope_theta=float(_config_value(config, "rope_theta", 10000.0)),
             rope_scaling=_config_value(config, "rope_scaling"),
-            tie_word_embeddings=bool(
-                _config_value(config, "tie_word_embeddings", False)
-            ),
+            tie_word_embeddings=_config_bool(config, "tie_word_embeddings"),
             hidden_act=str(_config_value(config, "hidden_act", "silu")),
         )
 

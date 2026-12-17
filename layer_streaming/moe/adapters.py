@@ -9,6 +9,7 @@ from ..adapter import (
     ModelGeometry,
     PlacementMode,
     WeightFormat,
+    _config_bool,
     _config_value,
     _required_int,
     validate_safetensors_checkpoint,
@@ -120,10 +121,10 @@ class OlmoeModelAdapter(ModelAdapter):
             raise ValueError("OLMoE attention bias is not supported")
         hidden = _required_int(config, "hidden_size")
         heads = _required_int(config, "num_attention_heads")
-        head_dim = int(_config_value(config, "head_dim", hidden // heads))
+        head_dim = _required_int(config, "head_dim", default=hidden // heads)
         if hidden != heads * head_dim:
             raise ValueError("hidden_size must equal attention heads * head_dim")
-        kv_heads = int(_config_value(config, "num_key_value_heads", heads))
+        kv_heads = _required_int(config, "num_key_value_heads", default=heads)
         model_id = _config_value(config, "_name_or_path") or _config_value(
             config, "name_or_path", "local-olmoe"
         )
@@ -141,7 +142,7 @@ class OlmoeModelAdapter(ModelAdapter):
             rms_norm_eps=float(_config_value(config, "rms_norm_eps", 1e-5)),
             rope_theta=float(_config_value(config, "rope_theta", 10000.0)),
             rope_scaling=_config_value(config, "rope_scaling"),
-            tie_word_embeddings=bool(_config_value(config, "tie_word_embeddings", False)),
+            tie_word_embeddings=_config_bool(config, "tie_word_embeddings"),
             hidden_act=str(_config_value(config, "hidden_act", "silu")),
         )
 
@@ -153,7 +154,7 @@ class OlmoeModelAdapter(ModelAdapter):
             expert_intermediate_size=_required_int(config, "intermediate_size"),
             router_type="linear_topk",
             router_dtype=_compute_dtype(policy),
-            normalize_topk=bool(_config_value(config, "norm_topk_prob", False)),
+            normalize_topk=_config_value(config, "norm_topk_prob", False),
             routed_scaling_factor=1.0,
             has_shared_expert=False,
             num_shared_experts=0,
@@ -622,13 +623,17 @@ class Qwen3MoeModelAdapter(OlmoeModelAdapter):
             intermediate_size=_required_int(config, "intermediate_size"),
             num_hidden_layers=_required_int(config, "num_hidden_layers"),
             num_attention_heads=heads,
-            num_key_value_heads=int(_config_value(config, "num_key_value_heads") or heads),
-            head_dim=int(_config_value(config, "head_dim") or hidden // heads),
+            num_key_value_heads=_required_int(
+                config, "num_key_value_heads", default=heads, none_means_default=True
+            ),
+            head_dim=_required_int(
+                config, "head_dim", default=hidden // heads, none_means_default=True
+            ),
             vocab_size=_required_int(config, "vocab_size"),
             max_position_embeddings=_required_int(config, "max_position_embeddings"),
             rms_norm_eps=float(_config_value(config, "rms_norm_eps", 1e-6)),
             rope_theta=float(_config_value(config, "rope_theta", 1000000.0)),
-            tie_word_embeddings=bool(_config_value(config, "tie_word_embeddings", False)),
+            tie_word_embeddings=_config_bool(config, "tie_word_embeddings"),
             hidden_act=str(_config_value(config, "hidden_act", "silu")),
         )
 
@@ -639,7 +644,7 @@ class Qwen3MoeModelAdapter(OlmoeModelAdapter):
             experts_per_token=_required_int(config, "num_experts_per_tok"),
             expert_intermediate_size=_required_int(config, "moe_intermediate_size"),
             router_dtype=_compute_dtype(policy),
-            normalize_topk=bool(_config_value(config, "norm_topk_prob", True)),
+            normalize_topk=_config_value(config, "norm_topk_prob", True),
         )
 
     def _attention_shapes(self, geometry):

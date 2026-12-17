@@ -70,6 +70,20 @@ class ExpertDispatcher:
 
     def __call__(self, routing: RoutingResult, force_general=False):
         token_count, top_k = routing.expert_ids.shape
+        ids, weights = routing.expert_ids, routing.expert_weights
+        if not 1 <= top_k <= self.num_experts or ids.device != weights.device:
+            raise ValueError("invalid Top-K or mixed routing devices")
+        if not weights.is_floating_point():
+            raise ValueError("expected floating point expert weights")
+        invalid_ids = (ids < 0) | (ids >= self.num_experts)
+        invalid_weights = ~torch.isfinite(weights) | (weights < 0)
+        if (invalid_ids | invalid_weights).any():
+            # Distinguish the rejection without another valid-path host check.
+            if invalid_ids.any():
+                raise ValueError("routing refers to unknown expert")
+            raise ValueError("invalid expert weight")
+        if top_k > 1 and (ids.sort(dim=1).values.diff(dim=1) == 0).any():
+            raise ValueError("duplicate expert within a token")
         use_small = token_count <= self.small_batch_threshold and not force_general
         flat_experts = routing.expert_ids.reshape(-1)
         flat_weights = routing.expert_weights.reshape(-1)

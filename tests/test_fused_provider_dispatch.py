@@ -108,6 +108,7 @@ class FusedProviderDispatchTest(unittest.TestCase):
                         Llama31DecodeExecutor(
                             config,
                             resident,
+                            kv_prefill_backend="gather_sdpa_prefill",
                             max_cache_length=8,
                             return_full_logits=False,
                         )

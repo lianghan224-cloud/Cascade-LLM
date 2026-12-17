@@ -3,7 +3,7 @@
 import math
 
 from .block_table import LogicalBlockTable
-from .errors import KVCapacityError
+from .errors import KVCapacityError, KVLifecycleError
 from .request_state import RequestKVState
 from .types import RequestLifecycleState
 
@@ -51,6 +51,12 @@ class RequestTable:
             return self._states[int(request_id)]
         except KeyError:
             raise KeyError("unknown KV request {}".format(request_id))
+
+    def owned_batch(self, requests):
+        requests = tuple(requests)
+        if any(not self.owns(state) for state in requests):
+            raise KVLifecycleError("request belongs to another runtime")
+        return requests
 
     def owns(self, state):
         return self._states.get(int(state.request_id)) is state

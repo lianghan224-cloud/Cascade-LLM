@@ -47,3 +47,7 @@ def validate_runtime_provider(runtime, allow_reference=False):
                 runtime.dispatcher.bundle.name, ", ".join(errors)
             )
         )
+    admission = getattr(attention, "admission", None)
+    if admission is not None:
+        admission.validate_runtime(runtime, allow_reference)
+    return admission

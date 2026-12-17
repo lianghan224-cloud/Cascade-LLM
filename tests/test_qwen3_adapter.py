@@ -55,6 +55,34 @@ class Qwen3AdapterTest(unittest.TestCase):
             path.write_text(json.dumps({"model_type": "llama"}), encoding="utf-8")
             self.assertEqual(load_local_model_config(directory).model_type, "llama")
 
+    def test_local_config_rejects_invalid_qwen_heads_before_defaulting(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for family in ("qwen3", "qwen3_moe"):
+                for invalid_heads in (0, False, 2.75):
+                    for explicit_dim in (True, False):
+                        config = tiny_config(model_type=family, num_attention_heads=invalid_heads)
+                        if not explicit_dim:
+                            del config["head_dim"]
+                        path.write_text(json.dumps(config), encoding="utf-8")
+                        with self.subTest(family=family, heads=invalid_heads, explicit=explicit_dim):
+                            with self.assertRaisesRegex(ValueError, "num_attention_heads must be"):
+                                load_local_model_config(directory)
+
+    def test_local_config_defaults_only_an_absent_qwen_head_dim(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for family in ("qwen3", "qwen3_moe"):
+                config = tiny_config(model_type=family, hidden_size=32, head_dim=16)
+                path.write_text(json.dumps(config), encoding="utf-8")
+                self.assertEqual(load_local_model_config(directory).head_dim, 16)
+                del config["head_dim"]
+                path.write_text(json.dumps(config), encoding="utf-8")
+                self.assertEqual(load_local_model_config(directory).head_dim, 8)
+                config["head_dim"] = None
+                path.write_text(json.dumps(config), encoding="utf-8")
+                self.assertIsNone(load_local_model_config(directory).head_dim)
+
     def test_tiny_qwen3_layer_matches_direct_cpu_equations(self):
         class Resident(dict):
             device = torch.device("cpu")

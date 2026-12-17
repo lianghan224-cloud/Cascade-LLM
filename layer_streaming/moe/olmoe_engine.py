@@ -8,7 +8,15 @@ from types import SimpleNamespace
 import torch
 
 from ..adapter import PlacementMode, WeightFormat
+from ..attention.paged.native_flash_sdpa import (
+    NativeFlashSDPAMHADecodeBackend,
+    PREFILL,
+)
+from ..attention.paged.reference import GatherSDPAPrefillBackend
+from ..attention.paged.workspace import PagedWorkspaceShape
 from ..engine import open_dense_streaming_resources
+from ..kv.errors import KVUnsupportedError
+from ..kv.policy import KVPolicy
 from ..llama31 import Llama31DecodeExecutor, _rms_norm
 from ..specs import DTYPE_BYTES
 from .adapters import OlmoeModelAdapter
@@ -35,16 +43,42 @@ class OlmoeStreamingBudget:
     gpu_activation_bytes: int
     host_bridge_bytes: int
     gpu_total_bytes: int
+    gpu_attention_workspace_bytes: int = 0
 
     def as_dict(self):
         return vars(self).copy()
+
+
+def olmoe_native_attention_plan(config, policy, max_context_tokens,
+                                attention_backend=None, prefill_backend=None):
+    """Resolve explicit single-request MHA and reserve workspace, without CUDA."""
+    if attention_backend is None and prefill_backend is None:
+        return None, 0
+    backend = NativeFlashSDPAMHADecodeBackend()
+    if attention_backend != backend.name or prefill_backend != PREFILL:
+        raise KVUnsupportedError(
+            "OLMoE requires both explicit {} and {}".format(backend.name, PREFILL)
+        )
+    geometry = OlmoeModelAdapter().build_geometry(config)
+    got = (geometry.num_attention_heads, geometry.num_key_value_heads, geometry.head_dim)
+    if got != backend.geometry:
+        raise KVUnsupportedError("OLMoE Native Flash requires MHA geometry 16/16/128")
+    if (policy.weight_format != WeightFormat.BF16 or policy.embedding_dtype != "bfloat16"
+            or policy.norm_dtype != "bfloat16"):
+        raise KVUnsupportedError("OLMoE Native Flash requires BF16 execution")
+    backend.validate_request_length(max_context_tokens)
+    kv_policy = KVPolicy(attention_backend=backend.name, page_size=16)
+    shape = PagedWorkspaceShape(1, max_context_tokens, *got, 16, "bf16", 2)
+    prefill_workspace = GatherSDPAPrefillBackend().estimate_workspace_shape(shape).bytes
+    # Prefill and Decode are not concurrent on this one-request path.
+    return kv_policy, max(backend.workspace_bytes, int(prefill_workspace))
 
 
 def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens,
                          expert_cache_bytes, gpu_budget_bytes,
                          pinned_budget_bytes, host_budget_bytes=None,
                          safety_margin_bytes=0, kv_page_count=None,
-                         kv_page_size=16):
+                         kv_page_size=16, attention_workspace_bytes=0):
     """Reserve one temporary Expert even when persistent cache is zero."""
     if getattr(config, "model_type", None) != "olmoe":
         raise ValueError("OLMoE streaming plan requires an OLMoE config")
@@ -55,6 +89,8 @@ def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens
     if min(max_batch_tokens, max_context_tokens, gpu_budget_bytes,
            pinned_budget_bytes) < 1 or expert_cache_bytes < 0:
         raise ValueError("OLMoE streaming budgets and token limits are invalid")
+    if type(attention_workspace_bytes) is not int or attention_workspace_bytes < 0:
+        raise ValueError("OLMoE attention workspace estimate must be nonnegative")
     if max_context_tokens > config.max_position_embeddings:
         raise ValueError("OLMoE request exceeds model context")
     if kv_page_count is not None and (kv_page_count < 1 or kv_page_size < 1):
@@ -106,11 +142,11 @@ def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens
                   + attention_live + router + dispatch + expert_work)
     total = (plan.resident_bytes + dense_slots + expert_cache_bytes
              + largest_expert + plan.workspace_bytes + kv + activation
-             + safety_margin_bytes)
+             + safety_margin_bytes + attention_workspace_bytes)
     budget = OlmoeStreamingBudget(
         pageable, pinned, load_temp, host_total, plan.resident_bytes, dense_slots,
         expert_cache_bytes, largest_expert, kv, router, dispatch,
-        expert_work, activation, bridge_bytes, total,
+        expert_work, activation, bridge_bytes, total, attention_workspace_bytes,
     )
     if pinned > pinned_budget_bytes:
         raise ValueError("OLMoE pinned staging exceeds budget")
@@ -150,7 +186,21 @@ class OlmoeStreamingEngine:
                  max_batch_tokens, max_context_tokens, top_k,
                  expert_cache_bytes, gpu_budget_bytes, pinned_budget_bytes,
                  host_budget_bytes=None, safety_margin_bytes=0, kv_runtime=None,
-                 diagnostic_callback=None):
+                 diagnostic_callback=None, logits_observer=None,
+                 kv_attention_backend=None, kv_prefill_backend=None):
+        kv_policy, attention_workspace = olmoe_native_attention_plan(
+            config, policy, max_context_tokens, kv_attention_backend, kv_prefill_backend,
+        )
+        if logits_observer is not None and not callable(logits_observer):
+            raise TypeError("logits_observer must be callable")
+        self.device = torch.device(device)
+        if self.device.type != "cuda":
+            raise ValueError("OLMoE streaming engine requires CUDA")
+        if kv_policy is not None:
+            if kv_runtime is not None:
+                raise KVUnsupportedError("OLMoE Native Flash requires its own single-request KV")
+            native = NativeFlashSDPAMHADecodeBackend()
+            native.validate_profile(kv_policy, kv_prefill_backend, self.device, native.geometry)
         if kv_runtime is not None and (
             kv_runtime.layer_count != config.num_hidden_layers
             or kv_runtime.num_query_heads != config.num_attention_heads
@@ -171,11 +221,9 @@ class OlmoeStreamingEngine:
             safety_margin_bytes=safety_margin_bytes,
             kv_page_count=(kv_runtime.page_count if kv_runtime is not None else None),
             kv_page_size=(kv_runtime.page_size if kv_runtime is not None else 16),
+            attention_workspace_bytes=attention_workspace,
         )
         self.max_work_item_tokens = max_batch_tokens
-        self.device = torch.device(device)
-        if self.device.type != "cuda":
-            raise ValueError("OLMoE streaming engine requires CUDA")
         if not 1 <= top_k <= config.vocab_size:
             raise ValueError("OLMoE top_k exceeds vocabulary")
         OlmoeModelAdapter().validate_checkpoint(checkpoint, config, policy).raise_for_error()
@@ -198,6 +246,8 @@ class OlmoeStreamingEngine:
                 top_k=top_k, max_cache_length=max_context_tokens,
                 kv_cache=(SimpleNamespace(sequence_length=lambda: 0)
                           if kv_runtime is not None else None),
+                kv_policy=kv_policy, logits_observer=logits_observer,
+                **({"kv_prefill_backend": kv_prefill_backend} if kv_policy is not None else {}),
             ))
             residency = ExpertResidencyManager()
             for layer in range(config.num_hidden_layers):

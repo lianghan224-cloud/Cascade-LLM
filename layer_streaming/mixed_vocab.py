@@ -37,6 +37,7 @@ class MixedVocabStreamingRuntime:
         self.compute_stream = transformer_runtime.compute_stream
         self.coordinator = transformer_runtime.coordinator
         self.profile = bool(profile)
+        self.requestwise_projection = False
         self.embedding_staging_rows = int(embedding_staging_rows)
         if self.embedding_staging_rows < 1:
             raise ValueError("embedding_staging_rows must be positive")
@@ -214,7 +215,15 @@ class MixedVocabStreamingRuntime:
                 weight = self.device_slots[slot_index][:byte_count].view(
                     _TORCH_DTYPES[self.lm_spec.storage_dtype]
                 ).view(rows, self.plan.geometry.hidden_size)
-                partial = deterministic_lm_head(hidden_states, weight)
+                if self.requestwise_projection:
+                    # A single-row GEMM keeps the projection independent of
+                    # unrelated requests even while they share this H2D chunk.
+                    flat = hidden_states.reshape(-1, weight.shape[-1])
+                    partial = torch.cat([torch.nn.functional.linear(row, weight)
+                                         for row in flat.split(1)], dim=0)
+                    partial = partial.view(*hidden_states.shape[:-1], rows)
+                else:
+                    partial = deterministic_lm_head(hidden_states, weight)
                 local_k = min(top_k, rows)
                 values, indices = deterministic_topk(partial, local_k)
                 global_values, global_indices = merge_topk(
@@ -238,7 +247,8 @@ class MixedVocabStreamingRuntime:
             "chunk_count": self.chunk_count,
             "chunk_rows": self.vocab.chunk_rows,
             "embedding_wall_ms": self.last_embedding_wall_ms,
-            "lm_head_backend": "deterministic_cuda_fp32_accum_native_output",
+            "lm_head_backend": ("requestwise_torch_bf16" if self.requestwise_projection
+                                else "deterministic_cuda_fp32_accum_native_output"),
         }
         return {
             "values": global_values,

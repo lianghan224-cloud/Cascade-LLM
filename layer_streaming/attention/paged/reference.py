@@ -5,6 +5,8 @@ gathers complete KV or constructs a complete score matrix.  The legacy gather
 provider remains available only by its explicit diagnostic name.
 """
 
+from dataclasses import dataclass
+from functools import partial
 import math
 import time
 
@@ -23,13 +25,106 @@ SDPA_ALLOCATOR_GUARD_NUMERATOR = 1
 SDPA_ALLOCATOR_GUARD_DENOMINATOR = 4
 
 
-def _requires_explicit_causal_mask(
-    causal, full_prefill, simple_decode, return_logsumexp
-):
-    return bool(
-        causal
-        and (return_logsumexp or not (full_prefill or simple_decode))
-    )
+@dataclass(frozen=True)
+class _GatherSDPARow:
+    query_start: int
+    query_end: int
+    positions: tuple
+    visible_length: int
+    pages: tuple
+    implicit_causal: bool
+    sdpa_mask: bool
+    build_mask: bool
+
+    @property
+    def query_length(self):
+        return self.query_end - self.query_start
+
+
+def _gather_i64_vector(tensor, size, name):
+    if tensor.shape != (size,) or tensor.dtype not in {
+        torch.int8, torch.uint8, torch.int16, torch.int32, torch.int64,
+    }:
+        raise KVUnsupportedError("gather SDPA requires an integer {} vector".format(name))
+    return tuple(tensor.tolist())
+
+
+def _gather_sdpa_rows(request, *, exact_dense=False):
+    """Snapshot the actual positions and selected logical spans once per attention."""
+    request.validate()
+    batch_size = request.batch_view.batch_size
+    n_query, n_page = request.query.shape[0], request.flat_block_table.numel()
+    offsets = _gather_i64_vector(request.query_indptr, batch_size + 1, "query indptr")
+    blocks = _gather_i64_vector(request.block_table_indptr, batch_size + 1, "page indptr")
+    lengths = _gather_i64_vector(request.sequence_lengths, batch_size, "sequence length")
+    positions = _gather_i64_vector(request.query_positions, n_query, "query position")
+    physical = _gather_i64_vector(request.flat_block_table, n_page, "physical page")
+    logical = _gather_i64_vector(request.logical_block_ids, n_page, "logical page")
+    valid = _gather_i64_vector(request.page_valid_tokens, n_page, "valid token count")
+    if (not batch_size or offsets[0] != 0 or offsets[-1] != n_query
+            or blocks[0] != 0 or blocks[-1] != n_page):
+        raise KVUnsupportedError("gather SDPA has incomplete row boundaries")
+    advertised_query = request.batch_view.host_query_lengths
+    advertised_sequence = request.batch_view.host_sequence_lengths
+    if advertised_query is None:
+        advertised_query = _gather_i64_vector(
+            request.batch_view.query_lengths, batch_size, "query length",
+        )
+    if (tuple(right - left for left, right in zip(offsets, offsets[1:])) != advertised_query
+            or (advertised_sequence is not None and lengths != advertised_sequence)):
+        raise KVUnsupportedError("gather SDPA row boundaries do not match workload lengths")
+    page_size = int(request.page_size)
+    rows = []
+    for i, length in enumerate(lengths):
+        start, end = offsets[i:i + 2]
+        left, right = blocks[i:i + 2]
+        if not (0 <= start < end <= n_query and end - start <= length
+                and 0 <= left < right <= n_page):
+            raise KVUnsupportedError("gather SDPA has invalid row bounds")
+        pos = positions[start:end]
+        if any(not 0 <= p < length for p in pos):
+            raise KVUnsupportedError("gather SDPA query position outside visible KV")
+        pages = tuple(zip(physical[left:right], logical[left:right], valid[left:right]))
+        if exact_dense:
+            count = (length + page_size - 1) // page_size
+            tail = length - page_size * (count - 1)
+            if not (
+                right - left == count
+                and logical[left:right] == tuple(range(count))
+                and valid[left:right] == (page_size,) * (count - 1) + (tail,)
+                and len(set(physical[left:right])) == count
+                and pos == tuple(range(length - (end - start), length))
+            ):
+                raise KVUnsupportedError(
+                    "native-prefill requires unique physical slots, a canonical dense "
+                    "prefix/tail and terminal query positions"
+                )
+        if (len(set(logical[left:right])) != len(pages)
+                or any(not (0 <= page < request.key_pool_view.shape[0] and block >= 0
+                            and 0 < count <= page_size and block * page_size + count <= length)
+                       for page, block, count in pages)):
+            raise KVUnsupportedError("gather SDPA has invalid selected page spans")
+
+        # Physical slot order is irrelevant. Implicit causal SDPA is legal only
+        # when both the packed Query order and the gathered logical keys are
+        # exactly [0..S-1]. The Q=1 fast path only needs every key to be visible.
+        cursor = 0
+        prefix = True
+        for _, block, count in pages:
+            prefix = prefix and block * page_size == cursor
+            cursor += count
+        canonical = prefix and cursor == length and pos == tuple(range(length))
+        last_key = max(block * page_size + count - 1 for _, block, count in pages)
+        first_key = min(block * page_size for _, block, _ in pages)
+        causal = bool(request.causal)
+        if causal and min(pos) < first_key:
+            raise KVUnsupportedError("gather SDPA query has no visible selected KV")
+        sdpa_mask = causal and not (canonical or (len(pos) == 1 and pos[0] >= last_key))
+        rows.append(_GatherSDPARow(
+            start, end, pos, length, pages, causal and canonical and len(pos) > 1,
+            sdpa_mask, sdpa_mask or (causal and request.return_logsumexp),
+        ))
+    return tuple(rows)
 
 
 def _build_explicit_causal_mask(key_positions, query_positions):
@@ -86,7 +181,9 @@ def _gather_sdpa_workspace_breakdown(
     gather_kv = sequence * kv_heads * dim * element * 2
     expanded_kv = sequence * query_heads * dim * element * 2
     output = total_query * query_heads * dim * element
-    positions = sequence * 8 * 2 if explicit_mask else 0
+    # Individual K position ranges, concatenated K positions and the exact
+    # query position snapshot can coexist while constructing the mask.
+    positions = (sequence * 2 + query) * 8 if explicit_mask else 0
     mask = query * sequence if explicit_mask else 0
     score_matrix = (
         query * sequence * query_heads * 4
@@ -139,6 +236,9 @@ def _output_dtype(name, fallback):
 
 class ReferencePagedExactBackend(PagedAttentionBackend):
     name = "reference_paged_exact"
+    _PAGE_SIZES = (16, 32)
+    # Keep the FP32 reduction order independent of physical page geometry.
+    _REDUCTION_TILE = math.gcd(*_PAGE_SIZES)
     is_reference = True
 
     def capability(self):
@@ -148,7 +248,7 @@ class ReferencePagedExactBackend(PagedAttentionBackend):
             provider_abi=1,
             architectures=("cpu", "sm75", "sm80", "sm86", "sm89", "sm90"),
             dtypes=("bf16", "fp16"),
-            page_sizes=(16, 32),
+            page_sizes=self._PAGE_SIZES,
             head_dims=(),
             supports_mha=True,
             supports_gqa=True,
@@ -172,6 +272,18 @@ class ReferencePagedExactBackend(PagedAttentionBackend):
         self.validate_shape(shape)
         return PagedWorkspaceEstimate(0, "page_local", False, False, False)
 
+    def _visible_tiles(self, request, start, end, position):
+        for block in range(start, end):
+            valid = int(request.page_valid_tokens[block].item())
+            if valid <= 0:
+                break
+            if request.causal:
+                logical = int(request.logical_block_ids[block].item())
+                valid = min(valid, position + 1 - logical * int(request.page_size))
+            page = int(request.flat_block_table[block].item())
+            for offset in range(0, valid, self._REDUCTION_TILE):
+                yield page, slice(offset, min(valid, offset + self._REDUCTION_TILE))
+
     def _execute(self, request, phase):
         request.validate()
         started = time.perf_counter()
@@ -191,7 +303,6 @@ class ReferencePagedExactBackend(PagedAttentionBackend):
             else None
         )
         groups = int(request.num_query_heads) // int(request.num_kv_heads)
-        page_size = int(request.page_size)
         for batch_index in range(batch.batch_size):
             query_start = int(batch.query_indptr[batch_index].item())
             query_end = int(batch.query_indptr[batch_index + 1].item())
@@ -207,25 +318,11 @@ class ReferencePagedExactBackend(PagedAttentionBackend):
                     )
                     # Pass one computes the exact global normalization maximum
                     # while keeping only one fixed-size page score vector.
-                    for block_index in range(block_start, block_end):
-                        logical_block = int(
-                            request.logical_block_ids[block_index].item()
-                        )
-                        page_id = int(request.flat_block_table[block_index].item())
-                        valid = int(
-                            request.page_valid_tokens[block_index].item()
-                        )
-                        if valid <= 0:
-                            break
-                        token_start = logical_block * page_size
-                        visible = min(
-                            valid,
-                            query_position - token_start + 1,
-                        ) if request.causal else valid
-                        if visible <= 0:
-                            continue
+                    for page_id, tile in self._visible_tiles(
+                        request, block_start, block_end, query_position
+                    ):
                         keys = request.key_pool_view[
-                            page_id, kv_head, :visible, :
+                            page_id, kv_head, tile, :
                         ].float()
                         scores = torch.mv(keys, query_vector) * float(
                             request.softmax_scale
@@ -241,28 +338,14 @@ class ReferencePagedExactBackend(PagedAttentionBackend):
                     )
                     # Pass two uses the fixed global maximum, eliminating
                     # page-order rescaling error from the old online backend.
-                    for block_index in range(block_start, block_end):
-                        logical_block = int(
-                            request.logical_block_ids[block_index].item()
-                        )
-                        page_id = int(request.flat_block_table[block_index].item())
-                        valid = int(
-                            request.page_valid_tokens[block_index].item()
-                        )
-                        if valid <= 0:
-                            break
-                        token_start = logical_block * page_size
-                        visible = min(
-                            valid,
-                            query_position - token_start + 1,
-                        ) if request.causal else valid
-                        if visible <= 0:
-                            continue
+                    for page_id, tile in self._visible_tiles(
+                        request, block_start, block_end, query_position
+                    ):
                         keys = request.key_pool_view[
-                            page_id, kv_head, :visible, :
+                            page_id, kv_head, tile, :
                         ].float()
                         values = request.value_pool_view[
-                            page_id, kv_head, :visible, :
+                            page_id, kv_head, tile, :
                         ].float()
                         scores = torch.mv(keys, query_vector) * float(
                             request.softmax_scale
@@ -432,35 +515,23 @@ class LegacyGatherSDPAReferenceBackend(PagedAttentionBackend):
             qualification_status="experimental",
         )
 
-    def estimate_workspace(self, request):
-        batch = request.batch_view
-        query_lengths = (
-            batch.query_indptr[1:] - batch.query_indptr[:-1]
-        )
-        sequence_lengths = batch.sequence_lengths
-        mask_required = any(
-            _requires_explicit_causal_mask(
-                request.causal,
-                int(query_length) == int(sequence_length),
-                int(query_length) == 1,
-                request.return_logsumexp,
-            )
-            for query_length, sequence_length in zip(
-                query_lengths.tolist(), sequence_lengths.tolist()
-            )
-        )
-        breakdown = _gather_sdpa_workspace_breakdown(
-            batch_size=batch.batch_size,
-            max_sequence_length=int(sequence_lengths.max().item()),
-            max_query_length=int(query_lengths.max().item()),
-            total_query_tokens=int(query_lengths.sum().item()),
+    def _workspace_breakdown(self, request, rows):
+        return _gather_sdpa_workspace_breakdown(
+            batch_size=len(rows),
+            max_sequence_length=max(row.visible_length for row in rows),
+            max_query_length=max(row.query_length for row in rows),
+            total_query_tokens=sum(row.query_length for row in rows),
             num_query_heads=request.num_query_heads,
             num_kv_heads=request.num_kv_heads,
             head_dim=request.head_dim,
             dtype_bytes=request.key_pool_view.element_size(),
-            explicit_mask=mask_required,
+            explicit_mask=any(row.build_mask for row in rows),
             return_logsumexp=request.return_logsumexp,
         )
+
+    def estimate_workspace(self, request):
+        rows = _gather_sdpa_rows(request)
+        breakdown = self._workspace_breakdown(request, rows)
         return PagedWorkspaceEstimate(
             breakdown["total_bytes"],
             "full_layer_kv_sdpa_guarded",
@@ -496,93 +567,39 @@ class LegacyGatherSDPAReferenceBackend(PagedAttentionBackend):
             False,
         )
 
-    def _execute(self, request, phase):
-        request.validate()
+    def _execute(self, request, phase, *, checked_rows=None):
+        rows = _gather_sdpa_rows(request) if checked_rows is None else checked_rows
+        workspace_breakdown = self._workspace_breakdown(request, rows)
         outputs = []
         lse_outputs = []
         groups = request.num_query_heads // request.num_kv_heads
-        batch = request.batch_view
-        request_estimate = self.estimate_workspace(request)
-        query_lengths = batch.query_indptr[1:] - batch.query_indptr[:-1]
-        sequence_lengths = batch.sequence_lengths
-        mask_required = any(
-            _requires_explicit_causal_mask(
-                request.causal,
-                int(query_length) == int(sequence_length),
-                int(query_length) == 1,
-                request.return_logsumexp,
-            )
-            for query_length, sequence_length in zip(
-                query_lengths.tolist(), sequence_lengths.tolist()
-            )
-        )
-        workspace_breakdown = _gather_sdpa_workspace_breakdown(
-            batch_size=batch.batch_size,
-            max_sequence_length=int(sequence_lengths.max().item()),
-            max_query_length=int(query_lengths.max().item()),
-            total_query_tokens=int(query_lengths.sum().item()),
-            num_query_heads=request.num_query_heads,
-            num_kv_heads=request.num_kv_heads,
-            head_dim=request.head_dim,
-            dtype_bytes=request.key_pool_view.element_size(),
-            explicit_mask=mask_required,
-            return_logsumexp=request.return_logsumexp,
-        )
-        for batch_index in range(batch.batch_size):
-            query_start = int(batch.query_indptr[batch_index].item())
-            query_end = int(batch.query_indptr[batch_index + 1].item())
-            block_start = int(request.block_table_indptr[batch_index].item())
-            block_end = int(request.block_table_indptr[batch_index + 1].item())
-            sequence_length = int(batch.sequence_lengths[batch_index].item())
-            query_length = query_end - query_start
-            full_prefill = query_length == sequence_length
-            simple_decode = query_length == 1
-            build_mask = _requires_explicit_causal_mask(
-                request.causal,
-                full_prefill,
-                simple_decode,
-                request.return_logsumexp,
-            )
+        for row in rows:
             keys = []
             values = []
-            key_positions = [] if build_mask else None
-            for block_index in range(block_start, block_end):
-                logical = int(request.logical_block_ids[block_index].item())
-                valid = int(
-                    request.page_valid_tokens[block_index].item()
-                )
-                page_id = int(request.flat_block_table[block_index].item())
+            key_positions = [] if row.build_mask else None
+            for page_id, logical, valid in row.pages:
                 keys.append(request.key_pool_view[page_id, :, :valid, :])
                 values.append(request.value_pool_view[page_id, :, :valid, :])
                 if key_positions is not None:
-                    key_positions.append(
-                        torch.arange(
-                            logical * request.page_size,
-                            logical * request.page_size + valid,
-                            device=request.query.device,
-                        )
-                    )
+                    key_positions.append(torch.arange(
+                        logical * request.page_size,
+                        logical * request.page_size + valid,
+                        device=request.query.device,
+                    ))
             key = torch.cat(keys, dim=1).unsqueeze(0).repeat_interleave(groups, dim=1)
             value = torch.cat(values, dim=1).unsqueeze(0).repeat_interleave(groups, dim=1)
-            query = request.query[query_start:query_end].transpose(0, 1).unsqueeze(0)
-            positions = batch.query_positions[query_start:query_end]
-            mask = (
-                _build_explicit_causal_mask(
-                    torch.cat(key_positions), positions
-                )
-                if key_positions is not None
-                else None
-            )
+            query = request.query[row.query_start:row.query_end].transpose(0, 1).unsqueeze(0)
+            mask = None
+            if key_positions is not None:
+                positions = torch.tensor(row.positions, dtype=torch.int64, device=query.device)
+                mask = _build_explicit_causal_mask(torch.cat(key_positions), positions)
             output = F.scaled_dot_product_attention(
                 query,
                 key,
                 value,
-                attn_mask=(
-                    None if (not request.causal or full_prefill or simple_decode)
-                    else mask
-                ),
+                attn_mask=mask if row.sdpa_mask else None,
                 dropout_p=0.0,
-                is_causal=(request.causal and full_prefill and query_length > 1),
+                is_causal=row.implicit_causal,
                 scale=float(request.softmax_scale),
             )
             outputs.append(output.squeeze(0).transpose(0, 1))
@@ -598,7 +615,7 @@ class LegacyGatherSDPAReferenceBackend(PagedAttentionBackend):
             provider_metrics={
                 "provider": self.name,
                 "phase": phase,
-                "workspace_bytes": int(request_estimate.bytes),
+                "workspace_bytes": workspace_breakdown["total_bytes"],
                 "workspace_breakdown": workspace_breakdown,
                 "full_kv_workspace": True,
                 "full_score_matrix": bool(request.return_logsumexp),
@@ -647,6 +664,11 @@ class GatherSDPAPrefillBackend(LegacyGatherSDPAReferenceBackend):
             requires_full_score_matrix=False,
             qualification_status="experimental",
         )
+
+    def prepare_exact_dense_prefill(self, request):
+        """Prepare Native's explicit Prefill using one existing metadata snapshot."""
+        rows = _gather_sdpa_rows(request, exact_dense=True)
+        return partial(self._execute, request, "prefill", checked_rows=rows)
 
     def decode(self, request):
         del request

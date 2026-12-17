@@ -52,6 +52,9 @@ class PagedAttentionRegistry:
                 item["bundle_name"] = bundle.name
                 item["attention_backend"] = bundle.attention_backend.name
                 item["kv_kernel_backend"] = bundle.kv_kernel_backend.name
+                profile = getattr(bundle.attention_backend, "admission_profile", None)
+                if profile is not None:
+                    item["admission_profile"] = profile.as_dict()
                 item["kv_kernel_capability"] = (
                     bundle.kv_kernel_backend.capability().as_dict()
                 )
@@ -165,6 +168,8 @@ class PagedAttentionDispatcher:
                 )
             )
         architecture = detected_architecture(request.query.device)
+        if getattr(backend, "admission_profile", None) is not None:
+            backend.validate_profile_request(request, architecture)
         reason = backend.capability().unsupported_reason(
             request,
             architecture=architecture,
@@ -199,9 +204,33 @@ class PagedAttentionDispatcher:
         supported_workloads = tuple(
             getattr(provider, "workload_kinds", ())
         )
-        if workload.value not in supported_workloads:
+        profile = getattr(provider, "admission_profile", None)
+        if profile is not None:
+            target = profile.phase_provider(workload.value)
+            if target is None:
+                raise KVUnsupportedError(
+                    "{}: unsupported workload {}".format(provider.name, workload.value)
+                )
+            if self.prefill_provider_name != profile.prefill_provider or self.allow_reference:
+                raise KVUnsupportedError(
+                    "{}: requires explicit {} and no reference permission".format(
+                        provider.name, profile.prefill_provider
+                    )
+                )
+            use_prefill = target == profile.prefill_provider
+        else:
+            use_prefill = workload.value not in supported_workloads
+        prepared_prefill = None
+        if use_prefill:
             fallback_bundle = self.registry.get(self.prefill_provider_name)
             fallback = fallback_bundle.attention_backend
+            if profile is not None and (
+                type(fallback) is not GatherSDPAPrefillBackend or fallback.name != target
+                or fallback.is_reference
+            ):
+                raise KVUnsupportedError(
+                    "{}: configured prefill provider does not match native profile".format(provider.name)
+                )
             if fallback.is_reference and not self.allow_reference:
                 raise KVProviderError(
                     "reference provider {} rejected {}: requires allow_reference=True "
@@ -219,6 +248,8 @@ class PagedAttentionDispatcher:
                 )
             request.validate()
             architecture = detected_architecture(request.query.device)
+            if profile is not None:
+                provider.validate_profile_request(request, architecture)
             reason = fallback.capability().unsupported_reason(
                 request,
                 architecture=architecture,
@@ -230,6 +261,10 @@ class PagedAttentionDispatcher:
                         fallback.name, workload.value, reason
                     )
                 )
+            if profile is not None:
+                # Validate exact page/position values before invoking Gather computation.
+                # The bound call reuses that same checked snapshot without a second readback.
+                prepared_prefill = fallback.prepare_exact_dense_prefill(request)
             self.last_decision = {
                 "requested": self.provider_name,
                 "selected": fallback_bundle.name,
@@ -259,8 +294,15 @@ class PagedAttentionDispatcher:
                 request, phase=workload.capability_phase, workload=workload.value
             )
             self.last_decision["workload"] = workload.value
+        if profile is not None:
+            # The legacy fallback counter still includes the configured Prefill
+            # phase. There is no failover if either explicit provider raises.
+            self.last_decision["selection_mode"] = (
+                "configured_prefill" if use_prefill else "native_decode"
+            )
         self._engine_invoked = True
-        result = getattr(provider, workload.backend_method)(request)
+        result = (prepared_prefill() if prepared_prefill is not None
+                  else getattr(provider, workload.backend_method)(request))
         self._record_decision()
         return result
 
@@ -327,6 +369,10 @@ def default_paged_registry(load_cuda=True):
         )
     )
     if load_cuda:
+        from .flash2_bf16 import Flash2PagedBF16
+        registry.register(PagedProviderBundle(
+            name=Flash2PagedBF16.name, attention_backend=Flash2PagedBF16(),
+            kv_kernel_backend=TorchPagedKVKernelBackend()))
         try:
             from ...providers.generic_cuda.paged_attention import (
                 GenericCUDAPagedAttentionBackend,
@@ -340,6 +386,13 @@ def default_paged_registry(load_cuda=True):
                     kv_kernel_backend=GenericCUDAPagedKVKernelBackend(),
                 )
             )
+            from .native_flash_sdpa import NATIVE_FLASH_SDPA_PROFILES
+            for profile in NATIVE_FLASH_SDPA_PROFILES.values():
+                registry.register(PagedProviderBundle(
+                    name=profile.name,
+                    attention_backend=profile(),
+                    kv_kernel_backend=GenericCUDAPagedKVKernelBackend(),
+                ))
             from ...providers.sm80.paged_attention import (
                 SM80PagedAttentionBackend,
                 SM80PagedKVKernelBackend,
