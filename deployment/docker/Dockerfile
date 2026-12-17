@@ -102,7 +102,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --uid "${CASCADE_UID}" --gid "${CASCADE_GID}" \
       --create-home --shell /bin/bash cascade \
     && mkdir -p /models /config /cache/huggingface /cache/cascade /results \
-      /opt/cascade/providers /opt/cascade/adapters \
+      /opt/cascade/providers \
     && chown -R cascade:cascade /cache /results
 
 COPY --from=runtime-builder /opt/cascade /opt/cascade
