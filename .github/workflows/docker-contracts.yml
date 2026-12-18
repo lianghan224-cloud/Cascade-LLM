@@ -19,7 +19,7 @@ on:
       - "DOCKER_SOURCE_LAYOUT.json"
       - ".github/workflows/docker-contracts.yml"
   push:
-    branches: [main]
+    branches: [main, "candidate/docker-quickstart-a8ae8e6"]
 
 permissions:
   contents: read
