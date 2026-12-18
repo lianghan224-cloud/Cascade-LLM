@@ -35,3 +35,4 @@ jobs:
           python tools/run_cpu_profile.py --profile paged_correctness --output /tmp/cascade-ci-paged
           python tools/run_cpu_profile.py --profile deployment --output /tmp/cascade-ci-deployment
           python tools/run_cpu_profile.py --profile kv_retirement --output /tmp/cascade-ci-kv-retirement
+          python tools/run_cpu_profile.py --profile alpha_service --output /tmp/cascade-ci-alpha-service

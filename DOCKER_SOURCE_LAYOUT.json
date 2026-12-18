@@ -873,6 +873,15 @@
     "tests/test_aligned_streaming.py": {
       "executable": false
     },
+    "tests/test_alpha_generation_timing.py": {
+      "executable": false
+    },
+    "tests/test_alpha_service_http.py": {
+      "executable": false
+    },
+    "tests/test_alpha_service_regression.py": {
+      "executable": false
+    },
     "tests/test_api_contract.py": {
       "executable": false
     },

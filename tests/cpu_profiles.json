@@ -7,9 +7,102 @@
     "dense_fake": ["test_dense_decode_execution", "test_dense_decode_validator", "test_dense_r68_lifecycle", "test_dense_side_stream_contract"],
     "lifecycle": ["test_active_tier_runtime", "test_active_tier_coordinator", "test_tiered_fences", "test_kv_lifecycle_hardening", "test_pinned_cpu_store", "test_gpu_hot_cache", "test_kv_b21_closure"],
     "deployment": ["test_docker_contracts", "test_portable_deployment"],
+    "alpha_service": ["test_batch_scheduler", "test_shared_batch_demand", "test_service_sse", "test_native_b4_short", "test_native_b2_2k_serial", "test_olmoe_service_batch", "test_alpha_service_regression", "test_alpha_generation_timing", "test_generation_timing", "test_benchmarking"],
     "kv_retirement": ["test_kv_framework_v1", "test_gather_sdpa_absolute_positions", "test_rgkv_lifecycle_transactions", "test_tiered_streaming_attention", "test_native_flash_sdpa_decode"]
   },
   "method_allowlists": {
+    "alpha_service": {
+      "test_benchmarking": [
+        "BenchmarkingTest.test_median_and_schema_round_trip",
+        "BenchmarkingTest.test_unknown_schema_is_rejected",
+        "BenchmarkingTest.test_schema_v1_is_read_with_m6_defaults",
+        "BenchmarkingTest.test_variability_reports_cv",
+        "AlphaBenchmarkTest.test_checkpoint_order_and_same_name_different_weights",
+        "AlphaBenchmarkTest.test_duplicate_current_or_baseline_never_publishes_ratio",
+        "AlphaBenchmarkTest.test_only_the_explicit_single_factor_may_vary",
+        "AlphaBenchmarkTest.test_missing_evidence_and_hardware_or_timing_mismatch",
+        "AlphaBenchmarkTest.test_checkpoint_digest_reads_content_and_detects_replacement",
+        "AlphaBenchmarkTest.test_checkpoint_identity_binds_shards_index_and_config",
+        "AlphaBenchmarkTest.test_benchmark_case_emits_comparable_observed_execution",
+        "AlphaBenchmarkTest.test_latency_stability_requires_multiple_measurements"
+      ],
+      "test_batch_scheduler": [
+        "BatchSchedulerTest.test_close_releases_active_and_queued_then_stops_runtime",
+        "BatchSchedulerTest.test_distributed_runtime_hooks_cover_admit_work_release_and_rollback",
+        "BatchSchedulerTest.test_model_token_and_context_limits_fail_before_admission",
+        "BatchSchedulerTest.test_page_reservations_and_bounded_queue",
+        "BatchSchedulerTest.test_sixteen_requests_share_one_work_item_when_budget_allows",
+        "BatchSchedulerTest.test_chunked_prefill_and_decode_rotate_fairly",
+        "BatchSchedulerTest.test_pp_token_budget_splits_legal_batch_without_cancelling_requests",
+        "BatchSchedulerTest.test_cancel_queued_and_active_requests",
+        "BatchSchedulerTest.test_model_failure_cancels_selected_request",
+        "BatchSchedulerTest.test_partial_cancel_keeps_other_request_running",
+        "BatchSchedulerTest.test_sampling_failure_cancels_selected_request",
+        "BatchSchedulerTest.test_eos_and_seed_are_per_request"
+      ],
+      "test_shared_batch_demand": [
+        "BatchDemandCPU.test_only_validated_schedules_admit_opt_in_no_default_timer",
+        "BatchDemandCPU.test_no_credit_queued_submit_is_autonomously_reaped_and_late_progresses",
+        "BatchDemandCPU.test_queued_consumer_credit_survives_older_uncredited_active_leases",
+        "BatchDemandCPU.test_all_terminal_owners_retire_even_if_attached_generator_is_paused",
+        "BatchDemandCPU.test_readiness_failure_notifies_attached_consumer_and_never_retries",
+        "BatchDemandCPU.test_real_strict_readiness_drift_after_first_tick_retires_terminal",
+        "BatchDemandCPU.test_opt_in_worker_start_failure_rolls_back_just_the_submit",
+        "BatchDemandCPU.test_credit_wait_and_actual_attention_pin_outlive_lease_and_cancel"
+      ],
+      "test_service_sse": [
+        "SSEServiceTest.test_token_stream_and_disconnect_cancel",
+        "SSEServiceTest.test_terminal_chat_and_offline_batch_share_scheduler",
+        "SSEServiceTest.test_model_error_emits_error_event_and_releases_request",
+        "SSEServiceTest.test_collect_error_releases_request",
+        "SSEServiceTest.test_terminal_retirement_bounds_history_across_many_requests",
+        "SSEServiceTest.test_cleanup_failure_keeps_terminal_error_for_every_stream",
+        "SSEServiceTest.test_background_pump_bounds_slow_client_and_advances_other_request"
+      ],
+      "test_native_b4_short": [
+        "NativeB4ShortCPU.test_exact_four_row_operands_repeated_and_causal",
+        "NativeB4ShortCPU.test_max_bytes_and_cross_row_contamination_exclusions",
+        "NativeB4ShortCPU.test_raw_width_three_is_not_a_route_before_operator_resolution",
+        "NativeB4ShortCPU.test_width_one_and_two_match_original_op_payload_exactly",
+        "NativeB4ShortCPU.test_real_scheduler_coordinator_late_join_cancel_and_no_fallback",
+        "NativeB4ShortCPU.test_four_row_stale_generation_rejected_under_real_coordinator",
+        "NativeB4ShortCLI.test_real_plan_command_without_weights_and_opt_in_negatives"
+      ],
+      "test_native_b2_2k_serial": [
+        "NativeSerialAttention.test_pair_calls_original_dense_native_with_exact_bits_and_strides",
+        "NativeSerialAttention.test_static_uses_only_dense_and_invalid_second_row_rejects_before_any_op",
+        "NativeSerialAttention.test_actual_pair_work_singletons_and_release",
+        "NativeSerialAttention.test_reduce_width_then_second_op_failure_aborts_pair_without_publication",
+        "NativeSerialAttention.test_stale_second_handle_rejected_before_first_call",
+        "NativeSerialAttentionCLI.test_serial_cli_separate_and_reports_unfused"
+      ],
+      "test_olmoe_service_batch": [
+        "OlmoeServiceBatchTest.test_plan_and_public_batch_service_share_one_kv_pool"
+      ],
+      "test_alpha_service_regression": [
+        "AlphaServiceRegressionTest.test_close_retries_only_unfinished_resource_stages",
+        "AlphaServiceRegressionTest.test_unproven_remote_release_never_replays_or_returns_pages",
+        "AlphaServiceRegressionTest.test_disconnect_retains_retry_after_quiesce_failure",
+        "AlphaServiceRegressionTest.test_background_retries_detached_cleanup_only_after_quiesce",
+        "AlphaServiceRegressionTest.test_full_buffer_remote_failure_wakes_other_streams_without_replay",
+        "AlphaServiceRegressionTest.test_rank_failure_cancels_unselected_requests_without_harming_other_replica",
+        "AlphaServiceRegressionTest.test_parallel_cancel_releases_once",
+        "AlphaServiceRegressionTest.test_decode_fault_does_not_discard_peer_tokens_or_replay_step",
+        "AlphaServiceRegressionTest.test_timing_sink_fault_never_erases_or_repeats_committed_model_work",
+        "AlphaServiceRegressionTest.test_unexpected_background_failure_wakes_all_waiters"
+      ],
+      "test_alpha_generation_timing": [
+        "AlphaGenerationTimingTest.test_cold_first_token_uses_first_delivery_for_both_finish_orders",
+        "AlphaGenerationTimingTest.test_zero_token_completion_cannot_claim_cold_first_token"
+      ],
+      "test_generation_timing": [
+        "GenerationTimingTest.test_init_wait_sample_and_complete_generation_have_distinct_boundaries",
+        "GenerationTimingTest.test_modes_are_independent_and_wait_before_new_ready_is_ttft",
+        "GenerationTimingTest.test_airllm_comparison_uses_actual_new_tokens_and_rejects_microbench",
+        "GenerationTimingTest.test_service_queue_wait_and_terminal_boundaries",
+        "GenerationTimingTest.test_shared_outer_wrapper_counts_only_real_output_and_allows_missing_ttft"
+      ]
+    },
     "kv_retirement": {
       "test_kv_framework_v1": [
         "KVFrameworkV1CPUTest.test_page_generation_rejects_stale_handle",

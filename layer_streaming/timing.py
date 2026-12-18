@@ -4,6 +4,7 @@ import hashlib
 import json
 from dataclasses import asdict
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 
 
@@ -37,6 +38,7 @@ class GenerationTiming:
         self.init_start = clock()
         self.ready_at = None
         self._cold_recorded = False
+        self._first_token_lock = Lock()
 
     def ready(self):
         if self.ready_at is not None:
@@ -82,8 +84,16 @@ class RequestTiming:
         if self.first_at is not None:
             return
         self.initialization.synchronize()
-        self.first_at = self.initialization.clock()
-        self.last_at = self.first_at
+        # Capture time and claim the initialization-wide first emission together;
+        # request completion order does not define cold start.
+        with self.initialization._first_token_lock:
+            if self.first_at is not None:
+                return
+            self.first_at = self.initialization.clock()
+            self.last_at = self.first_at
+            if not self.initialization._cold_recorded:
+                self.cold_first_token_seconds = self.first_at - self.initialization.init_start
+                self.initialization._cold_recorded = True
 
     def next_token(self):
         if self.first_at is None:
@@ -99,9 +109,6 @@ class RequestTiming:
         self.actual_new_tokens = int(actual_new_tokens)
         if self.actual_new_tokens < 0:
             raise ValueError("actual new token count must be nonnegative")
-        if self.first_at is not None and not self.initialization._cold_recorded:
-            self.cold_first_token_seconds = self.first_at - self.initialization.init_start
-            self.initialization._cold_recorded = True
         return self.as_dict()
 
     def as_dict(self):

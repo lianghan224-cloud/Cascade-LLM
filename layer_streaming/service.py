@@ -5,7 +5,7 @@ from collections import deque
 from contextlib import closing
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from queue import Empty, Full, Queue
+from queue import Empty, Queue
 import select
 from threading import Event, RLock, Thread, current_thread
 from time import perf_counter
@@ -65,6 +65,9 @@ class StreamingBatchService:
         self.generated = {}
         self.completed = set()
         self.cleanup_errors = deque(maxlen=64)
+        self._cleanup_pending = set()
+        self._cleanup_retries = {}
+        self._fatal_error = None
         self.last_request_id = None
         self.peak_batch_width = 0
         self.timing = timing
@@ -141,49 +144,105 @@ class StreamingBatchService:
             self._wake.set()
             return (request, queue) if _borrow_for_http else request
 
-    def _enqueue(self, request_id, event, value):
-        queue = self.streams.get(request_id)
-        if queue is None:
-            return
-        self._consumer_demand.discard(request_id)
+    def _cancel_scheduler_request(self, request_id):
+        """Keep scheduler ownership even when its cancellation is incomplete."""
         try:
-            queue.put_nowait((event, value))
-            if self.batch_demand_policy is not None:
-                if event == "token":
-                    self._consumer_idle_since[request_id] = self._consumer_clock()
-                else:
-                    self._consumer_idle_since.pop(request_id, None)
-            timing = self.request_timings.get(request_id)
-            if event == "token":
-                self.token_counts[request_id] += 1
-                if timing is not None:
-                    timing.next_token()
-            elif event in {"done", "error"} and timing is not None and timing.end_at is None:
-                record = timing.end(self.token_counts[request_id])
-                self.completed_timings.append((request_id, record))
-                if self.timing_sink is not None:
-                    self.timing_sink(request_id, record)
-        except Full:
-            if request_id not in self.completed:
-                try:
-                    self.scheduler.cancel(request_id)
-                except Exception as error:
-                    self.cleanup_errors.append((request_id, str(error)))
-                self.completed.add(request_id)
-            if self.batch_demand_policy is not None:
-                self._consumer_idle_since.pop(request_id, None)
+            self.scheduler.cancel(request_id)
+        except Exception as error:
+            self._cleanup_pending.add(request_id)
+            self.cleanup_errors.append((request_id, str(error)))
+            if not self._stop.is_set() and self._can_retry_cancel(request_id):
+                self._cleanup_retries.setdefault(request_id, (perf_counter() + 0.1, 0))
+                self._wake.set()
+            return error
+        self._cleanup_pending.discard(request_id)
+        self._cleanup_retries.pop(request_id, None)
+        return None
+
+    def _can_retry_cancel(self, request_id):
+        owner = getattr(self.scheduler, "owners", {}).get(request_id)
+        scheduler = self.scheduler if owner is None else self.scheduler.replicas[owner]
+        can_retry = getattr(scheduler, "can_retry_cancel", None)
+        return can_retry is not None and can_retry(request_id)
+
+    def _retry_pending_cleanup(self):
+        # A bounded backoff is only for failed proof (no release submitted).
+        # Keep exhausted requests tracked for explicit cancel/close.
+        for request_id, (deadline, attempts) in tuple(self._cleanup_retries.items()):
+            if not self._can_retry_cancel(request_id):
+                self._cleanup_retries.pop(request_id, None)
+                continue
+            if attempts >= 3 or perf_counter() < deadline:
+                continue
+            self._cleanup_retries[request_id] = (perf_counter() + 0.2 * 2**attempts, attempts + 1)
+            error = self._cancel_scheduler_request(request_id)
+            if error is not None:
+                self._check_scheduler_health(error)
+                if self._stop.is_set():
+                    return
+            elif request_id not in self.streams:
+                self._retire_request(request_id)
+        self._retire_completed_batch_streams()
+
+    def _force_error(self, request_id, error):
+        """Notify even if queue instrumentation itself is broken."""
+        queue = self.streams.get(request_id)
+        if queue is None or request_id in self.completed:
+            return
+        if queue.full():
             while True:
                 try:
                     queue.get_nowait()
                 except Empty:
                     break
-            queue.put_nowait(("error", {"error": "stream consumer exceeded event buffer"}))
-            timing = self.request_timings.get(request_id)
-            if timing is not None and timing.end_at is None:
-                record = timing.end(self.token_counts[request_id])
-                self.completed_timings.append((request_id, record))
-                if self.timing_sink is not None:
-                    self.timing_sink(request_id, record)
+        queue.put_nowait(("error", {"error": str(error)}))
+        self.completed.add(request_id)
+        self._consumer_demand.discard(request_id)
+        if self.batch_demand_policy is not None:
+            self._consumer_idle_since.pop(request_id, None)
+
+    def _enqueue(self, request_id, event, value):
+        queue = self.streams.get(request_id)
+        if queue is None or request_id in self.completed:
+            return
+        cleanup_error = None
+        if queue.full():
+            if event == "token":
+                cleanup_error = self._cancel_scheduler_request(request_id)
+                event = "error"
+                value = {"error": "stream consumer exceeded event buffer"}
+                if cleanup_error is not None:
+                    value["error"] += "; cancellation incomplete: " + str(cleanup_error)
+            elif event == "done":
+                # A done event cannot claim success after buffered tokens were lost.
+                event = "error"
+                value = {"error": "stream consumer exceeded event buffer"}
+            while True:
+                try:
+                    queue.get_nowait()
+                except Empty:
+                    break
+        self._consumer_demand.discard(request_id)
+        if self.batch_demand_policy is not None:
+            if event == "token":
+                self._consumer_idle_since[request_id] = self._consumer_clock()
+            else:
+                self._consumer_idle_since.pop(request_id, None)
+        timing = self.request_timings.get(request_id)
+        if event == "token":
+            self.token_counts[request_id] += 1
+            if timing is not None:
+                timing.next_token()
+        elif timing is not None and timing.end_at is None:
+            record = timing.end(self.token_counts[request_id])
+            self.completed_timings.append((request_id, record))
+            if self.timing_sink is not None:
+                self.timing_sink(request_id, record)
+        queue.put_nowait((event, value))
+        if event in {"done", "error"}:
+            self.completed.add(request_id)
+        if cleanup_error is not None:
+            self._check_scheduler_health(cleanup_error)
 
     def _expire_batch_consumers(self):
         # Called only under the service lock, outside model work. A credited
@@ -210,15 +269,17 @@ class StreamingBatchService:
                 self.release_stream(request_id, cancel=False)
 
     def _fail_pending_streams(self, error):
-        for request_id in self.streams:
-            if request_id in self.completed:
-                continue
-            self.completed.add(request_id)
-            try:
-                self.scheduler.cancel(request_id)
-            except Exception:
-                pass
-            self._enqueue(request_id, "error", {"error": str(error)})
+        """Fail closed; never resubmit a tick after partial delivery."""
+        self._fatal_error = str(error)
+        self._stop.set()
+        self._wake.set()
+        pending = tuple(rid for rid in self.streams if rid not in self.completed)
+        # Wake consumers before potentially blocking scheduler cleanup.
+        for request_id in pending:
+            self._force_error(request_id, error)
+        for request_id in pending:
+            if request_id not in self._cleanup_pending:
+                self._cancel_scheduler_request(request_id)
         self._retire_completed_batch_streams()
 
     @torch.inference_mode()
@@ -226,7 +287,11 @@ class StreamingBatchService:
         try:
             while not self._stop.is_set():
                 with self.lock:
-                    if not self.streams:
+                    self._retry_pending_cleanup()
+                    if self._stop.is_set():
+                        return
+                    has_cleanup = any(attempts < 3 for _, attempts in self._cleanup_retries.values())
+                    if not self.streams and not has_cleanup:
                         if self._pump_thread is current_thread():
                             self._pump_thread = None
                         return
@@ -241,12 +306,12 @@ class StreamingBatchService:
                         pending = self.scheduler.next_single_request_id() in self._consumer_demand
                     else:
                         pending = any(item not in self.completed for item in self.streams)
-                    if not pending:
-                        self._wake.clear()
-                if pending:
-                    self.pump()
-                else:
+                    self._wake.clear()
+                if not pending or not self.pump():
                     self._wake.wait(0.1)
+        except Exception as error:
+            with self.lock:
+                self._fail_pending_streams(error)
         finally:
             with self.lock:
                 if self._pump_thread is current_thread():
@@ -260,8 +325,7 @@ class StreamingBatchService:
                 try:
                     self._pump_thread.start()
                 except Exception:
-                    if self.batch_demand_policy is not None:
-                        self._pump_thread = None
+                    self._pump_thread = None
                     raise
             self._wake.set()
 
@@ -281,10 +345,20 @@ class StreamingBatchService:
         thread = self._pump_thread
         if thread is not None and thread is not current_thread():
             thread.join(timeout=2)
-        self.scheduler.close()
+        with self.lock:
+            self.scheduler.close()
+            # Finalization retries outstanding cleanup, irrespective of whether
+            # the client is still attached.
+            for request_id in tuple(self._cleanup_pending):
+                self._cleanup_pending.discard(request_id)
+                self._cleanup_retries.pop(request_id, None)
+                if request_id not in self.streams:
+                    self._retire_request(request_id)
+            self._retire_completed_batch_streams()
 
     def is_ready(self):
-        return not self._stop.is_set()
+        return (not self._stop.is_set()
+                and getattr(self.scheduler, "shutdown_state", "open") == "open")
 
     def encode_prompt(self, prompt):
         if self.tokenizer is None:
@@ -356,67 +430,116 @@ class StreamingBatchService:
 
     def cancel(self, request_id):
         with self.lock:
-            if request_id in self.streams and request_id not in self.completed:
-                try:
-                    self.scheduler.cancel(request_id)
-                finally:
+            if request_id not in self.streams or request_id in self.completed:
+                # Explicit cancellation can retry cleanup without publishing a
+                # second terminal event. HTTP finalizers do not take this path.
+                if request_id in self._cleanup_pending:
+                    error = self._cancel_scheduler_request(request_id)
+                    if error is not None:
+                        self._check_scheduler_health(error)
+                        raise error
+                    if request_id not in self.streams:
+                        self._retire_request(request_id)
+                return
+            error = self._cancel_scheduler_request(request_id)
+            try:
+                if error is None:
                     self._enqueue(request_id, "done", {"status": "cancelled"})
-                    self.completed.add(request_id)
-                    self._wake.set()
+                else:
+                    self._enqueue(request_id, "error",
+                                  {"error": "cancellation incomplete: " + str(error)})
+            except Exception as delivery_error:
+                self._fail_pending_streams(delivery_error)
+                raise
+            finally:
+                self._wake.set()
+            if error is not None:
+                self._check_scheduler_health(error)
+                raise error
+
+    def _check_scheduler_health(self, error):
+        if getattr(self.scheduler, "shutdown_state", "open") == "close_failed":
+            self._fail_pending_streams(error)
 
     def pump(self):
         with self.lock:
             if self._stop.is_set():
                 return
             try:
-                if self.batch_demand_policy is not None:
-                    self._expire_batch_consumers()
-                    demand = frozenset(self._consumer_demand)
-                    if not self.scheduler.has_consumer_work(demand):
-                        return
-                    result = self.scheduler.step(consumer_demand=demand)
-                else:
-                    if (self.pull_delivery
-                            and self.scheduler.next_single_request_id() not in self._consumer_demand):
-                        return
-                    result = self.scheduler.step()
+                self._retry_pending_cleanup()
+                if not self._stop.is_set():
+                    return self._pump_once()
             except Exception as error:
                 self._fail_pending_streams(error)
+
+    def _pump_once(self):
+        if self.batch_demand_policy is not None:
+            self._expire_batch_consumers()
+            if self._stop.is_set():
                 return
-            emitted = getattr(result, "emitted", result)
-            self.peak_batch_width = max(self.peak_batch_width, len(emitted))
-            failures = getattr(result, "failures", {})
-            for request_id, token in emitted.items():
-                queue = self.streams.get(request_id)
-                if queue is not None and token is not None:
-                    value = {"request_id": request_id, "token_id": token}
-                    if self.tokenizer is not None:
-                        self.generated[request_id].append(int(token))
+            demand = frozenset(self._consumer_demand)
+            if not self.scheduler.has_consumer_work(demand):
+                return
+            result = self.scheduler.step(consumer_demand=demand)
+        else:
+            if (self.pull_delivery
+                    and self.scheduler.next_single_request_id() not in self._consumer_demand):
+                return
+            result = self.scheduler.step()
+        emitted = getattr(result, "emitted", result)
+        self.peak_batch_width = max(self.peak_batch_width, len(emitted))
+        failures = getattr(result, "failures", {})
+        for request_id, token in emitted.items():
+            queue = self.streams.get(request_id)
+            if queue is not None and request_id not in self.completed and token is not None:
+                value = {"request_id": request_id, "token_id": token}
+                if self.tokenizer is not None:
+                    self.generated[request_id].append(int(token))
+                    try:
                         value["text"] = self.tokenizer.decode(
                             self.generated[request_id], skip_special_tokens=True
                         )
-                    self._enqueue(request_id, "token", value)
-            for request_id, queue in self.streams.items():
-                if request_id in self.completed:
-                    continue
-                owner = getattr(self.scheduler, "owners", {}).get(request_id)
-                if owner in failures:
-                    self._enqueue(request_id, "error", {"error": str(failures[owner])})
-                    self.completed.add(request_id)
-                    continue
-                request = getattr(self.scheduler, "requests", {}).get(request_id)
-                if request is None and owner is not None:
-                    request = self.scheduler.replicas[owner].requests.get(request_id)
-                if request is not None and request.status in {"finished", "cancelled"}:
-                    done = {"status": request.status}
-                    if request.status == "finished" and getattr(request, "generated", None):
-                        done["finish_reason"] = (
-                            "eos" if request.generated[-1] in getattr(request, "eos_token_ids", ())
-                            else "length")
-                        done["output_tokens"] = len(request.generated)
-                    self._enqueue(request_id, "done", done)
-                    self.completed.add(request_id)
-            self._retire_completed_batch_streams()
+                    except Exception as decode_error:
+                        error = self._cancel_scheduler_request(request_id)
+                        detail = "tokenizer decode failed: " + str(decode_error)
+                        if error is not None:
+                            detail += "; cancellation incomplete: " + str(error)
+                        self._enqueue(request_id, "error", {"error": detail})
+                        if error is not None:
+                            self._check_scheduler_health(error)
+                            if self._stop.is_set():
+                                return
+                        continue
+                self._enqueue(request_id, "token", value)
+                if self._stop.is_set():
+                    return
+        for request_id in tuple(self.streams):
+            if request_id in self.completed:
+                continue
+            owner = getattr(self.scheduler, "owners", {}).get(request_id)
+            if owner in failures:
+                # The replica step only cleans up its selected work. Queued and
+                # unselected active requests must not keep executing after the
+                # client has been told that this rank failed.
+                detail = str(failures[owner])
+                cleanup_error = self._cancel_scheduler_request(request_id)
+                if cleanup_error is not None:
+                    detail += "; cancellation incomplete: " + str(cleanup_error)
+                self._enqueue(request_id, "error", {"error": detail})
+                continue
+            request = getattr(self.scheduler, "requests", {}).get(request_id)
+            if request is None and owner is not None:
+                request = self.scheduler.replicas[owner].requests.get(request_id)
+            if request is not None and request.status in {"finished", "cancelled"}:
+                done = {"status": request.status}
+                if request.status == "finished" and getattr(request, "generated", None):
+                    done["finish_reason"] = (
+                        "eos" if request.generated[-1] in getattr(request, "eos_token_ids", ())
+                        else "length")
+                    done["output_tokens"] = len(request.generated)
+                self._enqueue(request_id, "done", done)
+        self._retire_completed_batch_streams()
+        return bool(emitted or failures)
 
     def events(self, request_id, *, disconnected=None, _borrowed_queue=None):
         """Yield structured events for terminal chat and offline batch callers."""
@@ -432,9 +555,15 @@ class StreamingBatchService:
                 if request_id in self._consumer_attached:
                     raise RuntimeError("batch stream already has an event consumer")
                 self._consumer_attached.add(request_id)
-        self._start_background()
         terminal = False
         try:
+            try:
+                self._start_background()
+            except Exception as error:
+                # In contrast to startup during admission, an event consumer
+                # may already be waiting on submitted service work.
+                with self.lock:
+                    self._fail_pending_streams(error)
             while True:
                 if disconnected is not None and disconnected():
                     break
@@ -466,14 +595,27 @@ class StreamingBatchService:
         finally:
             self.release_stream(request_id, cancel=not terminal)
 
+    def _retire_request(self, request_id):
+        retire = getattr(self.scheduler, "retire", None)
+        if retire is not None:
+            try:
+                retire(request_id)
+            except RuntimeError as error:
+                self._cleanup_pending.add(request_id)
+                self.cleanup_errors.append((request_id, str(error)))
+
     def release_stream(self, request_id, *, cancel=True):
-        """Idempotent disconnect cleanup, including clients lost before headers."""
+        """Detach the consumer without forgetting unfinished scheduler cleanup."""
         with self.lock:
             if request_id not in self.streams:
                 return
             try:
-                if cancel:
-                    self.cancel(request_id)
+                if cancel and request_id not in self.completed:
+                    try:
+                        self.cancel(request_id)
+                    except Exception:
+                        # cancel recorded the failure and published a terminal error.
+                        pass
             finally:
                 self.streams.pop(request_id, None)
                 self._consumer_demand.discard(request_id)
@@ -485,12 +627,8 @@ class StreamingBatchService:
                 self.request_timings.pop(request_id, None)
                 self.token_counts.pop(request_id, None)
                 self.completed.discard(request_id)
-                retire = getattr(self.scheduler, "retire", None)
-                if retire is not None:
-                    try:
-                        retire(request_id)
-                    except RuntimeError as error:
-                        self.cleanup_errors.append((request_id, str(error)))
+                if request_id not in self._cleanup_pending:
+                    self._retire_request(request_id)
 
     def stream(self, request_id, *, disconnected=None, _borrowed_queue=None):
         events = self.events(request_id, disconnected=disconnected, **(

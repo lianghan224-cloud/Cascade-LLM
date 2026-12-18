@@ -29,6 +29,8 @@ class BatchRequest:
     pending_token: int | None = None
     generated: list = field(default_factory=list)
     status: str = "queued"
+    remote_released: bool = False
+    cleanup_uncertain: str | None = None
 
     @property
     def capacity_tokens(self):
@@ -59,6 +61,10 @@ class ContinuousBatchScheduler:
         self.recent = deque(maxlen=64)
         self._lock = threading.RLock()
         self.closed = False
+        self.shutdown_state = "open"
+        self._runtime_close_error = None
+        self._remote_release_error = None
+        self._cancelling = {}
 
     def _check_schedule_limits(self):
         # Preserve legacy controls; strict schedules cannot be modified after
@@ -70,7 +76,7 @@ class ContinuousBatchScheduler:
 
     def submit(self, request_id, prompt_tokens, sampling=None, eos_token_ids=(), seed=0):
         with self._lock:
-            if self.closed:
+            if self.shutdown_state != "open":
                 raise RuntimeError("batch scheduler is closed")
             self._check_schedule_limits()
             request_id = int(request_id)
@@ -140,7 +146,8 @@ class ContinuousBatchScheduler:
         pool = self.kv_runtime.page_pool
         unallocated = sum(
             pages_for_tokens(item.capacity_tokens, self.kv_runtime.page_size)
-            - len(item.state.block_table.handles) for item in self.active
+            - len(item.state.block_table.handles)
+            for item in (*self.active, *self._cancelling.values())
         )
         return decide_admission(head.capacity_tokens, self.kv_runtime.page_size,
                                 pool.free_pages, pool.reserved_free_pages + unallocated)
@@ -150,23 +157,23 @@ class ContinuousBatchScheduler:
         with self._lock:
             self._validate_consumer_demand(eligible)
             self._check_schedule_limits()
-            if self.closed or not eligible:
+            if self.shutdown_state != "open" or not eligible:
                 return False
             if any(item.request_id in eligible for item in self.active):
                 return True
             head = self._demanded_head(eligible)
-            return (head is not None and len(self.active) < self.max_active
+            return (head is not None and len(self.active) + len(self._cancelling) < self.max_active
                     and self._admission_decision(head).admitted)
 
     def admit(self, *, consumer_demand=None):
         with self._lock:
-            if self.closed:
+            if self.shutdown_state != "open":
                 raise RuntimeError("batch scheduler is closed")
             self._check_schedule_limits()
             admitted = []
             if consumer_demand is not None:
                 self._validate_consumer_demand(consumer_demand)
-            while self.queued and len(self.active) < self.max_active:
+            while self.queued and len(self.active) + len(self._cancelling) < self.max_active:
                 head = (self.queued[0] if consumer_demand is None
                         else self._demanded_head(consumer_demand))
                 if head is None or not self._admission_decision(head).admitted:
@@ -196,24 +203,55 @@ class ContinuousBatchScheduler:
             request = self.requests[int(request_id)]
             if request.status == "queued":
                 self.queued.remove(request)
-            elif request.status == "active":
-                remote_release = getattr(self.model_runtime, "release_request", None)
-                remote_error = None
-                if remote_release is not None:
-                    try:
-                        remote_release(request.request_id)
-                    except BaseException as error:
-                        remote_error = error
-                self.kv_runtime.quiesce()
-                self.kv_runtime.release(request.state)
-                self.active.remove(request)
                 request.status = "cancelled"
-                if remote_error is not None:
-                    raise remote_error
-            else:
                 return request
+            if request.status == "active":
+                self.active.remove(request)
+                request.status = "cancelling"
+                self._cancelling[request.request_id] = request
+            if request.status != "cancelling":
+                return request
+            if request.cleanup_uncertain is not None:
+                raise RuntimeError("request cleanup outcome is unproven: " + request.cleanup_uncertain)
+
+            remote_release = getattr(self.model_runtime, "release_request", None)
+            if (remote_release is not None and not request.remote_released
+                    and self._remote_release_error is not None):
+                raise RuntimeError("remote release channel is unproven: " + self._remote_release_error)
+
+            # Nothing is released while completion of prior device work is unknown.
+            # A failed quiesce has not submitted either release and can be retried.
+            self.kv_runtime.quiesce()
+            if remote_release is not None and not request.remote_released:
+                try:
+                    remote_release(request.request_id)
+                except BaseException as error:
+                    # Sending another release after an uncertain ACK can repeat a
+                    # committed operation. The transport lacks a retry receipt.
+                    request.cleanup_uncertain = str(error)
+                    self._remote_release_error = str(error)
+                    if self.shutdown_state == "open":
+                        self.shutdown_state = "close_failed"
+                    raise
+                request.remote_released = True
+            try:
+                self.kv_runtime.release(request.state)
+            except BaseException as error:
+                # A partial local release is not known to be restartable.
+                request.cleanup_uncertain = str(error)
+                if self.shutdown_state == "open":
+                    self.shutdown_state = "close_failed"
+                raise
             request.status = "cancelled"
+            self._cancelling.pop(request.request_id)
             return request
+
+    def can_retry_cancel(self, request_id):
+        """True only before an incomplete release with an uncertain outcome."""
+        with self._lock:
+            request = self._cancelling.get(int(request_id))
+            return (request is not None and request.cleanup_uncertain is None
+                    and self._remote_release_error is None)
 
     def retire(self, request_id):
         """Forget a terminal request after its consumer has read done/error."""
@@ -235,22 +273,34 @@ class ContinuousBatchScheduler:
         with self._lock:
             if self.closed:
                 return
-            self.closed = True
+            if self.shutdown_state == "closing":
+                raise RuntimeError("batch shutdown is already in progress")
+            self.shutdown_state = "closing"
             errors = []
             for request in tuple(self.requests.values()):
-                if request.status in {"queued", "active"}:
+                if request.status in {"queued", "active", "cancelling"}:
                     try:
                         self.cancel(request.request_id)
                     except BaseException as error:
                         errors.append(error)
-            closer = getattr(self.model_runtime, "close", None)
-            if closer is not None:
-                try:
-                    closer()
-                except BaseException as error:
-                    errors.append(error)
+            # Do not close a runtime that still owns a live or unproven request.
+            if not errors:
+                closer = getattr(self.model_runtime, "close", None)
+                if self._runtime_close_error is not None:
+                    errors.append(RuntimeError("runtime close outcome is unproven: " + self._runtime_close_error))
+                elif closer is not None:
+                    try:
+                        closer()
+                    except BaseException as error:
+                        self._runtime_close_error = str(error)
+                        errors.append(error)
             if errors:
-                raise RuntimeError("batch shutdown failed") from errors[0]
+                self.shutdown_state = "close_failed"
+                error = RuntimeError("batch shutdown failed")
+                error.kv_cleanup_errors = tuple(errors)
+                raise error from errors[0]
+            self.closed = True
+            self.shutdown_state = "closed"
 
     def _cancel_failed(self, chosen, error):
         for item in chosen:
@@ -264,7 +314,7 @@ class ContinuousBatchScheduler:
 
     def step(self, *, consumer_demand=None):
         with self._lock:
-            if self.closed:
+            if self.shutdown_state != "open":
                 raise RuntimeError("batch scheduler is closed")
             if consumer_demand is None:
                 self.admit()

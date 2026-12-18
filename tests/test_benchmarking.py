@@ -1,4 +1,11 @@
 import json
+from contextlib import nullcontext
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 import unittest
 
 from layer_streaming import (
@@ -145,6 +152,186 @@ class BenchmarkingTest(unittest.TestCase):
             result["decode_ms_per_token"]["coefficient_of_variation"],
             0.0,
         )
+
+
+class AlphaBenchmarkTest(unittest.TestCase):
+    def setUp(self):
+        self.case = BenchmarkCase(
+            checkpoint="/models/local", checkpoint_weights_sha256="a" * 64,
+            model_config_sha256="b" * 64, weight_format="bf16",
+            backend_requested="bf16_linear", granularity="matrix_group",
+            weight_store="pinned_staging", vocab_mode="streamed", slot_count=2,
+            prefetch_depth=2, prefill_tokens=8, decode_tokens=16)
+        self.identity = {
+            "kv_block_size": 16, "vocab_chunk_bytes": 4 << 20,
+            "policy": {"vocab_chunk_bytes": 4 << 20}, "placement": {"resident": 0},
+            "attention_execution": {"total_calls": 1, "decisions": ["native"]},
+            "backend_phase_plan": {"decode": "bf16_linear"},
+            "measurement": {"batch": 1, "warmup": 2, "repeats": 2}, "synthetic": False,
+            "provider": {"name": "none"}, "source_sha256": "c" * 64,
+        }
+        self.environment = {name: "fixture" for name in (
+            "platform", "cpu", "host_memory_limit_bytes", "gpu", "physical_gpu", "driver",
+            "torch", "cuda", "python", "runtime_features", "dependencies")}
+
+    def result(self, value=100, case=None, **identity_changes):
+        return BenchmarkResult(
+            case or self.case, "ok", None, ("bf16_linear",), (),
+            (metrics(value), metrics(value)), metrics(value),
+            comparison_identity={**self.identity, **identity_changes})
+
+    def report(self, *rows):
+        return BenchmarkSuiteReport(BENCHMARK_REPORT_SCHEMA_VERSION, False, {}, {},
+                                    rows, comparison_environment=self.environment).as_dict()
+
+    def compare(self, current, baseline, **kwargs):
+        from layer_streaming.benchmarking import compare_benchmark_reports
+        return compare_benchmark_reports(current, baseline, **kwargs)
+
+    def test_checkpoint_order_and_same_name_different_weights(self):
+        first = self.result()
+        other = self.result(200, case=replace(self.case, checkpoint_weights_sha256="e" * 64))
+        self.assertNotEqual(first.case.case_id, other.case.case_id)
+        payload = self.report(first)
+        rows = [self.compare(payload, self.report(*order))[0]
+                for order in ((first, other), (other, first))]
+        self.assertEqual(*rows)
+        self.assertEqual(rows[0]["metrics"]["ttft_ms"]["change_ratio"], 0.0)
+        relocated = self.result(case=replace(self.case, checkpoint="/other/root"))
+        self.assertEqual(self.compare(self.report(relocated), payload)[0]["status"], "comparable")
+
+    def test_duplicate_current_or_baseline_never_publishes_ratio(self):
+        a, b = self.result(100), self.result(200)
+        for left, right, reason in (
+            ((a,), (a, b), "duplicate_or_ambiguous_baseline_key"),
+            ((a,), (b, a), "duplicate_or_ambiguous_baseline_key"),
+            ((a, b), (a,), "duplicate_or_ambiguous_current_key"),
+        ):
+            with self.subTest(reason=reason):
+                for row in self.compare(self.report(*left), self.report(*right)):
+                    self.assertEqual(row["reason"], reason)
+                    self.assertNotIn("metrics", row)
+
+    def test_only_the_explicit_single_factor_may_vary(self):
+        base = self.report(self.result())
+        case = replace(self.case, gpu_resident_weight_budget_bytes=4 << 30)
+        current = self.report(self.result(75, case, placement={"resident": 4 << 30}))
+        self.assertEqual(self.compare(current, base)[0]["status"], "incomparable")
+        factor = "gpu_resident_weight_budget_bytes"
+        row = self.compare(current, base, factor=factor)[0]
+        self.assertEqual(row["metrics"]["ttft_ms"]["change_ratio"], -0.25)
+        self.assertEqual(row["factor_values"], {"baseline": 0, "current": 4 << 30})
+        self.assertEqual(self.compare(base, base, factor=factor)[0]["reason"],
+                         "requested_factor_did_not_change")
+        for different in (
+            self.result(case=replace(case, decode_tokens=32)),
+            self.result(case=case, kv_block_size=32),
+            self.result(case=case, attention_execution={"total_calls": 1, "decisions": ["other"]}),
+            replace(self.result(case=case), actual_backends=("other",)),
+        ):
+            self.assertEqual(self.compare(self.report(different), base, factor=factor)[0]["status"],
+                             "incomparable")
+
+    def test_missing_evidence_and_hardware_or_timing_mismatch(self):
+        good = self.report(self.result())
+        for key, value in (("schema_version", 2), ("ttft_ms_scope", "http_request")):
+            baseline = deepcopy(good)
+            baseline[key] = value
+            self.assertEqual(self.compare(good, baseline)[0]["reason"], "insufficient_baseline_evidence")
+        baseline = deepcopy(good)
+        baseline["comparison_environment"]["gpu"] = "other"
+        self.assertEqual(self.compare(good, baseline)[0]["reason"], "no_compatible_baseline")
+        baseline = deepcopy(good)
+        del baseline["results"][0]["case"]["checkpoint_weights_sha256"]
+        self.assertEqual(self.compare(good, baseline)[0]["reason"], "insufficient_baseline_evidence")
+
+    def test_checkpoint_digest_reads_content_and_detects_replacement(self):
+        from layer_streaming.benchmarking import BenchmarkCheckpointIdentity
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config.json").write_text("{}")
+            path = root / "model.safetensors"
+            path.write_bytes(b"same length x")
+            before = BenchmarkCheckpointIdentity.capture(root)
+            before.verify_unchanged()
+            (root / "new").write_bytes(b"same length y")
+            (root / "new").replace(path)
+            after = BenchmarkCheckpointIdentity.capture(root)
+            self.assertNotEqual(before.weights_sha256, after.weights_sha256)
+            self.assertEqual(before.model_config_sha256, after.model_config_sha256)
+            with self.assertRaisesRegex(ValueError, "checkpoint changed"):
+                before.verify_unchanged()
+
+    def test_checkpoint_identity_binds_shards_index_and_config(self):
+        from layer_streaming.benchmarking import BenchmarkCheckpointIdentity
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = root / "config.json"
+            cfg.write_text("{}")
+            for shard, payload in (("one.safetensors", b"x"), ("two.safetensors", b"y")):
+                (root / shard).write_bytes(payload)
+            idx = root / "model.safetensors.index.json"
+            idx.write_text('{"weight_map":{"a":"one.safetensors","b":"two.safetensors"}}')
+            first = BenchmarkCheckpointIdentity.capture(root)
+            idx.write_text('{"weight_map":{"b":"two.safetensors","a":"one.safetensors"}}')
+            same = BenchmarkCheckpointIdentity.capture(root)
+            self.assertEqual(first.weights_sha256, same.weights_sha256)
+            idx.write_text('{"weight_map":{"a":"two.safetensors","b":"one.safetensors"}}')
+            cfg.write_text('{"changed":true}')
+            other = BenchmarkCheckpointIdentity.capture(root)
+            self.assertNotEqual(first.weights_sha256, other.weights_sha256)
+            self.assertNotEqual(first.model_config_sha256, other.model_config_sha256)
+
+    def test_benchmark_case_emits_comparable_observed_execution(self):
+        from tools import benchmark
+
+        args = SimpleNamespace(
+            vocab_chunk_mib=4, _option_sources={}, device="cuda:0",
+            prefill_tokens=8, decode_tokens=16, kv_block_size=16,
+            ignore_memlock_limit=False, warmup=0, repeats=2,
+            _synthetic_checkpoint=False, _provider_identity={"name": "none"},
+            _source_sha256="c" * 64)
+        config = SimpleNamespace(model_type="llama", vocab_size=128, num_hidden_layers=1,
+                                 num_attention_heads=2, num_key_value_heads=1)
+        adapter = Mock()
+        adapter.validate_checkpoint.return_value.ok = True
+        adapter.build_geometry.return_value.head_dim = 8
+        manager = Mock(page_size=16)
+        observed = {"total_calls": 2, "decisions": [{"selected": "generic_cuda", "count": 2}]}
+        manager.dispatcher.routing_summary.return_value = observed
+        peak = metrics(10)
+        with patch.multiple(
+            benchmark, build_static_transformer_placement=Mock(),
+            build_backend_phase_plan=Mock(), MemoryPlanner=Mock(),
+            open_dense_streaming_resources=Mock(),
+            PagedKVRuntime=Mock(return_value=nullcontext(manager)), compute_dtype=Mock(),
+            execute_request=Mock(return_value=([{"backends": ["bf16_linear"]}], [], 10, [10])),
+            make_metrics=Mock(return_value=peak),
+        ), patch.object(benchmark, "effective_policy_report",
+                        return_value={"values": {"vocab_chunk_bytes": 4 << 20}}), patch.object(
+            benchmark, "resource_config", return_value={},
+        ), patch.object(benchmark, "resolve_execution_policy",
+                        return_value=SimpleNamespace(vocab_chunk_bytes=4 << 20)), patch.object(
+            benchmark.torch.cuda, "synchronize",
+        ), patch.object(benchmark.torch.cuda, "reset_peak_memory_stats"):
+            benchmark.build_backend_phase_plan.return_value.as_dict.return_value = {"decode": "bf16_linear"}
+            benchmark.build_static_transformer_placement.return_value.as_dict.return_value = {"budget_bytes": 0}
+            result = benchmark.benchmark_case(self.case, config, adapter, args)
+        self.assertEqual(result.status, "ok", result.skip_reason)
+        self.assertEqual(result.comparison_identity["attention_execution"], observed)
+        self.assertEqual(result.comparison_identity["kv_block_size"], 16)
+        self.assertEqual(self.compare(self.report(result), self.report(result))[0]["status"], "comparable")
+
+    def test_latency_stability_requires_multiple_measurements(self):
+        from layer_streaming.benchmarking import summarize_variability
+        for observations in ((), (metrics(10),)):
+            summary = summarize_variability(observations)
+            self.assertEqual(summary["status"], "insufficient_samples")
+            self.assertIsNone(summary["stable"])
+            self.assertIsNone(summary["max_latency_cv"])
+            self.assertIsNone(summary["metrics"]["ttft_ms"]["stddev"])
+        self.assertIs(summarize_variability((metrics(10), metrics(10)))["stable"], True)
+        self.assertIs(summarize_variability((metrics(10), metrics(20)))["stable"], False)
 
 
 if __name__ == "__main__":

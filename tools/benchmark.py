@@ -3,14 +3,19 @@
 
 import argparse
 from contextlib import ExitStack
+import ctypes
 from dataclasses import replace
 import itertools
+from importlib.metadata import PackageNotFoundError, version
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import sys
+import subprocess
 import time
+import uuid
 
 import torch
 
@@ -37,8 +42,12 @@ from layer_streaming import (  # noqa: E402
     build_static_transformer_placement,
     hardware_metadata,
     median_metrics,
-    metric_variability,
 )
+from layer_streaming.benchmarking import (  # noqa: E402
+    COMPARISON_FACTORS, BenchmarkCheckpointIdentity, _stream_sha256,
+    compare_benchmark_reports, comparison_fingerprint, summarize_variability,
+)
+from layer_streaming.checkpoint import _unique_json_object  # noqa: E402
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
 from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
@@ -156,6 +165,10 @@ def parse_args():
         "--baseline",
         type=Path,
         help="Optional prior benchmark JSON used for automatic deltas.",
+    )
+    parser.add_argument(
+        "--baseline-factor", choices=COMPARISON_FACTORS,
+        help="Permit precisely this one experimental factor to differ from the baseline.",
     )
     parser.add_argument(
         "--ignore-memlock-limit",
@@ -530,6 +543,7 @@ def benchmark_case(case, config, adapter, args):
             median=None,
         )
     samples = []
+    comparisons = {}
     actual_backends = set()
     fallback_backends = set()
     timing = GenerationTiming(resource_config(
@@ -607,6 +621,20 @@ def benchmark_case(case, config, adapter, args):
                     fallback_backends.update(
                         profile.get("fallback_backends", ())
                     )
+            comparisons = {
+                "kv_block_size": manager.page_size,
+                "vocab_chunk_bytes": policy.vocab_chunk_bytes,
+                "policy": effective_policy_report(policy, {})["values"],
+                "attention_execution": manager.dispatcher.routing_summary(),
+                "backend_phase_plan": backend_phase_plan.as_dict(),
+                "placement": placement.as_dict(),
+                "measurement": {"warmup": args.warmup, "repeats": args.repeats,
+                                "batch": 1, "top_k": min(10, config.vocab_size),
+                                "ignore_memlock_limit": args.ignore_memlock_limit},
+                "synthetic": args._synthetic_checkpoint,
+                "provider": args._provider_identity,
+                "source_sha256": args._source_sha256,
+            }
         if actual_backends != {case.backend_requested}:
             raise RuntimeError(
                 "requested backend {}, actual backends {}".format(
@@ -624,11 +652,6 @@ def benchmark_case(case, config, adapter, args):
             median=median_metrics(samples),
             initialization=timing.initialization(),
         )
-    variability = metric_variability(samples)
-    latency_cv = max(
-        variability["ttft_ms"]["coefficient_of_variation"],
-        variability["decode_ms_per_token"]["coefficient_of_variation"],
-    )
     return BenchmarkResult(
         case=case,
         status="ok",
@@ -638,68 +661,120 @@ def benchmark_case(case, config, adapter, args):
         samples=tuple(samples),
         median=median_metrics(samples),
         initialization=timing.initialization(),
-        variability={
-            "metrics": variability,
-            "latency_cv_threshold": 0.05,
-            "max_latency_cv": latency_cv,
-            "stable": latency_cv < 0.05,
-        },
+        variability=summarize_variability(samples),
+        comparison_identity=comparisons,
     )
 
 
-def _baseline_key(case):
-    return (
-        case.weight_format,
-        case.backend_requested,
-        case.granularity,
-        case.weight_store,
-        case.embedding_placement,
-        case.lm_head_placement,
-        case.slot_count,
-        case.prefetch_depth,
-        case.prefill_tokens,
-        case.decode_tokens,
-    )
-
-
-def compare_to_baseline(results, baseline_path):
+def compare_to_baseline(report, baseline_path, *, factor=None):
     if baseline_path is None:
         return ()
-    payload = json.loads(baseline_path.read_text(encoding="utf-8"))
-    baseline = BenchmarkSuiteReport.from_dict(payload)
-    by_key = {
-        _baseline_key(item.case): item
-        for item in baseline.results
-        if item.status == "ok" and item.median is not None
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"),
+                          object_pairs_hook=_unique_json_object)
+    return compare_benchmark_reports(report.as_dict(), baseline, factor=factor)
+
+
+def _sha256_file(path):
+    with path.open("rb") as source:
+        return _stream_sha256(source)
+
+
+def _source_identity():
+    owned = PROJECT_ROOT / "layer_streaming"
+    sources = [Path(__file__).resolve(), *owned.rglob("*.py")]
+    return comparison_fingerprint({
+        path.relative_to(PROJECT_ROOT).as_posix(): _sha256_file(path)
+        for path in sorted(sources)
+    })
+
+
+def _read_optional(path):
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def _physical_gpu_conditions(device):
+    # Bind the query to PyTorch's selected physical card, not a potentially
+    # reordered CUDA_VISIBLE_DEVICES ordinal. Fail closed if identity is unavailable.
+    try:
+        logical = torch.device(device).index
+        if logical is None:
+            logical = torch.cuda.current_device()
+        driver_api = ctypes.CDLL("libcuda.so.1")
+        dev = ctypes.c_int()
+        driver_api.cuDeviceGet.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+        driver_api.cuDeviceGet.restype = ctypes.c_int
+        if driver_api.cuDeviceGet(ctypes.byref(dev), logical) != 0:
+            return None
+        raw = (ctypes.c_ubyte * 16)()
+        query_uuid = getattr(driver_api, "cuDeviceGetUuid_v2", None) or driver_api.cuDeviceGetUuid
+        query_uuid.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        query_uuid.restype = ctypes.c_int
+        if query_uuid(ctypes.byref(raw), dev) != 0:
+            return None
+        gpu_uuid = "GPU-" + str(uuid.UUID(bytes=bytes(raw)))
+        fields = subprocess.run(
+            ["nvidia-smi", "-i", gpu_uuid,
+             "--query-gpu=driver_version,pci.bus_id,pcie.link.gen.max,pcie.link.width.max,power.limit",
+             "--format=csv,noheader,nounits"],
+            check=True, capture_output=True, text=True, timeout=5,
+        ).stdout.strip().split(",")
+        driver, bus, gen, width, power = (field.strip() for field in fields)
+        if not driver or int(gen) <= 0 or int(width) <= 0 or not math.isfinite(float(power)):
+            return None
+        domain, slot = bus.split(":", 1)
+        pci = Path("/sys/bus/pci/devices") / (domain[-4:].lower() + ":" + slot.lower())
+        return {"uuid": gpu_uuid, "driver": driver, "pci_bus_id": bus,
+                "pcie_gen_max": int(gen), "pcie_width_max": int(width),
+                "power_limit_watts": float(power),
+                "pci_numa_node": _read_optional(pci / "numa_node") or None}
+    except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _comparison_environment(hardware, device):
+    # Include static conditions; free-memory telemetry belongs in the raw report,
+    # not the equality key. Do not claim exact compatibility if evidence is absent.
+    raw_cpu = _read_optional("/proc/cpuinfo")
+    models = sorted({line.partition(":")[2].strip() for line in raw_cpu.splitlines()
+                     if line.partition(":")[0].strip() in {"model name", "Hardware"}})
+    try:
+        host_ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        host_ram = None
+    ram_limits = [int(raw) for raw in (_read_optional("/sys/fs/cgroup/memory.max"),
+                  _read_optional("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
+                  if raw.isascii() and raw.isdigit()]
+    physical = _physical_gpu_conditions(device)
+    deps = {}
+    for name in ("transformers", "safetensors"):
+        try:
+            deps[name] = version(name)
+        except PackageNotFoundError:
+            deps[name] = None
+    return {
+        "platform": hardware.get("platform"),
+        "cpu": ({"models": models, "affinity_count": len(os.sched_getaffinity(0))}
+                if models and hasattr(os, "sched_getaffinity") else None),
+        "cpu_quota": _read_optional("/sys/fs/cgroup/cpu.max") or None,
+        "host_memory_limit_bytes": min([host_ram, *ram_limits]) if host_ram else None,
+        "gpu": ({"name": hardware["gpu_name"],
+                 "memory_bytes": hardware["gpu_total_memory_bytes"],
+                 "compute_capability": hardware["gpu_compute_capability"]}
+                if all(hardware.get(key) for key in ("gpu_name", "gpu_total_memory_bytes",
+                                                     "gpu_compute_capability")) else None),
+        "driver": physical["driver"] if physical else None,
+        "physical_gpu": physical,
+        "torch": hardware.get("torch"),
+        "cuda": hardware.get("cuda_runtime"),
+        "python": hardware.get("python"),
+        "runtime_features": hardware.get("runtime_features"),
+        "dependencies": deps if all(deps.values()) else None,
+        "torch_matmul": {"allow_tf32": torch.backends.cuda.matmul.allow_tf32,
+                         "precision": torch.get_float32_matmul_precision()},
     }
-    comparisons = []
-    for item in results:
-        previous = by_key.get(_baseline_key(item.case))
-        if previous is None or item.status != "ok" or item.median is None:
-            continue
-        metrics = {}
-        for name in (
-            "ttft_ms",
-            "decode_ms_per_token",
-            "transformer_weight_h2d_bytes_per_forward",
-            "lm_head_h2d_bytes_per_forward",
-            "gpu_peak_allocated_bytes",
-        ):
-            old = float(getattr(previous.median, name))
-            new = float(getattr(item.median, name))
-            metrics[name] = {
-                "baseline": old,
-                "current": new,
-                "change_ratio": None if old == 0.0 else new / old - 1.0,
-            }
-        comparisons.append(
-            {
-                "case_id": item.case.case_id,
-                "baseline_case_id": previous.case.case_id,
-                "metrics": metrics,
-            }
-        )
-    return tuple(comparisons)
 
 
 def main():
@@ -715,14 +790,21 @@ def main():
             raise SystemExit("--{} must be positive".format(name.replace("_", "-")))
     if args.warmup < 0 or args.vocab_chunk_mib <= 0:
         raise SystemExit("warmup must be non-negative and chunk size positive")
+    if args.baseline_factor and args.baseline is None:
+        raise SystemExit("--baseline-factor requires --baseline")
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is required for the benchmark")
+    args._provider_identity = {"name": "none"}
     if args.provider == "cutlass":
         from layer_streaming.providers.cutlass import (
             load_cutlass_w8a16_provider,
         )
 
-        load_cutlass_w8a16_provider(args.provider_library)
+        loaded = load_cutlass_w8a16_provider(args.provider_library)
+        args._provider_identity = {
+            "name": args.provider, "sha256": _sha256_file(loaded.library_path),
+        }
+    args._source_sha256 = _source_identity()
     granularities, stores, vocab_modes = preset_axes(args.preset)
     if args.weight_store is not None:
         stores = (args.weight_store,)
@@ -730,7 +812,12 @@ def main():
     synthetic_only = True
     started = time.time()
     for checkpoint in args.checkpoint:
-        config = load_local_model_config(checkpoint)
+        try:
+            identity = BenchmarkCheckpointIdentity.capture(checkpoint)
+            config = load_local_model_config(checkpoint)
+            identity.verify_unchanged()
+        except (OSError, ValueError) as error:
+            raise SystemExit("checkpoint identity unavailable: {}".format(error)) from error
         try:
             require_dense_executor(config)
         except ValueError as error:
@@ -748,9 +835,9 @@ def main():
             if args.backend == "checkpoint"
             else args.backend
         )
-        synthetic_only = synthetic_only and (
-            (checkpoint / "generation_manifest.json").is_file()
-        )
+        args._synthetic_checkpoint = (checkpoint / "generation_manifest.json").is_file()
+        synthetic_only = synthetic_only and args._synthetic_checkpoint
+        seen = set()
         for granularity, store, vocab_mode in itertools.product(
             granularities, stores, vocab_modes
         ):
@@ -771,6 +858,8 @@ def main():
             )
             case = BenchmarkCase(
                 checkpoint=str(checkpoint.resolve()),
+                checkpoint_weights_sha256=identity.weights_sha256,
+                model_config_sha256=identity.model_config_sha256,
                 weight_format=inferred.weight_format.value,
                 backend_requested=requested,
                 granularity=granularity,
@@ -786,8 +875,13 @@ def main():
                     args.gpu_resident_weight_budget
                 ),
             )
+            if case in seen:
+                continue  # Explicit placement can collapse multiple preset axes.
+            seen.add(case)
             try:
+                identity.verify_unchanged()
                 result = benchmark_case(case, config, adapter, args)
+                identity.verify_unchanged()
             except BaseException as error:
                 result = BenchmarkResult(
                     case=case,
@@ -811,10 +905,12 @@ def main():
                     ),
                 )
             )
+    hardware = hardware_metadata(args.device)
     report = BenchmarkSuiteReport(
         schema_version=BENCHMARK_REPORT_SCHEMA_VERSION,
         synthetic_only=synthetic_only,
-        hardware=hardware_metadata(args.device),
+        hardware=hardware,
+        comparison_environment=_comparison_environment(hardware, args.device),
         software={
             "python": platform.python_version(),
             "torch": torch.__version__,
@@ -828,8 +924,9 @@ def main():
             ],
         },
         results=tuple(results),
-        baseline_comparisons=compare_to_baseline(results, args.baseline),
     )
+    report = replace(report, baseline_comparisons=compare_to_baseline(
+        report, args.baseline, factor=args.baseline_factor))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(report.to_json() + "\n", encoding="utf-8")
     errors = [item for item in results if item.status == "error"]
