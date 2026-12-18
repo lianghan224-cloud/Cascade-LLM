@@ -1,55 +1,44 @@
 # Cascade-LLM
 
-Cascade-LLM is a research inference runtime with complete CPU weight arenas,
-bounded GPU transfer slots, paged KV ownership and explicit provider routing.
-It targets Llama-family models larger than available GPU memory. It is not
-production qualified. [Current status](docs/STATUS.md) is authoritative.
+A research inference runtime for workstations with more RAM than GPU memory.
+It streams model weights from CPU RAM, budgets GPU staging and paged KV
+separately, and can reuse staged weights across requests. The multi-model V3
+build is a **test candidate**, not a production release.
 
-## Start here
+## Get started
 
-- [Architecture and module map](docs/ARCHITECTURE_FINAL.md)
-- [Source merge and experimental boundaries](docs/SOURCE_MERGE_REPORT.md)
-- [Actual CPU test results](docs/TEST_STATUS_REPORT.md)
-- [Docker deployment](deployment/docker/README.md)
-- [Cleanup and recovery](docs/PROJECT_CLEANUP_REPORT.md)
-
-Python 3.10 is the tested baseline. The GPU dependency lock fixes Torch
-2.4.1+cu121 and Transformers 4.45.2. `requirements.cpu.lock` is the intentional
-CPU test variant; the GPU lock lives at `deployment/docker/requirements.lock`.
-
-## CPU development
-
-Use the existing environment or follow `scripts/bootstrap_server.sh`.
-CPU verification is explicit, offline and denies real CUDA boundaries:
+Use Python 3.10 and the pinned dependencies. For the CPU development
+environment, follow the [development guide](docs/DEVELOPMENT_GUIDE.md).
+With the dependencies installed:
 
 ```bash
-.venv/bin/python tools/run_cpu_profile.py --profile basic --output /tmp/cascade-basic-NEW
-.venv/bin/python tools/run_cpu_profile.py --profile dense_fake --output /tmp/cascade-dense-NEW
+python -m pip install --no-deps --no-build-isolation -e .
+cascade --help
 ```
 
-Every output directory must be new. `dense_fake` is CPU/Fake CUDA evidence.
-Profiles and exclusions are listed in `tests/cpu_profiles.json`; logs retain
-actual test IDs, source paths, hashes, PIDs, exits and skips. Whole-tree discovery
-is not the default verification command.
+For an isolated CUDA container, see the [Docker guide](deployment/docker/README.md).
+Keep model files, datasets, and raw benchmark evidence outside the image.
 
-## Target GPU server
+## What was tested
 
-Configure host Docker/NVIDIA Container Toolkit, model/data mounts and an
-authorized physical UUID. Then follow [deployment instructions](deployment/docker/README.md).
-Models, datasets, caches and raw experiment reports stay outside the image.
+The opt-in unified scheduler has single-RTX-3090 BF16 evidence for
+**Llama 3.1 8B B2 at ~2K**, **Qwen3-8B short B1/B2/B4** and
+**OLMoE-1B-7B-0924 short B2**. These are specific fixtures, not every
+configuration. See [current status](docs/STATUS.md) for scope and the
+[profile guide](docs/CONTINUOUS_BATCHING.md) for commands and limits.
 
-R6.8 Dense is integrated but opt-in via `--experimental-dense-decode`; the
-normal smoke leaves it off. `--kv-selection dense` means all-page selection,
-not proof of a completed Dense fast-path kernel. CUDA/model/numerical and
-performance qualifications remain independent.
+Budget host RAM for weights and pinned staging; budget VRAM separately for
+weight slots, KV pages, activations, the output head and attention workspace.
+The 8B results do not qualify 70B, B8, or weights exceeding the whole card.
+Default routing remains unchanged; the explicit phased path does not
+retry on a different backend. Generic CUDA has not passed the strict HF gate.
 
-Historical raw results were moved intact to a verified external archive;
-see [archive index](docs/HISTORY_ARCHIVE_INDEX.md). Dated diagnostics are
-historical evidence and not default execution recipes.
+## Documentation
 
-## License
+- [Architecture](docs/ARCHITECTURE_FINAL.md) and [documentation index](docs/README.md)
+- [Status](docs/STATUS.md), [numerical evidence](docs/NUMERICAL_ACCURACY.md)
+  and [validation queue](docs/VALIDATION_QUEUE.md)
+- [Third-party notices](docs/THIRD_PARTY_NOTICES.md) and [release checklist](docs/OPEN_SOURCE_READINESS.md)
 
-No repository LICENSE has been selected by the maintainer. See
-[release checklist](docs/OPEN_SOURCE_READINESS.md) and
-[third-party notices](docs/THIRD_PARTY_NOTICES.md). Do not infer permission to
-redistribute code or gated model weights from the deployment materials.
+No repository license has been selected by the maintainer. Do not infer
+permission to redistribute code or gated model weights.

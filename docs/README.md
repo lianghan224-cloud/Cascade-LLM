@@ -4,7 +4,9 @@
 
 | Purpose | Entry | Status |
 | --- | --- | --- |
-| Current capabilities | [Status](STATUS.md) | Single source of current support and qualification state. |
+| Current capabilities | [Status](STATUS.md) | Current verified scope and qualification state. |
+| Continuous batching | [Experimental profiles](CONTINUOUS_BATCHING.md) | Unified scheduler, bounded opt-in profiles. |
+| Numerical gates | [Numerical accuracy](NUMERICAL_ACCURACY.md) | Frozen comparisons and known limitations. |
 | Public CLI | `cascade` (`run`, `chat`, `validate`, `benchmark`, `serve`) | Dispatches to maintained tools in `tools/`; see `cascade --help`. `serve` is experimental. |
 | Internal validation | `tools/validate_kv_stack.py`, `tools/accept_checkpoint.py` | Development and qualification helpers; run with local fixtures first. |
 | Experimental ablation | `benchmarks/ablate_legacy_kv_cache.py` | Uses `layer_streaming.experimental.KVCacheManager` for historical comparison only. |
@@ -52,10 +54,11 @@ Date-stamped validation and implementation reports are retained as historical
 evidence only. They do not override the current architecture, status, API, or
 numerical-contract documents.
 
-## Current cleanup handoff
+## Architecture and historical handoff
 
 - [Final architecture](ARCHITECTURE_FINAL.md)
 - [Source reconciliation](SOURCE_MERGE_REPORT.md)
 - [CPU results](TEST_STATUS_REPORT.md)
 - [Cleanup and recovery](PROJECT_CLEANUP_REPORT.md)
+- [Historical evidence and retired entry points](HISTORY_ARCHIVE_INDEX.md)
 - [Canonical deployment](../deployment/docker/README.md)

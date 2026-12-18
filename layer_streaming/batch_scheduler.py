@@ -7,6 +7,7 @@ import threading
 import torch
 
 from .batch_generation import run_batch_work_item
+from .batch_schedule_compat import prepare_batch_schedule
 from .chat import SamplingConfig, select_next_token
 from .kv.allocator import decide_admission, pages_for_tokens
 from .kv.ragged_api import RaggedBatchKVCache
@@ -38,26 +39,20 @@ class ContinuousBatchScheduler:
     """Fair round-robin batch steps with full-context page reservations."""
 
     def __init__(self, kv_runtime, executor, model_runtime, *, max_queued=32,
-                 max_active=8, prefill_chunk_tokens=128, max_batch_size=8, max_context_tokens=None):
+                 max_active=8, prefill_chunk_tokens=128, max_batch_size=8, max_context_tokens=None,
+                 schedule_binding=None):
         self.kv_runtime = kv_runtime
         self.executor = executor
         self.model_runtime = model_runtime
-        self.max_queued = int(max_queued)
-        self.max_active = int(max_active)
-        self.prefill_chunk_tokens = int(prefill_chunk_tokens)
-        self.max_batch_size = int(max_batch_size)
-        if max_context_tokens is not None and (type(max_context_tokens) is not int or max_context_tokens < 2):
-            raise ValueError("max_context_tokens must be an integer >= 2")
-        self.max_context_tokens = max_context_tokens
-        self.max_work_item_tokens = getattr(model_runtime, "max_work_item_tokens", None)
-        self.max_work_item_requests = getattr(model_runtime, "max_work_item_requests", None)
-        if min(self.max_queued, self.max_active, self.prefill_chunk_tokens, self.max_batch_size) < 1:
-            raise ValueError("batch queue limits must be positive")
-        if ((self.max_work_item_tokens is not None and self.max_work_item_tokens < 1)
-                or (self.max_work_item_requests is not None and self.max_work_item_requests < 1)):
-            raise ValueError("model work item cannot fit one token and request")
-        if kv_runtime.active_tier_enabled or kv_runtime.selection.name != "dense":
-            raise ValueError("continuous batching currently requires dense GPU KV")
+        self._schedule = prepare_batch_schedule(
+            kv_runtime, executor, model_runtime, max_queued=max_queued, max_active=max_active,
+            max_batch_size=max_batch_size, prefill_chunk_tokens=prefill_chunk_tokens,
+            max_context_tokens=max_context_tokens, binding=schedule_binding,
+        )
+        (self.max_queued, self.max_active, self.max_batch_size, self.prefill_chunk_tokens,
+         self.max_context_tokens, self.max_work_item_tokens,
+         self.max_work_item_requests) = self._schedule.control_limits
+        self._prefill_streak = 0
         self.queued = deque()
         self.active = deque()
         self.requests = {}
@@ -65,16 +60,28 @@ class ContinuousBatchScheduler:
         self._lock = threading.RLock()
         self.closed = False
 
+    def _check_schedule_limits(self):
+        # Preserve legacy controls; strict schedules cannot be modified after
+        # their validated runtime was bound to the queue.
+        if self._schedule.capability.phase_separated and self._schedule.control_limits != (
+                self.max_queued, self.max_active, self.max_batch_size, self.prefill_chunk_tokens,
+                self.max_context_tokens, self.max_work_item_tokens, self.max_work_item_requests):
+            raise ValueError("strict batch scheduling limits changed after validation")
+
     def submit(self, request_id, prompt_tokens, sampling=None, eos_token_ids=(), seed=0):
         with self._lock:
             if self.closed:
                 raise RuntimeError("batch scheduler is closed")
+            self._check_schedule_limits()
             request_id = int(request_id)
             prompt = tuple(int(token) for token in prompt_tokens)
             config = SamplingConfig(**(sampling or SamplingConfig()).as_dict()).validate()
             pool = self.kv_runtime.page_pool
             if not prompt:
                 raise ValueError("batch prompt must not be empty")
+            capability = self._schedule.capability
+            if capability.phase_separated and len(prompt) > capability.full_prefill_tokens:
+                raise ValueError(capability.prompt_limit_error or "batch request exceeds model context length")
             model_config = getattr(self.executor, "config", None)
             vocab_size = getattr(model_config, "vocab_size", None)
             if vocab_size is not None and any(
@@ -119,24 +126,50 @@ class ContinuousBatchScheduler:
             head = self.active or self.queued
             return head[0].request_id if head else None
 
-    def admit(self):
+    def _validate_consumer_demand(self, eligible):
+        # A full-singleton plan already validated width one and exactly
+        # declared all legal Decode widths. No new width or mixed phase is
+        # available merely because a stream granted a credit.
+        if not self._schedule.capability.phase_separated or type(eligible) is not frozenset:
+            raise ValueError("consumer demand requires a validated phase-separated batch schedule")
+
+    def _demanded_head(self, eligible):
+        return next((item for item in self.queued if item.request_id in eligible), None)
+
+    def _admission_decision(self, head):
+        pool = self.kv_runtime.page_pool
+        unallocated = sum(
+            pages_for_tokens(item.capacity_tokens, self.kv_runtime.page_size)
+            - len(item.state.block_table.handles) for item in self.active
+        )
+        return decide_admission(head.capacity_tokens, self.kv_runtime.page_size,
+                                pool.free_pages, pool.reserved_free_pages + unallocated)
+
+    def has_consumer_work(self, eligible):
+        """Read-only snapshot; `step` repeats checks under the scheduler lock."""
+        with self._lock:
+            self._validate_consumer_demand(eligible)
+            self._check_schedule_limits()
+            if self.closed or not eligible:
+                return False
+            if any(item.request_id in eligible for item in self.active):
+                return True
+            head = self._demanded_head(eligible)
+            return (head is not None and len(self.active) < self.max_active
+                    and self._admission_decision(head).admitted)
+
+    def admit(self, *, consumer_demand=None):
         with self._lock:
             if self.closed:
                 raise RuntimeError("batch scheduler is closed")
+            self._check_schedule_limits()
             admitted = []
-            pool = self.kv_runtime.page_pool
+            if consumer_demand is not None:
+                self._validate_consumer_demand(consumer_demand)
             while self.queued and len(self.active) < self.max_active:
-                unallocated = sum(
-                    pages_for_tokens(item.capacity_tokens, self.kv_runtime.page_size)
-                    - len(item.state.block_table.handles)
-                    for item in self.active
-                )
-                head = self.queued[0]
-                decision = decide_admission(
-                    head.capacity_tokens, self.kv_runtime.page_size, pool.free_pages,
-                    pool.reserved_free_pages + unallocated,
-                )
-                if not decision.admitted:
+                head = (self.queued[0] if consumer_demand is None
+                        else self._demanded_head(consumer_demand))
+                if head is None or not self._admission_decision(head).admitted:
                     break
                 state = self.kv_runtime.create_request(
                     head.capacity_tokens, request_id=head.request_id
@@ -150,7 +183,10 @@ class ContinuousBatchScheduler:
                         raise
                 head.state = state
                 head.status = "active"
-                self.queued.popleft()
+                if consumer_demand is None:
+                    self.queued.popleft()
+                else:
+                    self.queued.remove(head)
                 self.active.append(head)
                 admitted.append(head.request_id)
             return admitted
@@ -226,20 +262,31 @@ class ContinuousBatchScheduler:
                 errors = tuple(getattr(error, "kv_cleanup_errors", ()))
                 error.kv_cleanup_errors = errors + (cleanup_error,)
 
-    def step(self):
+    def step(self, *, consumer_demand=None):
         with self._lock:
             if self.closed:
                 raise RuntimeError("batch scheduler is closed")
-            self.admit()
-            if not self.active:
+            if consumer_demand is None:
+                self.admit()
+                active = tuple(self.active)
+            else:
+                self.admit(consumer_demand=consumer_demand)
+                active = tuple(item for item in self.active if item.request_id in consumer_demand)
+            if not active:
                 return {}
-            count = min(self.max_batch_size, len(self.active))
+            count = min(self.max_batch_size, len(active))
             if self.max_work_item_requests is not None:
                 count = min(count, self.max_work_item_requests)
             if self.max_work_item_tokens is not None:
                 count = min(count, self.max_work_item_tokens)
-            chosen = [self.active[index] for index in range(count)]
-            self.active.rotate(-count)
+            chosen_indices, self._prefill_streak = self._schedule.capability.choose(
+                tuple(item.prefill_cursor < len(item.prompt) for item in active),
+                count, self._prefill_streak,
+            )
+            chosen = [active[index] for index in chosen_indices]
+            for item in chosen:
+                self.active.remove(item)
+                self.active.append(item)
             tokens = []
             positions = []
             remaining = self.max_work_item_tokens

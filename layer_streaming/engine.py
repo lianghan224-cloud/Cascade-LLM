@@ -114,7 +114,7 @@ def plan_dense_rank_budget(plan, rank, config, *, slots, page_count, page_size,
     gpu_weight = resident + transfer + workspace
     kv = ((rank.layer_stop - rank.layer_start) * page_count * page_size
           * config.num_key_value_heads
-          * (config.hidden_size // config.num_attention_heads) * 2 * 2)
+          * plan.geometry.head_dim * 2 * 2)
     activation = max_batch_tokens * config.hidden_size * 4 * 2
     if requestwise_linear:
         # Per-request linear results coexist with their packed concatenation.
@@ -154,7 +154,7 @@ class DenseRankStreamingEngine:
                  pinned_budget_bytes, host_budget_bytes=None,
                  gpu_free_bytes=None,
                  safety_margin_bytes=0, requestwise_linear=False,
-                 profile=False, logits_observer=None, numerics="native"):
+                 profile=False, logits_observer=None, numerics="native", phased_model=None):
         self.local_plan, self.budget = plan_dense_rank_budget(
             plan, rank, config, slots=slots, page_count=page_count,
             page_size=page_size, max_batch_tokens=max_batch_tokens,
@@ -165,6 +165,15 @@ class DenseRankStreamingEngine:
             requestwise_linear=requestwise_linear, numerics=numerics,
         )
         self.device = torch.device(device)
+        executor_type = Llama31DecodeExecutor
+        if phased_model is not None:
+            # Use the trusted adapter receipt, not a caller-supplied executor class.
+            from .batch_service_plan import _QualifiedModel
+            if (type(phased_model) is not _QualifiedModel or phased_model._config is not config
+                    or phased_model.device != self.device or numerics != "native" or not requestwise_linear
+                    or phased_model.dense_numerics.stream_lm_head != plan.vocab.stream_lm_head):
+                raise ValueError("phased model does not match the Dense rank and vocabulary policy")
+            executor_type = phased_model.dense_numerics.executor_type
         if self.device.type != "cuda":
             raise ValueError("DenseRankStreamingEngine requires CUDA")
         self.stack = ExitStack()
@@ -182,14 +191,13 @@ class DenseRankStreamingEngine:
                 self.stack, self.local_plan, checkpoint, self.device,
                 slots=slots, prefetch_depth=prefetch_depth,
                 embedding_staging_rows=max_batch_tokens,
-                transformer_placement=placement, allow_extra=True, profile=profile,
+                transformer_placement=placement, allow_extra=phased_model is None, profile=profile,
             )
             self.store = opened.store
             self.resident = opened.resident
             self.runtime = opened.runtime
             self.vocab_runtime = opened.vocab_runtime
             self.timings_seconds.update(opened.timings_seconds)
-            executor_type = Llama31DecodeExecutor
             if numerics == "aligned_bf16":
                 from .aligned_bf16 import AlignedLlamaBF16
                 executor_type = AlignedLlamaBF16

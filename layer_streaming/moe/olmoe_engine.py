@@ -1,6 +1,6 @@
 """Single-card OLMoE: streamed attention units and exactly routed Experts."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 import math
 from types import SimpleNamespace
@@ -72,6 +72,14 @@ def olmoe_native_attention_plan(config, policy, max_context_tokens,
     prefill_workspace = GatherSDPAPrefillBackend().estimate_workspace_shape(shape).bytes
     # Prefill and Decode are not concurrent on this one-request path.
     return kv_policy, max(backend.workspace_bytes, int(prefill_workspace))
+
+
+def phased_olmoe_workspace(service):
+    """Budget singleton full Prefill or serial Decode, whichever is larger."""
+    profile, capability = service._profile, service.capability
+    shape = PagedWorkspaceShape(1, capability.full_prefill_tokens, *profile.geometry, capability.page_size, "bf16", 2)
+    return max(service.decode_workspace_bytes, service.prefill_workspace_bytes,
+               int(service.registry.get(service.prefill).attention_backend.estimate_workspace_shape(shape).bytes))
 
 
 def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens,
@@ -179,6 +187,31 @@ class OlmoeAttentionExecutor(Llama31DecodeExecutor):
         return state
 
 
+@contextmanager
+def _borrow_phased_manager(manager, owner):
+    """The surrounding service owns the lifetime of this fresh paged manager."""
+    from ..kv.runtime import PagedKVRuntime
+
+    if type(manager) is not PagedKVRuntime:
+        raise KVUnsupportedError("phased OLMoE requires a real paged KV manager")
+    with manager._lock:
+        manager._check_open()
+        if (getattr(manager, "_phased_engine_owner", None) is not None
+                or len(manager.request_table) or manager.page_pool.allocated_pages):
+            raise KVUnsupportedError("phased KV manager already borrowed or has live requests/pages")
+        manager._phased_engine_owner = owner
+    # A failure in the body or any previously registered resource cleanup
+    # leaves the owner in place; only a fully successful close returns the lease.
+    yield manager
+    with manager._lock:
+        if getattr(manager, "_phased_engine_owner", None) is not owner:
+            raise KVUnsupportedError("phased KV owner changed before release")
+        if len(manager.request_table) or manager.page_pool.allocated_pages:
+            raise KVUnsupportedError("phased KV lease still owns requests/pages")
+        manager.quiesce()
+        manager._phased_engine_owner = None
+
+
 class OlmoeStreamingEngine:
     """One GPU: Dense attention once per layer, exact routed Expert waves."""
 
@@ -187,7 +220,7 @@ class OlmoeStreamingEngine:
                  expert_cache_bytes, gpu_budget_bytes, pinned_budget_bytes,
                  host_budget_bytes=None, safety_margin_bytes=0, kv_runtime=None,
                  diagnostic_callback=None, logits_observer=None,
-                 kv_attention_backend=None, kv_prefill_backend=None):
+                 kv_attention_backend=None, kv_prefill_backend=None, phased_service=None):
         kv_policy, attention_workspace = olmoe_native_attention_plan(
             config, policy, max_context_tokens, kv_attention_backend, kv_prefill_backend,
         )
@@ -196,6 +229,31 @@ class OlmoeStreamingEngine:
         self.device = torch.device(device)
         if self.device.type != "cuda":
             raise ValueError("OLMoE streaming engine requires CUDA")
+        self._phased_manager = None
+        if (phased_service is None and getattr(getattr(kv_runtime, "attention_backend", None),
+                                               "requires_model_schedule_binding", False)):
+            raise KVUnsupportedError("a registered phased service is required for this shared KV provider")
+        if phased_service is not None:
+            from ..batch_service_plan import _PhasedBatchService
+            from ..kv.runtime import PagedKVRuntime
+
+            if (kv_policy is not None or type(phased_service) is not _PhasedBatchService
+                    or type(kv_runtime) is not PagedKVRuntime or kv_runtime.device != self.device):
+                raise KVUnsupportedError("explicit phased OLMoE requires shared paged KV, not singleton KV")
+            model = phased_service.qualify_model(config, device=self.device, expected_adapter_type=OlmoeModelAdapter)
+            phased_service.check_registered_route(kv_runtime.dispatcher)
+            cap = phased_service.capability
+            if (kv_runtime._provider_admission is not kv_runtime.attention_backend
+                    or kv_runtime.policy.attention_backend != phased_service.decode
+                    or kv_runtime.page_size != cap.page_size or kv_runtime.page_pool.page_count
+                    - kv_runtime.page_pool.reserved_free_pages < phased_service.min_pages
+                    or max_context_tokens != cap.reservation_tokens or max_batch_tokens < cap.full_prefill_tokens
+                    or policy.quantization is not None or policy.weight_format != WeightFormat.BF16
+                    or any(x != "bfloat16" for x in (policy.embedding_dtype, policy.lm_head_dtype, policy.norm_dtype))):
+                raise KVUnsupportedError("phased OLMoE KV, workspace or weight numerics contract changed")
+            self._phased_manager = kv_runtime
+            self.max_work_item_requests = cap.decode_widths[-1]
+            attention_workspace = phased_olmoe_workspace(phased_service)
         if kv_policy is not None:
             if kv_runtime is not None:
                 raise KVUnsupportedError("OLMoE Native Flash requires its own single-request KV")
@@ -231,6 +289,8 @@ class OlmoeStreamingEngine:
         self.closed = False
         self.expert_transfer = None
         try:
+            if self._phased_manager is not None:
+                self.stack.enter_context(_borrow_phased_manager(kv_runtime, self))
             opened = open_dense_streaming_resources(
                 self.stack, self.plan, checkpoint, self.device,
                 weight_store=policy.cpu_weight_mode,
@@ -244,11 +304,14 @@ class OlmoeStreamingEngine:
             self.executor = self.stack.enter_context(OlmoeAttentionExecutor(
                 config, self.resident, vocab_runtime=self.vocab_runtime,
                 top_k=top_k, max_cache_length=max_context_tokens,
-                kv_cache=(SimpleNamespace(sequence_length=lambda: 0)
-                          if kv_runtime is not None else None),
+                kv_cache=(kv_runtime if self._phased_manager is not None else
+                          SimpleNamespace(sequence_length=lambda: 0) if kv_runtime is not None else None),
+                requestwise_linear=self._phased_manager is not None,
                 kv_policy=kv_policy, logits_observer=logits_observer,
                 **({"kv_prefill_backend": kv_prefill_backend} if kv_policy is not None else {}),
             ))
+            if self._phased_manager is not None:
+                self.schedule_binding = model.bind(kv_runtime, self.executor, self)
             residency = ExpertResidencyManager()
             for layer in range(config.num_hidden_layers):
                 for expert in range(config.num_experts):
@@ -286,6 +349,22 @@ class OlmoeStreamingEngine:
     def run(self, executor, state):
         if self.closed or executor is not self.executor:
             raise RuntimeError("OLMoE engine is closed or executor changed")
+        manager = getattr(self, "_phased_manager", None)
+        requestwise_decode = False
+        if manager is not None:
+            from ..kv.ragged_api import RaggedBatchKVCache
+
+            cache = executor.kv_cache
+            with manager._lock:
+                manager._check_open()
+                if (getattr(manager, "_phased_engine_owner", None) is not self
+                        or type(cache) is not RaggedBatchKVCache or cache.runtime is not manager):
+                    raise KVUnsupportedError("phased OLMoE work item lacks its live manager lease")
+                manager.request_table.owned_batch(cache.states)
+                if len(cache.states) > 1:
+                    if cache.query_lengths != (1,) * len(cache.states):
+                        raise KVUnsupportedError("multi-request MoE execution only accepts terminal Decode rows")
+                    requestwise_decode = True
         for layer, units in enumerate(self.attention_units):
             state = self.runtime.run_units(executor, state, units=units)
             residual = state.hidden_states
@@ -294,7 +373,8 @@ class OlmoeStreamingEngine:
                 self.resident["model.layers.{}.post_attention_layernorm.weight".format(layer)],
                 executor.config.rms_norm_eps,
             )
-            output, _router_logits = self.blocks[layer](normalized)
+            output, _router_logits = (self.blocks[layer](normalized, requestwise_decode=True)
+                                      if requestwise_decode else self.blocks[layer](normalized))
             state.hidden_states = residual.to(output.dtype) + output
             state.layer_values = {}
         return state
@@ -310,7 +390,13 @@ class OlmoeStreamingEngine:
                     self.expert_transfer.activate(ticket)
                 self.expert_transfer.compute_stream.synchronize()
                 self.expert_transfer.close()
-        finally:
+        except BaseException as error:
+            if getattr(self, "_phased_manager", None) is None:
+                self.stack.close()  # preserve the legacy single-request close protocol
+            else:
+                self.stack.__exit__(type(error), error, error.__traceback__)
+            raise
+        else:
             self.stack.close()
 
     def __enter__(self):

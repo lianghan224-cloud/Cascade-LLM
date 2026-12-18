@@ -1,6 +1,40 @@
 # Current status
 
-This is the single current capability summary. Dated reports describe their own code/device epochs; they do not override this page.
+## Unified continuous batching V3 test candidate
+
+Source inventory tested on one RTX 3090 (SM86), Torch 2.4.1+cu121:
+`d9e1f690c266ec878875ad2b74176db3aba07f6013478142569e56ce02a8d330`.
+The GitHub documentation-cleanup commit has a different source inventory;
+the runtime and test files match that V3 inventory. No new GPU qualification
+is implied by publishing or cleaning the tree.
+
+| BF16 checkpoint | Verified fixture | Not established by this result |
+|---|---|---|
+| Llama 3.1 8B | B2 at ~2K, 6/6 logits rows pass HF and match isolated B1 bitwise | Short B4 was tested at V2, not rerun at exact V3 |
+| Qwen3-8B | Short actual B1/B2/B4; 32/32 rows pass HF and match B1 bitwise; KV page crossing observed | 2K, all short inputs, or B8 |
+| OLMoE-1B-7B-0924 | Short B2; 16/16 pass HF and match B1 bitwise; 528 exact router-layer rows | B2 page crossing, B4, or arbitrary router margins |
+
+The shared scheduler handles admission, ragged KV, per-request positions,
+cancellation and resource reclamation. Model adapters declare the contract
+and own model semantics; MoE additionally owns routing/experts. Paired work
+shares staged weights. Short GQA can use packed varlen Native attention;
+Llama ~2K B2 and short OLMoE B2 make separate Native calls per request.
+There is no new global default and no automatic provider fallback on this path.
+
+- **CPU:** 107 focused V3 tests passed in the recorded validation environment.
+  Full-suite status is not all-green. Whole-matrix GPU lifecycle and PP are not qualified.
+- **Numerics:** [frozen acceptance and limits](NUMERICAL_ACCURACY.md).
+  Generic CUDA is not promoted by the Native results.
+- **Production:** not qualified. Physical backend caps are not checkpoint-bound
+  acceptance; B8, 70B, real-model HTTP cancellation with physical page reuse,
+  a Docker image from this release, and general performance remain unverified.
+- **Scope:** see [experimental profiles](CONTINUOUS_BATCHING.md),
+  [validation queue](VALIDATION_QUEUE.md) and [deployment](DEPLOYMENT_READINESS.md).
+
+## Historical R6.8 cleanup checkpoint
+
+The following records the earlier baseline; its NOT_RUN statements are not
+the status of the exact V3 fixtures above.
 
 | Capability | Current statement |
 |---|---|
@@ -17,7 +51,7 @@ This is the single current capability summary. Dated reports describe their own 
 | Docker | One default deployment/docker entry; statically checked; image NOT_BUILT, no Docker installed in PATH |
 | Production qualification | NOT_QUALIFIED |
 
-Start with [architecture](ARCHITECTURE_FINAL.md), [test status](TEST_STATUS_REPORT.md), [merge provenance](SOURCE_MERGE_REPORT.md) and [deployment](DEPLOYMENT_READINESS.md).
+For that earlier milestone, see [architecture](ARCHITECTURE_FINAL.md), [test status](TEST_STATUS_REPORT.md), [merge provenance](SOURCE_MERGE_REPORT.md) and [deployment](DEPLOYMENT_READINESS.md).
 
 The generic NVRTC provider supports only sm80/sm86/sm89/sm90 in its current code. GPU/model experiments require a separately authorized target GPU and fresh environment checks. A single request short smoke is the first target; full logits, model correctness, Dense actual hits and cleanup proof are separate gates.
 

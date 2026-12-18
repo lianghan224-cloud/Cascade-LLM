@@ -129,7 +129,7 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
             raise RuntimeError("Expert unit does not contain gate/up/down")
         return names
 
-    def forward(self, hidden_states):
+    def forward(self, hidden_states, *, requestwise_decode=False):
         shape = hidden_states.shape
         hidden = hidden_states.reshape(-1, shape[-1])
         if self.diagnostic_callback is not None:
@@ -142,7 +142,9 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
             if hidden.is_cuda:
                 hidden.record_stream(self.compute_stream)
         with torch.cuda.stream(self.compute_stream):
-            routing = self._recorded("router", lambda: self.router(hidden))
+            def route():
+                return self.router(hidden, singleton_matmuls=True) if requestwise_decode else self.router(hidden)
+            routing = self._recorded("router", route)
             if self.diagnostic_callback is not None:
                 self.diagnostic_callback(self.layer_id, "router_logits", routing.router_logits)
                 self.diagnostic_callback(self.layer_id, "expert_ids", routing.expert_ids)
@@ -166,9 +168,16 @@ class StreamingOlmoeSparseMoeBlock(nn.Module):
             ).flatten()
             expert_assignment_ids[key.expert_id] = assignment_ids
             current = dispatched.index_select(0, assignment_ids)
-            gate = F.silu(_linear(current, views[names["mlp_gate"]]))
-            up = _linear(current, views[names["mlp_up"]])
-            output = _linear(gate * up, views[names["mlp_down"]])
+            def expert_rows(rows):
+                gate = F.silu(_linear(rows, views[names["mlp_gate"]]))
+                up = _linear(rows, views[names["mlp_up"]])
+                return _linear(gate * up, views[names["mlp_down"]])
+
+            # For a true packed Q1 tick each assignment for this expert comes
+            # from a different request. Retain the B1 matmul shapes inside the
+            # existing single shared expert-weight wave.
+            output = (torch.cat([expert_rows(row) for row in current.split(1)], dim=0)
+                      if requestwise_decode and current.shape[0] > 1 else expert_rows(current))
             if self.diagnostic_callback is not None:
                 self.diagnostic_callback(self.layer_id, "expert_{}".format(key.expert_id), output)
             assignment_outputs.index_copy_(0, assignment_ids, output)

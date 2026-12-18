@@ -4,7 +4,7 @@ from .adapter import (
     ExecutionPolicy, LlamaModelAdapter, ModelGeometry, _config_bool, _config_value,
     _required_int,
 )
-from .specs import WeightSpec
+from .specs import WeightSpec, normalize_dtype
 from .llama31 import Llama31DecodeExecutor, _rms_norm
 
 
@@ -45,6 +45,39 @@ class Qwen3ModelAdapter(LlamaModelAdapter):
             tie_word_embeddings=_config_bool(config, "tie_word_embeddings"),
             hidden_act=str(_config_value(config, "hidden_act", "silu")),
         )
+
+    def declare_phased_batch_model(self, config):
+        from .attention.paged.native_flash_sdpa_b2_2k_serial import NAME as SERIAL
+        from .attention.paged.native_flash_sdpa_b4_short import NAME as SHORT4
+        from .batch_service_plan import BatchServiceModel, DenseBatchNumerics
+
+        g = self.build_geometry(config)
+        if ((g.num_hidden_layers, g.hidden_size, g.intermediate_size, g.vocab_size,
+             g.num_attention_heads, g.num_key_value_heads, g.head_dim, g.hidden_act)
+                != (36, 4096, 12288, 151936, 32, 8, 128, "silu")
+                or normalize_dtype(_config_value(config, "torch_dtype")) != "bfloat16"
+                or _config_value(config, "quantization_config") is not None or g.tie_word_embeddings
+                or tuple(_config_value(config, "architectures") or ()) != ("Qwen3ForCausalLM",)
+                or _config_value(config, "mlp_bias", False) or _config_value(config, "pretraining_tp", 1) != 1
+                or _config_value(config, "attention_dropout", 0.0) != 0.0
+                or _config_value(config, "sliding_window") is not None
+                or _config_value(config, "partial_rotary_factor", 1.0) != 1.0
+                or g.max_position_embeddings != 40960
+                or g.rope_theta != 1000000.0 or g.rms_norm_eps != 1e-6):
+            raise ValueError("phased Qwen3 requires the unquantized untied BF16 Qwen3-8B full-attention profile")
+        return BatchServiceModel(
+            (g.num_attention_heads, g.num_key_value_heads, g.head_dim), "bf16", (SERIAL, SHORT4),
+            DenseBatchNumerics(Qwen3DecodeExecutor, stream_lm_head=True, linear_backend="bf16_linear"),
+        )
+
+    def validate_phased_batch_executor(self, config, executor, *, device, kv_runtime):
+        vocab = getattr(executor, "vocab_runtime", None)
+        if (type(executor) is not Qwen3DecodeExecutor or executor.config is not config
+                or executor.kv_cache is not kv_runtime or executor.resident.device != device
+                or executor.requestwise_linear is not True
+                or getattr(vocab, "stream_lm_head", None) is not True
+                or getattr(vocab, "requestwise_projection", None) is not False):
+            raise ValueError("Qwen3 needs its exact requestwise QK-norm executor and original streamed LM-head")
 
     def enumerate_weights(self, config, index=None, policy=None):
         policy = policy or ExecutionPolicy.from_config(config)

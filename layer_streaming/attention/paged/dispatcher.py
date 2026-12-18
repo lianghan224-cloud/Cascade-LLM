@@ -221,6 +221,7 @@ class PagedAttentionDispatcher:
         else:
             use_prefill = workload.value not in supported_workloads
         prepared_prefill = None
+        prepared_decode = None
         if use_prefill:
             fallback_bundle = self.registry.get(self.prefill_provider_name)
             fallback = fallback_bundle.attention_backend
@@ -294,6 +295,10 @@ class PagedAttentionDispatcher:
                 request, phase=workload.capability_phase, workload=workload.value
             )
             self.last_decision["workload"] = workload.value
+            if getattr(provider, "phase_separated_native_b2", False):
+                prepared_decode = provider.prepare_decode(request)
+                native_tick, native_op = provider.decode_route(request)
+                self.last_decision.update(native_tick=native_tick, native_op=native_op)
         if profile is not None:
             # The legacy fallback counter still includes the configured Prefill
             # phase. There is no failover if either explicit provider raises.
@@ -301,7 +306,8 @@ class PagedAttentionDispatcher:
                 "configured_prefill" if use_prefill else "native_decode"
             )
         self._engine_invoked = True
-        result = (prepared_prefill() if prepared_prefill is not None
+        prepared = prepared_prefill if prepared_prefill is not None else prepared_decode
+        result = (prepared() if prepared is not None
                   else getattr(provider, workload.backend_method)(request))
         self._record_decision()
         return result
@@ -387,7 +393,13 @@ def default_paged_registry(load_cuda=True):
                 )
             )
             from .native_flash_sdpa import NATIVE_FLASH_SDPA_PROFILES
-            for profile in NATIVE_FLASH_SDPA_PROFILES.values():
+            from .native_flash_sdpa_b2 import NativeFlashSDPAB2DecodeBackend, NativeFlashSDPAMHASerialRowsBackend
+            from .native_flash_sdpa_b4_short import NativeFlashSDPAB4ShortBackend
+            from .native_flash_sdpa_b2_2k import NativeFlashSDPAB2_2KDecodeBackend
+            from .native_flash_sdpa_b2_2k_serial import NativeFlashSDPAB2_2KSerialAttentionBackend
+            for profile in (*NATIVE_FLASH_SDPA_PROFILES.values(),
+                            NativeFlashSDPAB2DecodeBackend, NativeFlashSDPAB4ShortBackend, NativeFlashSDPAMHASerialRowsBackend,
+                            NativeFlashSDPAB2_2KDecodeBackend, NativeFlashSDPAB2_2KSerialAttentionBackend):
                 registry.register(PagedProviderBundle(
                     name=profile.name,
                     attention_backend=profile(),

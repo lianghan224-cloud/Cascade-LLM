@@ -177,6 +177,24 @@
     "layer_streaming/attention/paged/native_flash_sdpa.py": {
       "executable": false
     },
+    "layer_streaming/attention/paged/native_flash_sdpa_b2.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/native_flash_sdpa_b2_2k_serial.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/native_flash_sdpa_b4_short.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/native_serial_rows.py": {
+      "executable": false
+    },
     "layer_streaming/attention/paged/numerical_contract.py": {
       "executable": false
     },
@@ -201,7 +219,16 @@
     "layer_streaming/batch_generation.py": {
       "executable": false
     },
+    "layer_streaming/batch_schedule.py": {
+      "executable": false
+    },
+    "layer_streaming/batch_schedule_compat.py": {
+      "executable": false
+    },
     "layer_streaming/batch_scheduler.py": {
+      "executable": false
+    },
+    "layer_streaming/batch_service_plan.py": {
       "executable": false
     },
     "layer_streaming/benchmarking.py": {
@@ -867,7 +894,13 @@
     "tests/test_backend_capability.py": {
       "executable": false
     },
+    "tests/test_batch_schedule_contract.py": {
+      "executable": false
+    },
     "tests/test_batch_scheduler.py": {
+      "executable": false
+    },
+    "tests/test_batch_service_plan.py": {
       "executable": false
     },
     "tests/test_batch_work_item.py": {
@@ -1125,6 +1158,21 @@
     "tests/test_moe_weight_objects.py": {
       "executable": false
     },
+    "tests/test_native_b2_2k.py": {
+      "executable": false
+    },
+    "tests/test_native_b2_2k_serial.py": {
+      "executable": false
+    },
+    "tests/test_native_b2_offline.py": {
+      "executable": false
+    },
+    "tests/test_native_b2_provider.py": {
+      "executable": false
+    },
+    "tests/test_native_b4_short.py": {
+      "executable": false
+    },
     "tests/test_native_flash_2k_decode.py": {
       "executable": false
     },
@@ -1158,6 +1206,9 @@
     "tests/test_olmoe_service_batch.py": {
       "executable": false
     },
+    "tests/test_olmoe_shared_decode.py": {
+      "executable": false
+    },
     "tests/test_olmoe_stream_handoff.py": {
       "executable": false
     },
@@ -1186,6 +1237,12 @@
       "executable": false
     },
     "tests/test_phase2_adapter_config_contract.py": {
+      "executable": false
+    },
+    "tests/test_phased_compact_mha.py": {
+      "executable": false
+    },
+    "tests/test_phased_qwen.py": {
       "executable": false
     },
     "tests/test_pinned_cpu_store.py": {
@@ -1341,6 +1398,9 @@
     "tests/test_service_sse.py": {
       "executable": false
     },
+    "tests/test_shared_batch_demand.py": {
+      "executable": false
+    },
     "tests/test_single_token_prefill.py": {
       "executable": false
     },
@@ -1424,9 +1484,6 @@
     },
     "tools/benchmark_rgkv_e2e.py": {
       "executable": false
-    },
-    "tools/build_kv_current_mechanism_report.py": {
-      "executable": true
     },
     "tools/build_kv_mode_report.py": {
       "executable": false

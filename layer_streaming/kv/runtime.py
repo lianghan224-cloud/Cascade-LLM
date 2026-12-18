@@ -133,6 +133,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             prefill_provider_name=prefill_backend,
         )
         self._provider_admission = validate_runtime_provider(self, allow_reference=allow_reference)
+        validate_page_capacity = getattr(self._provider_admission, "validate_page_capacity", None)
+        if validate_page_capacity is not None:
+            validate_page_capacity(self.page_count, reserved_free_pages)
         self._initialize_active_tier_state()
         self._logical_page_bytes = self._kv_logical_page_bytes()
         if self.policy.storage == KVStoragePolicy.GPU_CPU:

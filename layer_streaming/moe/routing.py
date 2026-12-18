@@ -53,14 +53,15 @@ class Router:
             return execute(hidden_states)
         return F.linear(hidden_states.to(weight.dtype), weight)
 
-    def __call__(self, hidden_states, weight=None, return_logits=True):
+    def __call__(self, hidden_states, weight=None, return_logits=True, *, singleton_matmuls=False):
         if hidden_states.ndim < 2:
             raise ValueError("hidden_states must end in [tokens, hidden]")
         weight = self.weight if weight is None else weight
         if weight is None:
             raise ValueError("Router requires a resident weight")
         hidden = hidden_states.reshape(-1, hidden_states.shape[-1])
-        logits = self._linear(hidden, weight)
+        logits = (torch.cat([self._linear(row, weight) for row in hidden.split(1)], dim=0)
+                  if singleton_matmuls and hidden.shape[0] > 1 else self._linear(hidden, weight))
         if logits.shape[-1] != self.config.num_experts:
             raise ValueError("Router output does not match num_experts")
         if not torch.isfinite(logits).all():
