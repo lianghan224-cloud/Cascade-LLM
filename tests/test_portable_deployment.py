@@ -100,7 +100,16 @@ class PortableDeploymentTest(unittest.TestCase):
 
     def test_exact_cpu_retirement_profile_has_no_implicit_module_discovery(self):
         config = json.loads((ROOT / "tests/cpu_profiles.json").read_text())
-        self.assertEqual(set(config["method_allowlists"]), {"kv_retirement"})
+        self.assertEqual(set(config["method_allowlists"]), {"kv_retirement", "alpha_service"})
+        alpha = config["method_allowlists"]["alpha_service"]
+        self.assertEqual(set(alpha), set(config["profiles"]["alpha_service"]))
+        self.assertNotIn("test_alpha_service_http", alpha)
+        for methods in alpha.values():
+            self.assertTrue(methods)
+            self.assertEqual(len(methods), len(set(methods)))
+            for method in methods:
+                self.assertRegex(method, r"^[A-Za-z_][A-Za-z_0-9]*\.test_[A-Za-z_0-9]+$")
+                self.assertNotIn("CUDATest.", method)
         selectors = config["method_allowlists"]["kv_retirement"]
         self.assertEqual(set(selectors), set(config["profiles"]["kv_retirement"]))
         all_methods = []
