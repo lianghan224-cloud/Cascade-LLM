@@ -42,8 +42,9 @@ class SSEServiceTest(unittest.TestCase):
         self.assertEqual(kv.released, [1])
         self.assertEqual(service.streams, {})
 
-        service.submit(2, [2], sampling=SamplingConfig(top_k=1, max_new_tokens=20))
         with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+            # The first stream's worker can observe the next submit immediately.
+            service.submit(2, [2], sampling=SamplingConfig(top_k=1, max_new_tokens=20))
             stream = service.stream(2)
             self.assertIn(b"event: token", next(stream))
             stream.close()

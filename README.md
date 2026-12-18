@@ -2,6 +2,16 @@
 
 Cascade-LLM 是面向**大内存、小显存 GPU 工作站**的大模型流式推理框架。模型权重常驻主机内存，执行时只把接下来需要的权重单元传到 GPU；GPU 权重槽、分页 KV 缓存和临时工作区分别预算。项目目标是让显存放不下的模型也能运行，而不是要求整套权重装进显存。当前主线是**测试候选版**，不是生产发布版。
 
+## Docker 快速开始（候选功能）
+
+需要 Linux、可运行容器的 Docker、NVIDIA 驱动与 NVIDIA Container Toolkit、合法的本地 Qwen3-8B BF16 权重，以及一张可独占的 RTX 3090。拿到已验收的固定镜像 ID 或摘要和启动脚本后，从启动包目录执行：
+
+```bash
+python3 cascade_quick.py demo --image "$IMAGE" --model /绝对路径/Qwen3-8B --gpu "$GPU_UUID"
+```
+
+`IMAGE` 填完整镜像 ID 或固定摘要，`GPU_UUID` 填获准使用的卡的完整 `GPU-...` UUID。无需仓库、pip、Llama 或数据集；此入口仅运行单请求容器内短演示，不开放宿主端口。新 Docker 路径尚未通过实镜像与真卡验收，也未发布镜像。无 GPU 可先用 `doctor` 和 `plan`；离线导入、前置检查和排错见 [Docker 快速开始](deployment/docker/README.md)。
+
 ## 工作原理
 
 - **权重流式传输。** 主机权重可通过容量受限的页锁定缓冲区暂存，也可使用全量页锁定存储。数据复制与计算可在不同 CUDA 流上重叠，事件用于协调数据就绪、槽位复用和资源清理。实际重叠程度和吞吐取决于硬件与负载。

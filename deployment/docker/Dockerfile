@@ -47,7 +47,8 @@ FROM builder AS runtime-builder
 ARG PROVIDER_BUNDLE=generic
 ARG IMAGE_TYPE=runtime
 ARG GIT_COMMIT=unverified
-RUN docker/scripts/install-provider-bundle.sh "${PROVIDER_BUNDLE}" \
+RUN (test "${GIT_COMMIT}" = unverified || printf '%s\n' "${GIT_COMMIT}" | grep -Eq '^[0-9a-f]{40}$') \
+    && docker/scripts/install-provider-bundle.sh "${PROVIDER_BUNDLE}" \
     && "${CASCADE_VENV}/bin/python" docker/scripts/generate-image-manifest.py \
       --root /opt/cascade \
       --bundle "${PROVIDER_BUNDLE}" \
@@ -73,8 +74,10 @@ ARG CUDA_VERSION
 ARG PROVIDER_ABI
 ARG EXECUTION_PLAN_SCHEMA
 ARG RUN_REPORT_SCHEMA
+ARG GIT_COMMIT=unverified
 LABEL org.opencontainers.image.title="Cascade-LLM" \
       org.opencontainers.image.version="${CASCADE_VERSION}" \
+      org.opencontainers.image.revision="${GIT_COMMIT}" \
       io.cascade-llm.torch.version="${PYTORCH_VERSION}" \
       io.cascade-llm.cuda.version="${CUDA_VERSION}" \
       io.cascade-llm.provider.abi="${PROVIDER_ABI}" \

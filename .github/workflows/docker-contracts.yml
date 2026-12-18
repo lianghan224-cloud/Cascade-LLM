@@ -21,6 +21,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   compose-and-contracts:
     runs-on: ubuntu-22.04
@@ -39,60 +42,37 @@ jobs:
 
   generic-image:
     runs-on: ubuntu-22.04
+    env:
+      CASCADE_IMAGE: cascade-llm:source-integrity-ci
     steps:
       - uses: actions/checkout@v4
-      - name: Verify source and test inventory
-        run: python3 -I deployment/docker/source_integrity.py verify --root .
-      - uses: docker/setup-buildx-action@v3
-      - name: Load centralized versions
+      - name: Build from checked-out commit without publishing
+        run: bash deployment/docker/build.sh
+      - name: Save, verify, load and start without network or source mounts
         shell: bash
         run: |
-          python3 -I - <<'PY'
-          import os, re
-          from pathlib import Path
-          keys = ("CUDA_IMAGE_VERSION", "UBUNTU_VERSION", "CASCADE_VERSION",
-                  "PYTORCH_VERSION", "CUDA_VERSION", "PROVIDER_ABI",
-                  "EXECUTION_PLAN_SCHEMA", "RUN_REPORT_SCHEMA")
-          values = {}
-          for line in Path("docker/versions.env").read_text().splitlines():
-              key, sep, val = line.partition("=")
-              if key not in keys:
-                  continue
-              if not sep or key in values or not re.fullmatch(r"[A-Za-z0-9_.+-]+", val):
-                  raise SystemExit("invalid build variable: " + key)
-              values[key] = val
-          if set(values) != set(keys):
-              raise SystemExit("missing allowed build variable")
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
-              for key in keys:
-                  output.write(key + "=" + values[key] + "\n")
-          PY
-      - name: Build generic runtime without publishing
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deployment/docker/Dockerfile
-          target: runtime
-          push: false
-          load: true
-          tags: cascade-llm:source-integrity-ci
-          build-args: |
-            CUDA_IMAGE_VERSION=${{ env.CUDA_IMAGE_VERSION }}
-            UBUNTU_VERSION=${{ env.UBUNTU_VERSION }}
-            PROVIDER_BUNDLE=generic
-            IMAGE_TYPE=runtime
-            GIT_COMMIT=${{ github.sha }}
-            CASCADE_VERSION=${{ env.CASCADE_VERSION }}
-            PYTORCH_VERSION=${{ env.PYTORCH_VERSION }}
-            CUDA_VERSION=${{ env.CUDA_VERSION }}
-            PROVIDER_ABI=${{ env.PROVIDER_ABI }}
-            EXECUTION_PLAN_SCHEMA=${{ env.EXECUTION_PLAN_SCHEMA }}
-            RUN_REPORT_SCHEMA=${{ env.RUN_REPORT_SCHEMA }}
-      - name: Smoke the verified image without GPU or network
-        run: |
-          docker run --rm --network none --read-only --no-healthcheck \
+          set -euo pipefail
+          bundle=$(mktemp -d)
+          trap 'rm -rf -- "$bundle"' EXIT
+          expected=$(docker image inspect --format '{{.Id}}' "$CASCADE_IMAGE")
+          bash deployment/docker/export_image.sh "$bundle/image.tar"
+          docker image rm "$CASCADE_IMAGE"
+          docker image inspect "$CASCADE_IMAGE" >/dev/null 2>&1 && exit 1
+          cd "$bundle"
+          export CASCADE_EXPECT_REVISION="$GITHUB_SHA"
+          bash import_image.sh --verify-only image.tar
+          bash import_image.sh image.tar
+          [[ "$(docker image inspect --format '{{.Id}}' "$CASCADE_IMAGE")" == "$expected" ]]
+          docker run --pull=never --rm --network none --read-only --no-healthcheck \
             --cap-drop ALL --security-opt no-new-privileges:true \
             --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
             --tmpfs /cache:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
             --tmpfs /results:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
-            cascade-llm:source-integrity-ci doctor --mode quick
+            "$expected" doctor --mode quick
+          python3 -I cascade_quick.py --help
+
+  # Manual GHCR publication is intentionally not enabled here. Enable a separate,
+  # approved release workflow only after this exact image's offline/GPU gates pass
+  # and its digest, dependency provenance, licenses, scan and rollback are recorded.
+  # Do not rebuild the tested artifact in a publish job or grant this workflow
+  # packages: write; release the same verified artifact by digest.
