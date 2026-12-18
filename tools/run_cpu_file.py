@@ -1,7 +1,7 @@
 """Guarded explicit-file CPU runner; never use this as CUDA qualification."""
 import argparse,datetime,hashlib,importlib.util,json,os,socket,sys,threading,time,traceback,unittest
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('module');p.add_argument('--out',required=True);p.add_argument('--collect-only',action='store_true');args=p.parse_args();out=Path(args.out);out.mkdir(exist_ok=False)
+p=argparse.ArgumentParser();p.add_argument('module');p.add_argument('--out',required=True);p.add_argument('--collect-only',action='store_true');p.add_argument('--method',action='append',default=[]);args=p.parse_args();out=Path(args.out);out.mkdir(exist_ok=False)
 repo=Path(__file__).resolve().parents[1];test=repo/'tests'/(args.module+'.py');assert test.is_file() and test.parent==repo/'tests'
 assert os.environ['CUDA_VISIBLE_DEVICES']=='-1';assert os.environ['PYTHONDONTWRITEBYTECODE']=='1';assert os.environ['PYTHONPATH']==str(repo)
 sys.path.insert(0,str(repo));violations=[];codes={};current=None;production_calls={};source_hashes={};trace_truncated=False
@@ -46,7 +46,18 @@ try:
   if hasattr(torch._C,name):setattr(torch._C,name,blocker(name))
  sys.addaudithook(audit);sys.setprofile(profile);threading.setprofile(profile)
  name='tests.'+args.module;spec=importlib.util.spec_from_file_location(name,test);module=importlib.util.module_from_spec(spec);sys.modules[name]=module;spec.loader.exec_module(module)
- suite=unittest.defaultTestLoader.loadTestsFromModule(module)
+ if args.method:
+  assert len(args.method)==len(set(args.method)), "Duplicate method selector"
+  suite=unittest.TestSuite()
+  for selector in args.method:
+   class_name,sep,method_name=selector.partition('.')
+   assert sep and class_name.isidentifier() and method_name.isidentifier() and method_name.startswith('test_'), selector
+   cls=vars(module).get(class_name)
+   assert isinstance(cls,type) and issubclass(cls,unittest.TestCase) and cls.__module__==name, selector
+   assert callable(vars(cls).get(method_name)), selector
+   suite.addTest(cls(method_name))
+ else:
+  suite=unittest.defaultTestLoader.loadTestsFromModule(module)
  def flat(s):
   for x in s:
    if isinstance(x,unittest.TestSuite):yield from flat(x)

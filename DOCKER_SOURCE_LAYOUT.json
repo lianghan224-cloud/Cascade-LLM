@@ -18,9 +18,6 @@
     "benchmarks/README.md": {
       "executable": false
     },
-    "benchmarks/ablate_legacy_kv_cache.py": {
-      "executable": false
-    },
     "compose.dev.yaml": {
       "executable": false
     },
@@ -291,12 +288,6 @@
     "layer_streaming/execution_plan.py": {
       "executable": false
     },
-    "layer_streaming/experimental/__init__.py": {
-      "executable": false
-    },
-    "layer_streaming/experimental/legacy_kv_cache.py": {
-      "executable": false
-    },
     "layer_streaming/expert_parallel.py": {
       "executable": false
     },
@@ -370,9 +361,6 @@
       "executable": false
     },
     "layer_streaming/kv/kernel_backend.py": {
-      "executable": false
-    },
-    "layer_streaming/kv/lifecycle.py": {
       "executable": false
     },
     "layer_streaming/kv/metrics.py": {
@@ -930,6 +918,9 @@
     "tests/test_checkpoint_validation.py": {
       "executable": false
     },
+    "tests/test_cleanup_byte_sizes.py": {
+      "executable": false
+    },
     "tests/test_cleanup_contracts.py": {
       "executable": false
     },
@@ -1080,9 +1071,6 @@
     "tests/test_kv_b21_closure.py": {
       "executable": false
     },
-    "tests/test_kv_cache.py": {
-      "executable": false
-    },
     "tests/test_kv_cuda_async_harness.py": {
       "executable": false
     },
@@ -1107,6 +1095,9 @@
     "tests/test_kv_resource_audit.py": {
       "executable": false
     },
+    "tests/test_kv_retirement_contract.py": {
+      "executable": false
+    },
     "tests/test_linear_backends.py": {
       "executable": false
     },
@@ -1120,6 +1111,9 @@
       "executable": false
     },
     "tests/test_llama_reference.py": {
+      "executable": false
+    },
+    "tests/test_matrix_evidence_source.py": {
       "executable": false
     },
     "tests/test_memory_metadata_only.py": {
@@ -1492,6 +1486,9 @@
       "executable": false
     },
     "tools/build_result_manifest.py": {
+      "executable": false
+    },
+    "tools/byte_sizes.py": {
       "executable": false
     },
     "tools/capture_environment.py": {

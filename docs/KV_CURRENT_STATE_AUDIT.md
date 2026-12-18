@@ -35,7 +35,7 @@ It is not Production Qualified because real model, dataset, long-context service
 | State or concept | Canonical writer | Readers / consumers | Audit conclusion |
 |---|---|---|---|
 | `generation` | `KVPagePoolV1.allocate` | `KVPagePoolV1.descriptor`, `PageHandle.state`, block-table compaction | Old handles are rejected before physical IDs reach a provider. |
-| `ref_count` | `KVPagePoolV1.allocate/retain/release` | `OwnershipManager`, invariants, reports | No production backend writes ownership counts. The only other writer is the isolated `experimental/legacy_kv_cache.py`, excluded from the production import graph. |
+| `ref_count` | `KVPagePoolV1.allocate/retain/release` | `OwnershipManager`, invariants, reports | No production backend writes ownership counts. The former experimental writer was retired; see [KV retirement coverage](KV_RETIREMENT_MAP.md). |
 | `pin_count`, compute/IO inflight | `KVPagePoolV1.pin/unpin/begin_copy/end_copy` | release checks, quiesce, reports | Compute and IO accounting are distinguished and must sum to total pins. |
 | Page lifecycle state | `KVPagePoolV1` through allocation, activation, seal, copy and release | Ownership manager and reports | FREE invariants and busy-state release rejection are executable assertions. |
 | Request length/version | `OwnershipManager.commit/reset/rollback/commit_branch` | batch builder, selector, attention | Append, partial commit and rollback update length, page table and versions together. |

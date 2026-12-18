@@ -69,7 +69,7 @@ Classification is a run boundary, not a coverage certificate. Only explicit prof
 | test_hybrid_state.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
 | test_int4_pack_unpack.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
 | test_kv_b21_closure.py | CPU_ONLY | Explicit reviewed lifecycle profile; guarded actual results retained |
-| test_kv_cache.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
+| test_kv_retirement_contract.py | CPU_ONLY | Paged request lifecycle, COW and independent SDPA comparison in the explicit paged_correctness profile |
 | test_kv_cuda_async_harness.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
 | test_kv_framework_v1.py | CONDITIONAL | CONDITIONAL; includes real device cases |
 | test_kv_lifecycle_hardening.py | CPU_ONLY | Explicit reviewed lifecycle profile; guarded actual results retained |
@@ -152,7 +152,7 @@ Classification is a run boundary, not a coverage certificate. Only explicit prof
 | test_serve_pp3_integration.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
 | test_service_sse.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
 | test_single_token_prefill.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
-| test_stability.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
+| test_stability.py | CPU_ONLY | Explicit paged_correctness profile; synthetic series and production paged request release snapshots on CPU |
 | test_startup_metrics.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
 | test_static_placement.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |
 | test_tensor_migration.py | CONDITIONAL | Not approved for automatic execution; dynamic/environment/model/subprocess side effects not exhaustively reviewed |

@@ -178,7 +178,8 @@ git diff --cached --binary
 git ls-files --others --exclude-standard
 git rev-parse HEAD
 
-# Baseline and regression
+# Historical baseline and regression; the retired tests.test_kv_cache existed at a094b2733974e2274bec3719a6be8efffd8b70e0.
+# Current replacement: python -m unittest -v tests.test_kv_retirement_contract
 .venv/bin/python -m unittest -v tests.test_kv_cache tests.test_kv_framework_v1 tests.contract.test_kv_framework_contract tests.test_fused_provider_dispatch
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 .venv/bin/python -m unittest -q tests.test_kv_remediation tests.test_kv_framework_v1 tests.contract.test_kv_framework_contract

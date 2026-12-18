@@ -9,7 +9,8 @@ import sys
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    profiles = json.loads((root / "tests/cpu_profiles.json").read_text())["profiles"]
+    config = json.loads((root / "tests/cpu_profiles.json").read_text())
+    profiles = config["profiles"]
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", choices=sorted(profiles), default="basic")
     parser.add_argument("--output", type=Path, required=True)
@@ -23,9 +24,17 @@ def main():
                        OMP_NUM_THREADS="2", MKL_NUM_THREADS="2")
     records = []
     failed = False
+    methods_by_module = config.get("method_allowlists", {}).get(args.profile, {})
+    if methods_by_module and (
+        set(methods_by_module) != set(profiles[args.profile])
+        or any(not methods for methods in methods_by_module.values())
+    ):
+        parser.error("an exact-method profile requires a nonempty allowlist for every module")
     for module in profiles[args.profile]:
         command = [sys.executable, str(root / "tools/run_cpu_file.py"), module,
                    "--out", str(args.output / module)]
+        for method in methods_by_module.get(module, ()):
+            command.extend(("--method", method))
         if args.collect_only:
             command.append("--collect-only")
         with (args.output / (module + ".stdout")).open("wb") as stdout, \

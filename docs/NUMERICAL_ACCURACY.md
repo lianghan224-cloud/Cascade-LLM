@@ -18,3 +18,27 @@ The failure cases, diagnostic tools and original numerical contract are
 retained. See [historical diagnosis](NUMERICAL_DIAGNOSIS_2026-12-04.md),
 [KV numerical contract](KV_NUMERICAL_CONTRACT_V2.md) and
 [verification queue](VALIDATION_QUEUE.md) for reproduction and outstanding work.
+
+## Evidence boundary by capture
+
+- **Llama attention diagnostic, not end-to-end acceptance:** layer 0, BF16,
+  Prefill IDs `[128000, 9906]` followed by Decode `[11]`. Initial and
+  paged K/V were elementwise equal. With identical rotated Q/K/V, the
+  production provider and an explicit FP32 replay each differed from HF
+  by up to 0.000244140625; page-local SDPA matched this local fixture.
+  Restoring all-layer HF attention activations passed a diagnostic comparator;
+  it did not qualify the production path. See the [fixed input and layer
+  observations](NUMERICAL_DIAGNOSIS_2026-12-04.md).
+- **Qwen and Llama are not the same witness.** The Qwen host-built
+  FP32 rotary-frequency witness described above explains specific local
+  rounding only; it does not establish the first GPU divergence. A reported
+  33-token counterexample has no attributable capture/revision in this
+  public checkout. Its precise route, input IDs and first failing comparison
+  are **UNKNOWN here**. Synthetic length-33 page/metadata tests are not its
+  reproduction. Do not infer another route failed or relax acceptance.
+- **Gather and pool handling:** a Gather Prefill pass is neither a Decode
+  pass nor proof every position is visible. Keep the explicit phase
+  and provider identity. Host and device Decode reject a single mismatched
+  K or V pool dtype (see `tests/test_native_profile_admission.py`, method
+  `test_both_abis_reject_wrong_k_or_v_dtype_without_device_assert`).
+  This is an ABI contract independent of floating-point comparisons.

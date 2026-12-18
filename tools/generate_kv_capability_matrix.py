@@ -41,22 +41,38 @@ def build_report():
     }
 
 
-def render_markdown(report):
+def _evidence_disposition(root, name):
+    # The catalog supplies checkout-relative paths, not verified run receipts.
+    path = root / name
+    if not path.is_file():
+        return "ABSENT_FROM_CHECKOUT"
+    if name.startswith("tests/"):
+        return "TEST_SOURCE_PRESENT_NOT_RUN"
+    return "FILE_PRESENT_NOT_VERIFIED"
+
+
+def render_markdown(report, evidence_root=None):
+    root = ROOT if evidence_root is None else Path(evidence_root)
     lines = [
         "# KV Capability Matrix",
         "",
         "`QUALIFICATION_READY` means the implementation and harness are ready; it does not mean `QUALIFIED`.",
         "`BLOCKED` is reported separately by qualification plan bundles as an execution disposition, not as a capability maturity state.",
         "",
-        "| Capability | State | Evidence | Blockers |",
-        "|---|---|---|---|",
+        "Generator Git HEAD: `{}` (not evidence revision; not a clean-tree claim).".format(report["git_revision"]),
+        "The state column is the catalog declaration. No experiments are executed by this report.",
+        "Evidence revision is UNKNOWN unless independently established; a missing artifact is not a failed test.",
+        "",
+        "| Capability | Declared state | Evidence path / availability | Evidence revision | Blockers |",
+        "|---|---|---|---|---|",
     ]
     for item in report["entries"]:
         lines.append(
-            "| {} | `{}` | {} | {} |".format(
+            "| {} | `{}` | {} | UNKNOWN | {} |".format(
                 item["capability"],
                 item["state"],
-                "<br>".join(item["evidence"]),
+                "<br>".join("`{}`: {}".format(name, _evidence_disposition(root, name))
+                            for name in item["evidence"]) or "NO_EVIDENCE_DECLARED",
                 "<br>".join(item["blockers"]),
             )
         )

@@ -1,8 +1,10 @@
 # KV Framework V1 Numerical Contract V2 生产资格报告
 
+> 历史记录，不代表当前主线资格。当前验证范围见 [STATUS.md](STATUS.md)。
+
 **复验日期：** 2026-08-02
 
-**分支：** `framework-v0`
+**分支：** 历史分支 framework-v0；[报告快照](https://github.com/lianghan224-cloud/Cascade-LLM/blob/9287e8c99254bb37c3db4469fd5817c4fb124d11/docs/KV_FRAMEWORK_V1_PRODUCTION_QUALIFICATION.md)（不是实测运行时 SHA）
 
 **模型：** Llama-3.1-8B-Instruct BF16
 

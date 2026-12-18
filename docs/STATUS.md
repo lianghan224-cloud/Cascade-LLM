@@ -4,9 +4,11 @@
 
 Source inventory tested on one RTX 3090 (SM86), Torch 2.4.1+cu121:
 `d9e1f690c266ec878875ad2b74176db3aba07f6013478142569e56ce02a8d330`.
-The GitHub documentation-cleanup commit has a different source inventory;
-the runtime and test files match that V3 inventory. No new GPU qualification
-is implied by publishing or cleaning the tree.
+The first public candidate (a094b27) retained the tested V3 runtime and
+test files. The later C6 cleanup changes diagnostic tools, documentation and
+CPU test coverage and removes the orphaned legacy cache and lifecycle table.
+The active scheduling, attention and model paths are unchanged. The C6
+patch is not a new GPU qualification; the table below is V3 evidence only.
 
 | BF16 checkpoint | Verified fixture | Not established by this result |
 |---|---|---|

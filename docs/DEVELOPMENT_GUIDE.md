@@ -8,7 +8,7 @@
 
 > 2026-08-02 更新：KV Cache V2 已完成 D0 和 D1 reference：正交策略、HND 非连续页池、请求页表、Fork/COW/ref/pin 和 exact MHA/GQA attention 已接入，120 项回归通过。默认多页 SDPA reference 仍复制当前层连续 K/V；无完整 K/V 临时区的 online reference 在真实 8B 中存在误差传播且性能较差，因此 D1 生产后端尚未验收。D2～D8 仍明确标记为未实现。详见 `docs/KV_CACHE_ARCHITECTURE_V2.md` 和 `docs/KV_CACHE_D1_VALIDATION.md`。
 
-> 本文档只保存在本地，不上传 GitHub。它描述当前源码状态，重点记录设计边界、已知问题和下一阶段实现顺序。
+> 本文保留早期单请求实现和调用链作为工程参考，并非当前发布或支持范围。先读 [仓库首页](../README.md)、[当前状态](STATUS.md) 和 [统一调度配置](CONTINUOUS_BATCHING.md)。下列早期配置与测试数据不构成当前验证。
 
 ## 1. 项目定位
 
@@ -120,7 +120,7 @@ workspace 在一次 unit 内按访问顺序复用。权重视图不能从 callba
 
 #### 5.1 KV Cache 的 O(T²) 追加（已修复）
 
-当前 `KVCacheManager` 在请求开始时按最大上下文分配连续 block run，append 只写预分配 view，不再使用 `torch.cat`。已实现最大长度、固定地址、reset、release、block 复用和可控容量错误。第一版仍是单请求优先，未实现非连续 block table kernel 和 continuous batching。
+早期单请求消融实现已退役。当前由 `PagedKVRuntime` 管理请求和分页 KV；追加、释放、页复用及拒绝路径由[现代回归](KV_RETIREMENT_MAP.md)覆盖。多请求调度的已验证范围及显式启用条件见 [Continuous batching](CONTINUOUS_BATCHING.md)，不能据此推断所有模型或配置均可用。
 
 **修复方向：**实现 paged/block KV cache；按 layer、head、block 管理 K/V，预先限制最大上下文，并在 batch 请求结束时归还 block。
 

@@ -1,5 +1,7 @@
 > Historical record. Current source and qualification status: [STATUS.md](STATUS.md). Archived raw evidence: [index](HISTORY_ARCHIVE_INDEX.md).
 
+> 历史用户测试。保留旧性能曲线与故障证据，不作为当前主线成绩。当前范围见 [STATUS.md](STATUS.md)。
+
 # Cascade-LLM 中间用户测试报告
 
 **测试日期：** 2026-08-01

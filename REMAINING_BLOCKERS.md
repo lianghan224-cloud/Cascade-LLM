@@ -1,5 +1,9 @@
 # Remaining blockers and qualification gaps
 
+Current candidate: [status and verified cells](docs/STATUS.md) and [validation queue](docs/VALIDATION_QUEUE.md). The list below records the earlier **R6.8** cleanup epoch, not a blanket assertion that V3 has had no real-model or HTTP testing.
+
+## Historical R6.8 checkpoint
+
 1. **GPU lifecycle NOT_RUN**: current source lacks real pending-device/allocator/Event/M3 fault validation. Earlier partial GPU epochs are not transferable certification.
 2. **Trusted-code stream bounds**: ready-Q is a producer declaration, not autonomous provenance discovery; provider switch-and-restore/concurrent mutation remain bounded assumptions.
 3. **UNPROVEN recovery incomplete**: safely retained objects do not imply successful cleanup; some retained states have no supported recovery and require context abandonment.

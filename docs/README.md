@@ -9,12 +9,11 @@
 | Numerical gates | [Numerical accuracy](NUMERICAL_ACCURACY.md) | Frozen comparisons and known limitations. |
 | Public CLI | `cascade` (`run`, `chat`, `validate`, `benchmark`, `serve`) | Dispatches to maintained tools in `tools/`; see `cascade --help`. `serve` is experimental. |
 | Internal validation | `tools/validate_kv_stack.py`, `tools/accept_checkpoint.py` | Development and qualification helpers; run with local fixtures first. |
-| Experimental ablation | `benchmarks/ablate_legacy_kv_cache.py` | Uses `layer_streaming.experimental.KVCacheManager` for historical comparison only. |
-| Historical results | Date-stamped reports in `docs/` and `real_results/` | Evidence for their recorded code, model, and device versions; not current qualification. |
+| KV cache regression | [Retirement coverage](KV_RETIREMENT_MAP.md) | Maps former ablation tests to maintained paged KV contracts and identifies retired semantics. |
+| Historical results | Date-stamped reports in `docs/` and the [external history index](HISTORY_ARCHIVE_INDEX.md) | Evidence for their recorded code, model, and device versions; not current qualification. |
 
 `tools/benchmark.py` and `tools/soak_tiny.py` use the paged KV runtime. The
-legacy cache exists only under `layer_streaming.experimental`; it is not a
-public runtime API. The repository license, third-party provenance, and public
+obsolete ablation cache is no longer shipped. The repository license, third-party provenance, and public
 release policy remain maintainer decisions in the [release checklist](OPEN_SOURCE_READINESS.md).
 
 `cascade run`, `validate`, `chat`, and `benchmark` accept `--config` with a JSON

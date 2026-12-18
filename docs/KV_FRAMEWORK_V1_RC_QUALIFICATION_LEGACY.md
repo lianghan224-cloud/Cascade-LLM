@@ -1,5 +1,7 @@
 # KV Framework V1 RC 旧版资格报告（Numerical Contract V1）
 
+> 历史记录，不代表当前主线资格。当前验证范围见 [STATUS.md](STATUS.md)。
+
 > 本文仅保留历史审计。当前结论以
 > `KV_FRAMEWORK_V1_PRODUCTION_QUALIFICATION.md` 的 Numerical Contract V2
 > 复验为准。
@@ -8,7 +10,7 @@
 
 **候选版本：** KV Framework V1 RC
 
-**测试分支：** `framework-v0`
+**测试分支：** 历史分支 framework-v0；[报告快照](https://github.com/lianghan224-cloud/Cascade-LLM/blob/260de9580fb00652098644947741a8c0647096bb/docs/KV_FRAMEWORK_V1_RC_QUALIFICATION_LEGACY.md)（不是实测运行时 SHA）
 
 **主要实机：** 2 × NVIDIA GeForce RTX 3080 Ti 12GB（SM86）
 

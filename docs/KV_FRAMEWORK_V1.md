@@ -1,8 +1,8 @@
 # Cascade-LLM KV Framework V1
 
 KV Framework V1 将页面、请求、Batch、Store、Selection、Reuse、Paged
-Attention Backend、Paged KV Kernel Backend 和 Provider Bundle 的边界冻结为版本化合同。它取代 D0/D1 中的旧 reference 架构；旧模块只在
-`layer_streaming/experimental/` 中供显式消融，默认 runtime 不导入。
+Attention Backend、Paged KV Kernel Backend 和 Provider Bundle 的边界冻结为版本化合同。它取代 D0/D1 中的旧 reference 架构；旧消融模块已退役，不是公共 API。
+[旧测试与现有合同的对应关系](KV_RETIREMENT_MAP.md)保留了可复现的历史版本。
 
 ## 1. 当前可执行范围
 

@@ -37,6 +37,6 @@ Intermediate failures and tool errors are preserved in ALL_CPU_ATTEMPTS.json and
 
 Explicit conditional modules were inspected separately. test_kv_metrics retains one actual CUDA Event skip; test_page_local_sdpa is GPU_REQUIRED and its two cases were skipped, not passed. Other mixed device suites have explicit skips. These partial runs are not included in the zero-skip acceptance total.
 
-C4 constructor and same-Guard reclose gaps are corrected, public no-replay remains explicitly forced Fake admission, and current Host call traces are captured. Historical C4 PARTIALLY_VERIFIED/C5 NOT_RUN are unchanged. See C4_FINDING_RESPONSE.md.
+C4 constructor and same-Guard reclose gaps are corrected, public no-replay remains explicitly forced Fake admission, and current Host call traces are captured. Historical C4 PARTIALLY_VERIFIED/C5 NOT_RUN are unchanged. See the [original C4 responses](BUGFIX_REPORT.md#response-to-the-original-c4-findings).
 
 Tests retain stable source locations. CPU layers are defined by tests/cpu_profiles.json, not forced directory moves. Unknown-side-effect/device/model/benchmark tests are excluded by default. Static full-tree test definitions are not runtime-collected test IDs.

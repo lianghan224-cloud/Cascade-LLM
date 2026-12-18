@@ -21,7 +21,7 @@ unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE HF_HUB_DISABLE_PROGRESS_BARS
 DEFAULT_REPO="meta-llama/CodeLlama-34b-hf"
 MODEL_REPO="${CASCADE_MODEL_REPO:-${DEFAULT_REPO}}"
 MODEL_REVISION="${CASCADE_MODEL_REVISION:-main}"
-MODEL_DIR="${CASCADE_CODELLAMA34B_DIR:-/disk4/llm_model/CodeLlama-34b-hf}"
+MODEL_DIR="${CASCADE_CODELLAMA34B_DIR:-}"
 MIRROR_ENDPOINT="${CASCADE_HF_ENDPOINT:-https://hf-mirror.com}"
 DOWNLOAD_WORKERS="${CASCADE_DOWNLOAD_WORKERS:-4}"
 DOWNLOAD_LOG="${CASCADE_DOWNLOAD_LOG:-}"
@@ -57,7 +57,7 @@ Environment overrides:
 
 Defaults:
   mirror:              https://hf-mirror.com
-  output:              /disk4/llm_model/CodeLlama-34b-hf
+  output:              required via --output or CASCADE_CODELLAMA34B_DIR
   cache:               <output>.hf-cache
   log:                 <output>.download.log
 EOF
@@ -134,6 +134,10 @@ if [[ ! "${DOWNLOAD_WORKERS}" =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 
+if [[ -z "${MODEL_DIR}" ]]; then
+    printf 'error: set --output DIR or CASCADE_CODELLAMA34B_DIR before continuing\n' >&2
+    exit 2
+fi
 MODEL_DIR="$(readlink -m -- "${MODEL_DIR}")"
 if [[ "${MODEL_DIR}" == "/" ]]; then
     printf 'error: refusing to use / as the model directory\n' >&2

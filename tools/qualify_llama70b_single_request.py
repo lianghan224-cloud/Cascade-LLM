@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.byte_sizes import parse_byte_size  # noqa: E402
 from tools.qualification_common import (  # noqa: E402
     BLOCKED_NOT_EXCLUSIVE,
     GPUActivityMonitor,
@@ -62,23 +63,6 @@ def parse_case(value):
     if prompt <= 0 or decode <= 0:
         raise argparse.ArgumentTypeError("case lengths must be positive")
     return prompt, decode
-
-
-def parse_byte_size(value):
-    text = str(value).strip().lower()
-    multiplier = 1
-    for suffix, amount in (("gib", 1024 ** 3), ("mib", 1024 ** 2), ("b", 1)):
-        if text.endswith(suffix):
-            text = text[: -len(suffix)]
-            multiplier = amount
-            break
-    try:
-        result = int(float(text) * multiplier)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("invalid byte size") from error
-    if result < 0:
-        raise argparse.ArgumentTypeError("byte size cannot be negative")
-    return result
 
 
 def parse_args(argv=None):

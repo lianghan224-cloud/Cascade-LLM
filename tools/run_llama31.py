@@ -16,6 +16,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from tools.byte_sizes import parse_byte_size  # noqa: E402
 from layer_streaming import (  # noqa: E402
     BackendSelection,
     CompatibilityRequest,
@@ -75,23 +76,6 @@ def sampled_step_topk(session):
 
 
 ACTIVE_TIER_CLI_SCHEMA_VERSION = 1
-
-
-def parse_byte_size(value):
-    text = str(value).strip().lower()
-    multiplier = 1
-    for suffix, amount in (("gib", 1024 ** 3), ("mib", 1024 ** 2), ("b", 1)):
-        if text.endswith(suffix):
-            text = text[: -len(suffix)]
-            multiplier = amount
-            break
-    try:
-        result = int(float(text) * multiplier)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("invalid byte size") from error
-    if result < 0:
-        raise argparse.ArgumentTypeError("byte size cannot be negative")
-    return result
 
 
 def parse_nonnegative_int(value):

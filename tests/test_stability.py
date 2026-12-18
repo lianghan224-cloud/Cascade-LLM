@@ -10,7 +10,6 @@ from layer_streaming import (
     analyze_stability,
     capture_resource_snapshot,
 )
-from layer_streaming.experimental import KVCacheManager
 from layer_streaming.kv.api import RequestKVCacheV1
 from layer_streaming.kv.runtime import PagedKVRuntime
 
@@ -75,34 +74,6 @@ class StabilityTest(unittest.TestCase):
         self.assertTrue(
             any("latency tail ratio" in item for item in report.failures)
         )
-
-    def test_kv_resource_snapshot_tracks_release(self):
-        manager = KVCacheManager(
-            layer_count=1,
-            num_key_value_heads=1,
-            head_dim=4,
-            total_blocks=4,
-            block_size=2,
-            dtype=torch.float32,
-            device="cpu",
-        )
-        handle = manager.allocate(max_length=3)
-        cache = manager.bind(handle)
-        tensor = torch.zeros((1, 1, 3, 4), dtype=torch.float32)
-        cache.append_only(0, tensor, tensor)
-        during = capture_resource_snapshot(
-            0, 0, kv_manager=manager
-        )
-        manager.release(handle)
-        after = capture_resource_snapshot(
-            1, 0, kv_manager=manager
-        )
-        self.assertEqual(during.kv_allocated_blocks, 2)
-        self.assertEqual(during.kv_active_handles, 1)
-        self.assertEqual(after.kv_allocated_blocks, 0)
-        self.assertEqual(after.kv_active_handles, 0)
-        manager.close()
-        manager.close()
 
     def test_paged_kv_snapshot_tracks_request_release(self):
         with PagedKVRuntime(

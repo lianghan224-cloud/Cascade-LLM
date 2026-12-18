@@ -2,6 +2,8 @@
 
 Run against one recorded Git SHA. Record checkpoint repository and immutable revision, local path, input token IDs, Python and driver versions, device topology, effective policy, command, exit code, and result path. CPU fixtures listed below are simulation evidence only. A device case passes only after its stated measurements and numerical checks are recorded; keep missing hardware or weights as `not_run`.
 
+V01–V07 are test recipes, not authorization to run them or proof of test execution. The frozen V3 short-model and Llama 2K cells are documented in [current status](STATUS.md). Unclassified tests must not be selected for automatic execution: use the allowlists in `tests/cpu_profiles.json` and the [test classification](TEST_CLASSIFICATION.md). In particular V01's historical whole-tree discovery command is **not** an approved default. 70B remains deferred.
+
 ## Common local preflight
 
 ```bash

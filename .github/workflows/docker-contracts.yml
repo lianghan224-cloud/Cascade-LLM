@@ -3,6 +3,7 @@ name: docker-contracts
 on:
   workflow_dispatch:
   pull_request:
+    branches: [main]
     paths:
       - "docker/**"
       - "deployment/**"
@@ -18,7 +19,7 @@ on:
       - "DOCKER_SOURCE_LAYOUT.json"
       - ".github/workflows/docker-contracts.yml"
   push:
-    branches: [work/cascade-maintenance, candidate/docker-integrity-20261217]
+    branches: [main]
 
 jobs:
   compose-and-contracts:

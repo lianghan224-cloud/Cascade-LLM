@@ -98,6 +98,21 @@ class PortableDeploymentTest(unittest.TestCase):
             for module in modules:
                 self.assertTrue((ROOT / "tests" / (module + ".py")).is_file())
 
+    def test_exact_cpu_retirement_profile_has_no_implicit_module_discovery(self):
+        config = json.loads((ROOT / "tests/cpu_profiles.json").read_text())
+        self.assertEqual(set(config["method_allowlists"]), {"kv_retirement"})
+        selectors = config["method_allowlists"]["kv_retirement"]
+        self.assertEqual(set(selectors), set(config["profiles"]["kv_retirement"]))
+        all_methods = []
+        for methods in selectors.values():
+            self.assertTrue(methods)
+            for method in methods:
+                self.assertRegex(method, r"^[A-Za-z_][A-Za-z_0-9]*\.test_[A-Za-z_0-9]+$")
+                self.assertNotIn("CUDATest.", method)
+            all_methods.extend(methods)
+        self.assertEqual(len(all_methods), 10)
+        self.assertEqual(len(set(all_methods)), 10)
+
 
 if __name__ == "__main__":
     unittest.main()

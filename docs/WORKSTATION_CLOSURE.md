@@ -1,8 +1,6 @@
 # Workstation streaming candidate
 
-This page describes the code path at `work/cascade-maintenance`. CPU fixtures
-check its contracts. Real checkpoint, CUDA, NCCL, memory peak and performance
-qualification remain in [the validation queue](VALIDATION_QUEUE.md).
+This is a [historical workstation design note](https://github.com/lianghan224-cloud/Cascade-LLM/blob/bab725c82ff575c1f9a833fc82785c504f7c559d/docs/WORKSTATION_CLOSURE.md), not a current support matrix. Use [current status](STATUS.md) and the [tested opt-in profiles](CONTINUOUS_BATCHING.md) for V3; the examples below document the earlier design and are not qualified V3 launch recipes.
 
 ## Four minimal configurations
 

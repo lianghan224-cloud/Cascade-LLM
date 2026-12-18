@@ -26,7 +26,7 @@ real_results/kv_d1/real8b_golden_multipage_sdpa.json
 real_results/kv_d1/real8b_golden_multipage_online_failure.json
 ```
 
-复现命令：
+历史复现命令（当前树已退役该脚本；[退役前的脚本](https://github.com/lianghan224-cloud/Cascade-LLM/blob/a094b2733974e2274bec3719a6be8efffd8b70e0/benchmarks/ablate_legacy_kv_cache.py)可用于核查，见上方原始实验版本）：
 
 ```bash
 .venv/bin/python benchmarks/ablate_legacy_kv_cache.py \

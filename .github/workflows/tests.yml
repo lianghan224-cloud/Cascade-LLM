@@ -2,7 +2,9 @@ name: tests
 
 on:
   pull_request:
+    branches: [main]
   push:
+    branches: [main]
 
 jobs:
   unit:
@@ -30,3 +32,6 @@ jobs:
           python tools/run_cpu_profile.py --profile basic --output /tmp/cascade-ci-basic
           python tools/run_cpu_profile.py --profile dense_fake --output /tmp/cascade-ci-dense
           python tools/run_cpu_profile.py --profile lifecycle --output /tmp/cascade-ci-lifecycle
+          python tools/run_cpu_profile.py --profile paged_correctness --output /tmp/cascade-ci-paged
+          python tools/run_cpu_profile.py --profile deployment --output /tmp/cascade-ci-deployment
+          python tools/run_cpu_profile.py --profile kv_retirement --output /tmp/cascade-ci-kv-retirement
