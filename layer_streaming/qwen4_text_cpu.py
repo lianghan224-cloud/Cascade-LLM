@@ -57,7 +57,7 @@ def _chunk_delta(q, k, v, decay, beta, initial):
     kb = k*b
     cumulative = decay.cumsum(3)
     pair = cumulative[..., :, None] - cumulative[..., None, :]
-    future = torch.ones(width,width,dtype=torch.bool).triu(1)
+    future = torch.ones(width,width,dtype=torch.bool,device=q.device).triu(1)
     pair = pair.masked_fill(future, -torch.inf).exp()
     kt = k.transpose(-2,-1)
     system = (kb @ kt) * pair
@@ -108,24 +108,29 @@ def _rope(x, pos, c):
     d = int(c["head_dim"] * rp.get("partial_rotary_factor", 1.0))
     if not 0 < d <= x.shape[-1] or d % 2 or rp["rope_type"] != "default":
         raise ValueError("unsupported rotary geometry")
-    inv = 1. / (rp["rope_theta"] ** (torch.arange(0, d, 2, dtype=torch.float32) / d))
+    inv = 1. / (rp["rope_theta"] ** (torch.arange(0, d, 2, dtype=torch.float32, device=x.device) / d))
     ang = (pos[:, None].float() * inv).repeat(1, 2)[None, :, None, :]
     a, b = x[..., :d].chunk(2, dim=-1)
     rot = x[..., :d] * ang.cos().to(x.dtype) + torch.cat((-b, a), -1) * ang.sin().to(x.dtype)
     return torch.cat((rot, x[..., d:]), -1)
 
 
-def _qsa(x, w, c, old, start):
+def _qsa(x, w, c, old, start, *, pages=None, layer=None, trace=None):
     B, T, _ = x.shape
     d, nq, nk = c["head_dim"], c["num_attention_heads"], c["num_key_value_heads"]
     di, ni, g = c["indexer_head_dim"], c["indexer_n_heads"], c["indexer_compress_ratio"]
     eps, budget = c["rms_norm_eps"], c["indexer_budget"]
-    pos = torch.arange(start, start + T)
+    pos = torch.arange(start, start + T,device=x.device)
     q, gate = F.linear(x, w("q_proj.weight")).unflatten(-1, (nq, 2*d)).chunk(2, -1)
     q = _rope(_norm(q, w("q_norm.weight"), eps), pos, c)
     k = _rope(_norm(F.linear(x, w("k_proj.weight")).unflatten(-1, (nk, d)), w("k_norm.weight"), eps), pos, c)
     v = F.linear(x, w("v_proj.weight")).unflatten(-1, (nk, d))
-    if old is not None:
+    # The paged path stages only new positions, then explicitly gathers the
+    # validated logical prefix. The indexer/mask below is shared with CPU.
+    if pages is not None:
+        pages.append(layer,k,v)
+        k,v=pages.read(layer)
+    elif old is not None:
         k, v = torch.cat((old[0], k), 1), torch.cat((old[1], v), 1)
     iq, ik = F.linear(x, w("indexer.index_qk_proj.weight")).split((ni*di, di), -1)
     iq = _rope(_norm(iq.unflatten(-1, (ni, di)), w("indexer.q_layernorm.weight"), eps), pos, c)
@@ -134,14 +139,14 @@ def _qsa(x, w, c, old, start):
     ending = pool[:, n*g:].clone()
     keys = pool[:, :n*g].reshape(B, n, g, di).float().mean(2).to(x.dtype)
     keys = _norm(keys, w("indexer.k_layernorm.weight"), eps)
-    gp = (start // g + torch.arange(n)) * g
+    gp = (start // g + torch.arange(n,device=x.device)) * g
     keys = _rope(keys.unsqueeze(2), gp, c).squeeze(2)
     if old is not None:
         keys = torch.cat((old[2], keys), 1)
     padded = keys if (start + T) % g == 0 else F.pad(keys, (0, 0, 0, 1))
     scores = (iq.float() @ padded.transpose(1, 2)[:, None].float()).relu().sum(-2) / math.sqrt(di)
     count = (pos + 1) // g
-    scores = scores.masked_fill(torch.arange(padded.shape[1])[None, :] >= count[:, None], float("-inf"))
+    scores = scores.masked_fill(torch.arange(padded.shape[1],device=x.device)[None, :] >= count[:, None], float("-inf"))
     limit = budget // g
     # HF topk does not guarantee a stable tie ordering. At a finite cutoff tie,
     # the masked candidate width (hence prefill vs decode chunking) can change
@@ -151,19 +156,20 @@ def _qsa(x, w, c, old, start):
         if ((top[..., limit-1] == top[..., limit]) & top[..., limit].isfinite()).any():
             raise ValueError("ambiguous sparse indexer tie at top-k boundary")
     best, groups = scores.topk(min(limit, padded.shape[1]), dim=-1)
-    kvpos = torch.arange(start + T)
+    kvpos = torch.arange(start + T,device=x.device)
     permitted = ((kvpos[None, :] >= (count * g)[:, None])
                  & (kvpos[None, :] <= pos[:, None])).expand(B, T, -1).clone()
     for off in range(g):
         idx = groups*g + off
         bi, ti, si = torch.where(torch.isfinite(best) & (idx < start + T))
         permitted[bi, ti, idx[bi, ti, si]] = True
+    if trace is not None: trace(f"layer.{layer}.qsa_visible",permitted)
     kh = k.repeat_interleave(nq // nk, 2).transpose(1, 2)
     vh = v.repeat_interleave(nq // nk, 2).transpose(1, 2)
     att = (q.transpose(1, 2) @ kh.transpose(2, 3)) * (d ** -0.5)
     att = att.masked_fill(~permitted[:, None], float("-inf")).softmax(-1, dtype=torch.float32).to(x.dtype)
     y = (att @ vh).transpose(1, 2).flatten(-2) * gate.flatten(-2).sigmoid()
-    return F.linear(y, w("o_proj.weight")), (k, v, keys, ending)
+    return F.linear(y, w("o_proj.weight")), (k if pages is None else None, v if pages is None else None, keys, ending)
 
 
 def _moe(x, w, c, raw):
@@ -186,14 +192,14 @@ def _moe(x, w, c, raw):
     return (total + shared * F.linear(src, w("shared_expert_gate.weight")).sigmoid()).reshape_as(x)
 
 
-def _ple(x, ids, w, raw, c, old):
+def _ple_rows(ids, raw, c, old, dtype):
     # The checkpoint stores the integer hash tables. The large embedding uses
     # contiguous numbered row partitions; gather before casting, never merge.
     B, T = ids.shape
     n, heads, hidden, hc = c["ngram_size"], c["heads_per_ngram"], c["hidden_size"], c["hc_count"]
     eos = c["eos_token_id"]
     eos = eos[0] if isinstance(eos, list) else eos
-    prev = ids.new_full((B, n-1), eos) if old is None else old[0]
+    prev = ids.new_full((B, n-1), eos) if old is None else old
     history = torch.cat((prev, ids), 1)
     mult, sizes, offsets = (raw("ple_embedding." + s) for s in
                             ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets"))
@@ -217,19 +223,26 @@ def _ple(x, ids, w, raw, c, old):
     except KeyError:
         single = None
     if single is not None:
-        emb = single[ix].to(x.dtype).flatten(-2)
+        emb = single[ix].to(dtype).flatten(-2)
     else:
         parts = c["split_ngram_parts"]
         rows_per = raw(table + "shard_0.weight").shape[0]
         part = ix // rows_per
         if part.max() >= parts:
             raise ValueError("ngram index outside serialized shards")
-        chunks = x.new_empty((*ix.shape, c["ple_embed_dim"] // ix.shape[-1]))
+        chunks = torch.empty((*ix.shape, c["ple_embed_dim"] // ix.shape[-1]), dtype=dtype,device=ids.device)
         for shard_id in part.unique().tolist():
             sel = part == shard_id
             shard = raw(table + "shard_" + str(shard_id) + ".weight")
-            chunks[sel] = shard[ix[sel] - shard_id*rows_per].to(x.dtype)
+            chunks[sel] = shard[ix[sel] - shard_id*rows_per].to(dtype)
         emb = chunks.flatten(-2)
+    return emb, history[:, -(n-1):].clone()
+
+
+def _ple(x, ids, w, raw, c, old, *, prepared=None):
+    n, hidden, hc = c["ngram_size"], c["hidden_size"], c["hc_count"]
+    emb, history = (_ple_rows(ids,raw,c,None if old is None else old[0],x.dtype)
+                    if prepared is None else prepared)
     eps = c["rms_norm_eps"]
     key = _norm(F.linear(emb, w("key_proj.weight")), w("norm_key.weight"), eps, hidden)
     query = _norm(x, w("norm_query.weight"), eps, hidden)
@@ -241,7 +254,7 @@ def _ple(x, ids, w, raw, c, old):
     tail = (weight.size(-1)-1)*n
     src = F.pad(src, (tail, 0)) if old is None else torch.cat((old[1], src), -1)
     out = F.conv1d(src, weight, dilation=n, groups=src.shape[1]).transpose(1, 2)
-    return val + F.silu(out), (history[:, -(n-1):].clone(), src[:, :, -tail:].clone() if tail else src[:, :, :0].clone())
+    return val + F.silu(out), (history, src[:, :, -tail:].clone() if tail else src[:, :, :0].clone())
 
 
 def _config(config):
