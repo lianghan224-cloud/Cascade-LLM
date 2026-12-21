@@ -15,7 +15,7 @@ PROFILES = {
 }
 HISTORY = {"llama": ([128000, 9906], [11]), "olmoe": ([12092], [13])}
 GENERIC = "generic_cuda"
-MANIFEST = ROOT / "docs/evidence/PR6A_checkpoint-hashes.txt"
+MANIFEST = Path(__file__).with_name("pr6a_checkpoint_hashes.txt")
 
 
 def digest(path):
