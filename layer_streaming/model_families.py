@@ -25,8 +25,12 @@ def qwen4_layer(config, index, declared):
 
 
 def qwen4_wrapper(config):
-    if value(value(config, "text_config"), "model_type") != "qwen4_moe_text":
+    from .model_registry import resolve_model
+    text = value(config, "text_config")
+    if value(text, "model_type") != "qwen4_moe_text":
         raise ValueError("Qwen4 wrapper requires qwen4_moe_text text_config")
+    # Validate any declared nested architecture just as strictly as the outer family.
+    resolve_model(text)
 
 
 def family(name, architectures, adapter=None, kind="unsupported", **decl):

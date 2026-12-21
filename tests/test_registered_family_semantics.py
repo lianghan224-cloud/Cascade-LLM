@@ -108,3 +108,19 @@ class RegisteredFamilySemantics(TestCase):
         self.assertEqual({f.model_type for f in families if f.allow_aligned},{"llama"})
         self.assertEqual({f.model_type for f in families if f.executor_factory},{"llama","qwen3","olmoe"})
         self.assertEqual({f.model_type for f in families if f.private_entry},{"qwen3_moe","qwen4_moe"})
+
+    def test_wrapper_checks_exact_nested_architecture_before_private_binding(self):
+        from layer_streaming.entry_binding import decide_entry
+        route = "qwen4_hybrid_qsa_paged"
+        for arch in (None, ["Qwen4MoeTextForCausalLM"], ["Qwen4MoeForCausalLM"],
+                     ["LlamaForCausalLM"], "Qwen4MoeTextForCausalLM", ["UnknownLM"]):
+            nested = {"model_type": "qwen4_moe_text", "architectures": arch}
+            config = {"model_type": "qwen4_moe", "text_config": nested}
+            def decision():
+                return decide_entry(config, "qwen4_private_b1", device="sim", width=1,
+                                    prefill=route, decode=route).require()
+            with self.subTest(arch=arch):
+                if arch is None or arch in (["Qwen4MoeTextForCausalLM"], ["Qwen4MoeForCausalLM"]):
+                    self.assertEqual(decision().route, "qwen4_sim_private_b1")
+                else:
+                    with self.assertRaisesRegex(ValueError, "architecture"): decision()
