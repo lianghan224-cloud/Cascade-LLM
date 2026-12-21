@@ -47,6 +47,25 @@ class RegisteredEntryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'registered executor changed'):
                 resolve_backend_plan({"model_type":"llama"},"run")
 
+    def test_direct_binding_cannot_swap_model_route_or_constructor(self):
+        # This is a Python contract against accidental substitution, not a sandbox.
+        cfg = {"model_type":"llama"}
+        for task, opts, substitutions in (
+            ("run", {}, (dict(executor="qwen3"),dict(route="qwen3",executor="qwen3"),
+                         dict(executor="cpu_reference"),dict(executor="aligned"))),
+            ("plan", {}, (dict(executor="llama"),)),
+            ("serve", dict(phased="native"), (dict(executor="llama"),)),
+        ):
+            original = decide_entry(cfg, task, **opts)
+            for changes in substitutions:
+                with self.subTest(task=task,changes=changes), self.assertRaisesRegex(ValueError,"not supported"):
+                    replace(original, **changes).factory()
+        q4={"model_type":"qwen4_moe","text_config":{"model_type":"qwen4_moe_text"}}
+        p=decide_entry(q4,"qwen4_private_b1",device="sim",width=1,
+                       prefill="qwen4_hybrid_qsa_paged",decode="qwen4_hybrid_qsa_paged")
+        with self.assertRaisesRegex(ValueError,"not supported"):
+            replace(p,route="qwen4_cuda_private_b1",executor="qwen4_cuda_private_b1").factory()
+
     def test_external_registration_is_not_a_phased_or_private_execution_certificate(self):
         name = 'fixture_model_no_static_entry'
         register_model_adapter(name,LlamaModelAdapter,origin="test_registered_model_entry",architectures=("FixtureExecutor",))

@@ -4,19 +4,23 @@ A binding selects an assembly, not a qualification. Device/shape/budget gates in
 selected assembly still apply. Explicit phased services must bind their registered
 provider and actual model; an external adapter is never a fallback dense executor.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 
 from .model_registry import ModelSpec, builtin_families, require_entry, resolve_model
 from .research_entry import PRIVATE_B1
 
 
+_ALIGNED = ("layer_streaming.aligned_bf16", "AlignedLlamaBF16")
+_CPU_REF = ("layer_streaming.cpu_reference", "run_cpu_reference")
+_ENTRY_AUTHORITY = object()
+
 _FACTORIES = {
     **{family.route: family.executor_factory for family in builtin_families()
        if family.executor_factory is not None},
-    "aligned": ("layer_streaming.aligned_bf16", "AlignedLlamaBF16"),
+    "aligned": _ALIGNED,
     **{key: descriptor for profile in PRIVATE_B1.values() for _, key, descriptor in profile.devices},
-    "cpu_reference": ("layer_streaming.cpu_reference", "run_cpu_reference"),
+    "cpu_reference": _CPU_REF,
 }
 
 
@@ -32,21 +36,24 @@ class ExecutionBinding:
     width: object
     constraints: tuple
     reason: str = ""
+    _descriptor: tuple | None = field(default=None, repr=False, compare=False)
+    _admission: object = field(default=None, repr=False, compare=False)
 
     def require(self):
         if self.reason:
             raise ValueError(self.reason)
+        if not callable(self._admission) or self._admission(self) is not _ENTRY_AUTHORITY:
+            raise ValueError("modified or unregistered entry decision is not supported")
         if resolve_model(self.spec.config, task=self.spec.task).family is not self.spec.family:
             raise ValueError("entry model config or registration changed")
         return self
 
     def factory(self):
         self.require()
-        if self.executor not in _FACTORIES:
+        descriptor = self._descriptor
+        if descriptor is None:
             raise ValueError("this binding requires its registered executor, not a direct constructor")
-        descriptor = _FACTORIES[self.executor]
-        if (self.executor == self.spec.family.route
-                and descriptor != self.spec.family.executor_factory):
+        if _FACTORIES.get(self.executor) != descriptor:
             raise ValueError("registered executor changed before construction")
         module, symbol = descriptor
         return getattr(import_module(module), symbol)
@@ -65,9 +72,21 @@ def decide_entry(model, task, *, device=None, plan_only=False, phased=None, pref
     if isinstance(model, ModelSpec) and resolve_model(spec.config, task=spec.task).family is not family:
         raise ValueError("model registration no longer matches the entry")
     route = family.route
-    def bind(route, executor=None, constraints=(), reason=""):
-        return ExecutionBinding(spec, task, route, executor or route, prefill, decode,
-                                width, tuple(constraints), reason)
+    def bind(route, executor=None, constraints=(), reason="", descriptor=None):
+        executor = executor or route
+        constraints = tuple(constraints)
+        # The binding may be inspected, never used as a caller-editable factory
+        # credential. No references to device objects, model weights or itself.
+        def verify(candidate):
+            if (candidate.spec is spec and candidate.task == task and candidate.route == route
+                    and candidate.executor == executor and candidate.prefill == prefill
+                    and candidate.decode == decode and type(candidate.width) is type(width)
+                    and candidate.width == width and candidate.constraints == constraints
+                    and candidate.reason == reason and candidate._descriptor == descriptor):
+                return _ENTRY_AUTHORITY
+            return None
+        return ExecutionBinding(spec, task, route, executor, prefill, decode, width,
+                                constraints, reason, descriptor, verify)
 
     if task in ("identify", "plan"):
         return bind("metadata", constraints=("no model execution",))
@@ -76,7 +95,8 @@ def decide_entry(model, task, *, device=None, plan_only=False, phased=None, pref
         chosen = profile.select(family.private_entry, task, device, width, prefill, decode)
         if chosen is None:
             return bind("rejected", reason=profile.rejection)
-        return bind(chosen, constraints=profile.constraints)
+        return bind(chosen, constraints=profile.constraints,
+                    descriptor=next(d for _, key, d in profile.devices if key == chosen))
     if task not in ("run", "chat", "benchmark", "serve", "reference_compare"):
         raise ValueError("unknown entry: " + task)
     if task == "serve" and plan_only and family.metadata_only_serve:
@@ -95,7 +115,8 @@ def decide_entry(model, task, *, device=None, plan_only=False, phased=None, pref
         return bind(family.phased_route, executor="registered_phased",
                     constraints=("verified provider + model binding required",))
     if task == "run" and device == "cpu":
-        return bind("cpu_reference", constraints=("reference only",))
+        return bind("cpu_reference", constraints=("reference only",), descriptor=_CPU_REF)
     if aligned:
-        return bind(route, executor="aligned", constraints=("aligned profile must pass check_plan",))
-    return bind(route)
+        return bind(route, executor="aligned", constraints=("aligned profile must pass check_plan",),
+                    descriptor=_ALIGNED)
+    return bind(route, descriptor=family.executor_factory)
