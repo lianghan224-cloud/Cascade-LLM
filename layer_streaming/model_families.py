@@ -1,0 +1,70 @@
+"""Built-in registrations. Each architecture explicitly declares what it implements."""
+from functools import partial
+from .model_contracts import Family, HeadGeometry, LayerSpec, StandardAttentionLayer, value
+from .advanced_preflight import deepseek_requirements, qwen35_requirements, qwen4_requirements
+
+
+def qwen4_layer(config, index, declared):
+    if declared == "linear_attention":
+        heads = HeadGeometry(key_value_heads=value(config, "linear_num_key_heads"),
+                             head_dim=value(config, "linear_key_head_dim"),
+                             value_heads=value(config, "linear_num_value_heads"),
+                             value_dim=value(config, "linear_value_head_dim"))
+        attention, rope, states = "gated_deltanet", "none", ("delta_recurrent", "conv_history")
+    elif declared in ("full_attention", "indexed_attention"):
+        heads = HeadGeometry(value(config, "num_attention_heads"), value(config, "num_key_value_heads"),
+                             value(config, "head_dim"), index_heads=value(config, "indexer_n_heads"),
+                             index_kv_heads=value(config, "indexer_kv_heads"), index_dim=value(config, "indexer_head_dim"))
+        attention, rope, states = "indexed_qsa", "partial_rotary", ("paged_kv", "sparse_index", "tail")
+    else:
+        raise ValueError("unknown Qwen4 layer type at {}".format(index))
+    if index + 1 in value(config, "ple_layer_ids", ()):
+        states += ("ngram_history", "ple_conv")
+    return LayerSpec(index, attention, "routed_and_shared_moe", "operator_specific", rope,
+                     "hyper_connections", states, heads)
+
+
+def qwen4_wrapper(config):
+    if value(value(config, "text_config"), "model_type") != "qwen4_moe_text":
+        raise ValueError("Qwen4 wrapper requires qwen4_moe_text text_config")
+
+
+def family(name, architectures, adapter=None, kind="unsupported", **decl):
+    return Family(name, tuple(architectures.split()), adapter, kind, **decl)
+
+
+Q4 = dict(route="hybrid_cpu_reference", execution_style="research",
+          layer_semantics=qwen4_layer, requirements=qwen4_requirements,
+          rejection="Qwen4 fused/streaming runtime is not qualified for {}; explicit research only, no production profile")
+
+
+BUILTIN_FAMILIES = (
+    family("llama", "LlamaForCausalLM", ".adapter:LlamaModelAdapter", "dense_llama",
+           layer_semantics=StandardAttentionLayer("dense", "none"), public_entries=("run","serve","benchmark","chat","reference_compare"),
+           config_loader="auto", execution_style="dense", route="llama", metadata_only_serve=False,
+           serve_assembly="dense_rank", phased_route="phased", allow_aligned=True,
+           executor_factory=("layer_streaming.llama31","Llama31DecodeExecutor")),
+    family("qwen3", "Qwen3ForCausalLM", ".qwen3:Qwen3ModelAdapter", "dense_qwen3",
+           layer_semantics=StandardAttentionLayer("dense", "per_head"), independent_attention_width=True,
+           public_entries=("run","serve","benchmark"), config_loader="qwen_dense_metadata", execution_style="dense",
+           route="qwen3", metadata_only_serve=False, serve_assembly="single_dense", phased_route="phased",
+           executor_factory=("layer_streaming.qwen3","Qwen3DecodeExecutor")),
+    family("olmoe", "OlmoeForCausalLM", ".moe.adapters:OlmoeModelAdapter", "moe_olmoe",
+           layer_semantics=StandardAttentionLayer("routed_moe", "projection_width"), public_entries=("run","serve"),
+           config_loader="auto", execution_style="expert_stream", route="olmoe", metadata_only_serve=False,
+           serve_assembly="single_expert", phased_route="olmoe", executor_factory=("layer_streaming.moe.olmoe_engine","OlmoeStreamingEngine")),
+    family("mixtral", "MixtralForCausalLM", ".moe.adapters:MixtralModelAdapter", "moe_research",
+           layer_semantics=StandardAttentionLayer("routed_moe", "none"), config_loader="auto", execution_style="research", route="moe_research"),
+    family("qwen3_moe", "Qwen3MoeForCausalLM", ".moe.adapters:Qwen3MoeModelAdapter", "moe_research",
+           layer_semantics=StandardAttentionLayer("routed_moe", "per_head"), independent_attention_width=True,
+           config_loader="qwen_dense_metadata", execution_style="research", route="moe_research",
+           private_entry="qwen3_moe_private_b1", inspection_target=(".model_inspection_hooks","QWEN3_MOE")),
+    family("qwen4_moe", "Qwen4MoeForConditionalGeneration", kind="hybrid_cpu_reference", **Q4,
+           validate_identity=qwen4_wrapper, private_entry="qwen4_private_b1",
+           inspection_target=(".model_inspection_hooks","QWEN4")),
+    family("qwen4_moe_text", "Qwen4MoeForCausalLM Qwen4MoeTextForCausalLM", kind="hybrid_cpu_reference", **Q4),
+    family("qwen3_5", "Qwen3_5ForConditionalGeneration", requirements=partial(qwen35_requirements, moe=False)),
+    family("qwen3_5_moe", "Qwen3_5MoeForConditionalGeneration", requirements=partial(qwen35_requirements, moe=True)),
+    family("deepseek_v2", "DeepseekV2ForCausalLM", requirements=partial(deepseek_requirements, grouped=False)),
+    family("deepseek_v3", "DeepseekV3ForCausalLM", requirements=partial(deepseek_requirements, grouped=True)),
+)
