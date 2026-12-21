@@ -1,4 +1,4 @@
-"""Load local model metadata with a Qwen3 fallback for older Transformers."""
+"""Load model metadata locally; unsupported execution paths fail closed."""
 
 import json
 from pathlib import Path
@@ -13,6 +13,9 @@ def load_local_model_config(checkpoint):
     path = Path(checkpoint) / "config.json"
     with path.open(encoding="utf-8") as source:
         values = json.load(source)
+    if values.get("model_type") in {"qwen4_moe", "qwen4_moe_text"}:
+        # Local metadata only; never import model code or alias to Qwen3.
+        return SimpleNamespace(**values)
     if values.get("model_type") not in {"qwen3", "qwen3_moe"}:
         return AutoConfig.from_pretrained(checkpoint, local_files_only=True)
     # Read Qwen metadata locally until native config support is qualified.
@@ -23,6 +26,13 @@ def load_local_model_config(checkpoint):
         values["head_dim"] = hidden // heads
     values["_name_or_path"] = str(checkpoint)
     return SimpleNamespace(**values)
+
+
+def require_qualified_streaming_model(config):
+    """Refuse unqualified Qwen4 execution before tokenizer/provider initialization."""
+    if getattr(config, "model_type", None) in {"qwen4_moe", "qwen4_moe_text"}:
+        raise SystemExit("Qwen4 fused/streaming runtime is not qualified; for a text weight "
+                         "header audit use python -m layer_streaming.qwen4_text_weights --checkpoint DIR")
 
 
 def require_dense_executor(config):

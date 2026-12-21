@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import torch
+from safetensors.torch import save_file
 from transformers import OlmoeForCausalLM
 
 from layer_streaming import ExecutionPolicy
@@ -29,7 +30,15 @@ class OlmoeServiceBatchTest(unittest.TestCase):
         reference = OlmoeForCausalLM(config).to(torch.bfloat16).eval()
         with TemporaryDirectory() as directory:
             checkpoint = Path(directory)
-            reference.save_pretrained(checkpoint, safe_serialization=True)
+            # This CPU fixture needs checkpoint bytes, not the HF exporter.
+            # With Accelerate installed, save_pretrained imports TorchDynamo's
+            # CUDA Event type registry, incompatible with the no-CUDA guard.
+            config.architectures = ["OlmoeForCausalLM"]
+            config.torch_dtype = torch.bfloat16
+            config.save_pretrained(checkpoint)
+            save_file({key: value.detach().clone().contiguous()
+                       for key, value in reference.state_dict().items()},
+                      checkpoint / "model.safetensors", metadata={"format": "pt"})
             args = ["--checkpoint", str(checkpoint), "--mode", "single",
                     "--device", "cuda", "--safety-margin-mib", "0",
                     "--gpu-memory-budget-mib", "64", "--vocab-chunk-mib", "1",

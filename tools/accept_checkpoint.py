@@ -28,7 +28,7 @@ from layer_streaming.policy_resolution import (  # noqa: E402
     resolve_execution_policy,
 )
 from layer_streaming.config_cli import parse_with_config  # noqa: E402
-from layer_streaming.model_config import load_local_model_config  # noqa: E402
+from layer_streaming.model_config import load_local_model_config, require_qualified_streaming_model  # noqa: E402
 from compare_reference import (  # noqa: E402
     compare,
     parse_byte_size,
@@ -250,13 +250,14 @@ def _comparison_outputs(args, policy, config, device, prefill, decode, inferred)
 
 def main():
     args = parse_args()
+    config = load_local_model_config(args.checkpoint)
+    require_qualified_streaming_model(config)
     if args.provider == "cutlass":
         from layer_streaming.providers.cutlass import (
             load_cutlass_w8a16_provider,
         )
 
         load_cutlass_w8a16_provider(args.provider_library)
-    config = load_local_model_config(args.checkpoint)
     tokenizer = AutoTokenizer.from_pretrained(
         args.checkpoint, local_files_only=True
     )
