@@ -181,3 +181,46 @@ class PackedRoutingTests(unittest.TestCase):
         self.assertEqual(both[3].transfer.pinned_bytes,ip[3].transfer.pinned_bytes)
         self.assertEqual(both[4]['lm_head'],hk[4]['lm_head'])
         self.assertEqual(base[4]['lm_head'],ip[4]['lm_head'])
+
+    def test_simulation_host_charges_emulated_device_slabs_without_double_count(self):
+        c,w=fixture()
+        for packed,heads in [(True,0),(False,2),(True,2)]:
+            kw=dict(head_rows=7,pack_dispatch_indices=packed,resident_head_tiles=heads)
+            p=plan(c,**kw)
+            needed=p.host_required+(16*4*2 if packed else 0)+heads*7*8*2
+            self.assertEqual(p.simulation_host_required,needed)
+            self.assertEqual(p.as_dict()['simulation_host_required_bytes'],needed)
+            self.assertEqual(p.check_host_capacity(simulate=False,available=p.host_required),p.host_required)
+            self.assertEqual(p.check_host_capacity(simulate=True,available=needed),needed)
+            with self.assertRaisesRegex(ValueError,'simulation resident host budget'):
+                p.check_host_capacity(simulate=True,available=needed-1)
+            below=plan(c,host_budget=needed-1,**kw)
+            with patch('layer_streaming.qwen4_transfer.make_transport',side_effect=AssertionError('allocated')):
+                with self.assertRaisesRegex(ValueError,'simulation resident host budget'):
+                    Qwen4ResearchSim(c,w,below,device='sim')
+            exact=Qwen4ResearchSim(c,w,plan(c,host_budget=needed,**kw),device='sim')
+            exact.close()
+        base=plan(c)
+        self.assertEqual(base.simulation_host_required,base.host_required)
+        self.assertNotIn('simulation_host_required_bytes',base.as_dict())
+
+    def test_simulate_cli_rejects_short_before_opening_weights(self):
+        from tools.qwen4_streaming_research import main
+        c,_=fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            (directory/'config.json').write_text(json.dumps(c))
+            for packed,heads in [(True,0),(False,2),(True,2)]:
+                kw=dict(head_rows=7,pack_dispatch_indices=packed,resident_head_tiles=heads)
+                large=plan(c,**kw)
+                p=plan(c,host_budget=large.simulation_host_required-1,**kw)
+                args=['--simulate','--checkpoint',tmp,'--output',str(directory/f'{packed}-{heads}'),
+                      '--input-ids','2,5','--context','32','--prefill-chunk','4','--head-rows','7',
+                      '--resident-head-tiles',str(heads)]
+                if packed: args.append('--pack-dispatch-indices')
+                with patch('tools.qwen4_artifact_identity.checkpoint_identity',return_value={}), \
+                     patch('layer_streaming.qwen4_text_weights.preflight_qwen4_text_checkpoint',return_value={}), \
+                     patch('layer_streaming.qwen4_streaming_binding.plan_streaming',return_value=p), \
+                     patch('layer_streaming.qwen4_text_weights.Qwen4TextTensorStore',side_effect=AssertionError('opened')):
+                    with self.assertRaisesRegex(ValueError,'simulation resident host budget'):
+                        main(args)

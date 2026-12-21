@@ -50,6 +50,20 @@ class StreamingBudget:
     safety_bytes: int
     config_identity: str
 
+    @property
+    def simulation_host_required(self):
+        # Host staging and pack scratch are already counted in host_required.
+        # In simulation only, both optional device slabs allocate separate host storage.
+        return self.host_required+self.transfer.resident_head_bytes+self.transfer.dispatch_buffer_bytes
+
+    def check_host_capacity(self, *, simulate, available=None):
+        required=self.simulation_host_required if simulate else self.host_required
+        limit=self.host_budget if available is None else min(self.host_budget,available)
+        if required>limit:
+            label='simulation resident host budget' if simulate else 'host budget'
+            raise ValueError(f'{label} insufficient: required {required}, available {limit}')
+        return required
+
     def as_dict(self):
         return {
             'status': 'GPU_NOT_RUN',
@@ -63,6 +77,8 @@ class StreamingBudget:
             'workspace_allowance_bytes': self.workspace_bytes,
             'workspace_is_measured': False,
             'host_budget_bytes': self.host_budget, 'host_required_bytes': self.host_required,
+            **({'simulation_host_required_bytes':self.simulation_host_required}
+               if self.transfer.pack_dispatch_indices or self.transfer.resident_head_bytes else {}),
             'raw_diagnostic_host_allowance_bytes':self.raw_diagnostic_bytes,
             'trace_step_host_allowance_bytes':self.trace_step_bytes,
             'pinned_budget_bytes': self.pinned_budget,
@@ -171,11 +187,9 @@ class _StreamingBinding:
                      host_budget=budget.host_budget,pinned_budget=budget.pinned_budget,
                      device_budget=budget.device_budget,workspace_bytes=budget.workspace_bytes,
                      safety_bytes=budget.safety_bytes)
-        if (self._mode=='sim' and t.resident_head_bytes and
-                budget.host_required+t.resident_head_bytes>budget.host_budget):
-            raise ValueError(f'simulation resident host budget insufficient: required {budget.host_required+t.resident_head_bytes}, available {budget.host_budget}')
         if expected != budget:
             raise ValueError('research budget does not match recomputed geometry')
+        budget.check_host_capacity(simulate=self._mode=='sim')
         if not 1 <= top_k <= c['vocab_size'] or type(top_k) is not int:
             raise ValueError('invalid research sampling top_k')
         if self._mode == 'cuda':

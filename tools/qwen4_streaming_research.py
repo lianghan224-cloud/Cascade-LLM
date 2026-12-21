@@ -116,9 +116,7 @@ def main(argv=None):
     available=next(int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines()
                    if line.startswith('MemAvailable:'))
     report['host_memavailable_bytes']=available
-    host_required=budget.host_required+(budget.transfer.resident_head_bytes if a.simulate else 0)
-    if available<host_required or host_required>budget.host_budget:
-        raise ValueError('available host memory below conservative declared budget')
+    report['admitted_host_required_bytes']=budget.check_host_capacity(simulate=a.simulate, available=available)
     # No device inquiry in the plan or simulation branch.
     if a.cuda:
         require_cuda_research_build()
