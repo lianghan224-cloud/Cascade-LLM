@@ -87,7 +87,8 @@
       "test_batch_schedule_contract",
       "test_moe_backends",
       "test_phased_qwen",
-      "test_backend_work_item"
+      "test_backend_work_item",
+      "test_generation_session"
     ]
   },
   "method_allowlists": {
@@ -273,7 +274,10 @@
         "NativeRouteLedgerTests.test_configured_gather_and_native_completion_reconcile",
         "NativeRouteLedgerTests.test_unchanged_names_with_wrong_phase_or_reference_must_reject",
         "NativeRouteLedgerTests.test_ledger_must_correspond_to_every_returned_phase",
-        "NativeRouteLedgerTests.test_replaced_bound_decode_object_rejected_even_with_same_name"
+        "NativeRouteLedgerTests.test_replaced_bound_decode_object_rejected_even_with_same_name",
+        "NativeRouteLedgerTests.test_dense_and_mha_serial_rows_are_two_calls_not_one_varlen",
+        "NativeRouteLedgerTests.test_equal_phase_totals_cannot_hide_a_different_width_distribution",
+        "NativeRouteLedgerTests.test_lower_width_leaf_and_packed_op_are_not_attributed_to_wrapper"
       ],
       "test_native_profile_admission": [
         "NativeProfileAdmissionTests.test_public_registry_distinguishes_exact_phase_layout_and_caps",
@@ -324,7 +328,28 @@
         "BackendWorkItemTest.test_missing_packed_metadata_refuses_not_shape_inference",
         "BackendWorkItemTest.test_real_tiny_dense_scheduler_splits_mixed_and_b3_matches_hf_greedy",
         "BackendWorkItemTest.test_physical_kernel_shape_rejects_wrong_n_k_m_and_dtype",
-        "BackendWorkItemTest.test_registered_provider_swap_and_mutable_map_rejected"
+        "BackendWorkItemTest.test_registered_provider_swap_and_mutable_map_rejected",
+        "BackendWorkItemTest.test_reject_different_plan_same_weight_names_and_offline_device"
+      ],
+      "test_generation_session": [
+        "GenerationSessionTest.test_custom_finish_step_preserves_single_step_execution",
+        "GenerationSessionTest.test_generate_streams_until_eos_without_duplicate_model_step",
+        "GenerationSessionTest.test_cancel_reset_and_continuation_cleanup",
+        "GenerationSessionTest.test_exception_cancels_and_cleans_request",
+        "GenerationSessionTest.test_cleanup_failure_does_not_mask_model_failure",
+        "GenerationSessionTest.test_sampling_honors_top_k_and_minimum_before_eos",
+        "GenerationSessionTest.test_tokenizer_text_encode_decode_and_inferred_eos",
+        "GenerationSessionTest.test_stop_token_and_cross_token_stop_string",
+        "GenerationSessionTest.test_explicit_stop_token_finishes_without_emitting_token_text",
+        "GenerationSessionTest.test_chat_template_and_suffix_only_continuation",
+        "GenerationSessionTest.test_missing_chat_template_and_prefix_mismatch_are_explicit",
+        "GenerationSessionTest.test_cancel_waits_for_chat_prefix_and_prefill_transaction",
+        "GenerationSessionTest.test_reset_cancel_close_idempotence_and_illegal_transitions",
+        "GenerationSessionTest.test_stream_callback_failure_cancels_and_quiesces",
+        "GenerationSessionTest.test_close_quiesces_pending_work_before_cache_close",
+        "GenerationSessionTest.test_eos_id_normalization_variants",
+        "GenerationSessionTest.test_stop_token_configuration_and_stream_override_variants",
+        "GenerationSessionTest.test_stop_string_is_detected_across_multiple_token_boundaries"
       ]
     }
   },
