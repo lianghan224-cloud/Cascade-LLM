@@ -8,15 +8,14 @@ from dataclasses import dataclass
 from importlib import import_module
 
 from .model_registry import ModelSpec, builtin_families, require_entry, resolve_model
+from .research_entry import PRIVATE_B1
 
 
 _FACTORIES = {
     **{family.route: family.executor_factory for family in builtin_families()
        if family.executor_factory is not None},
     "aligned": ("layer_streaming.aligned_bf16", "AlignedLlamaBF16"),
-    "qwen3_moe_private_b1": ("layer_streaming.moe.research", "Qwen3MoeResearchStreamingEngine"),
-    "qwen4_cuda_private_b1": ("layer_streaming.qwen4_streaming_binding", "Qwen4ResearchCUDA"),
-    "qwen4_sim_private_b1": ("layer_streaming.qwen4_streaming_binding", "Qwen4ResearchSim"),
+    **{key: descriptor for profile in PRIVATE_B1.values() for _, key, descriptor in profile.devices},
     "cpu_reference": ("layer_streaming.cpu_reference", "run_cpu_reference"),
 }
 
@@ -37,6 +36,8 @@ class ExecutionBinding:
     def require(self):
         if self.reason:
             raise ValueError(self.reason)
+        if resolve_model(self.spec.config, task=self.spec.task).family is not self.spec.family:
+            raise ValueError("entry model config or registration changed")
         return self
 
     def factory(self):
@@ -61,7 +62,7 @@ def decide_entry(model, task, *, device=None, plan_only=False, phased=None, pref
                  decode=None, width=None, aligned=False):
     spec = model if isinstance(model, ModelSpec) else resolve_model(model)
     family = spec.family
-    if isinstance(model, ModelSpec) and resolve_model(spec.config).family is not family:
+    if isinstance(model, ModelSpec) and resolve_model(spec.config, task=spec.task).family is not family:
         raise ValueError("model registration no longer matches the entry")
     route = family.route
     def bind(route, executor=None, constraints=(), reason=""):
@@ -70,19 +71,12 @@ def decide_entry(model, task, *, device=None, plan_only=False, phased=None, pref
 
     if task in ("identify", "plan"):
         return bind("metadata", constraints=("no model execution",))
-    if task == "qwen4_private_b1":
-        import re
-        if (family.private_entry != task or type(width) is not int or width != 1 or
-                type(device) is not str or (device != "sim" and not re.fullmatch(r"cuda:[0-9]+",device)) or
-                (prefill,decode) != ("qwen4_hybrid_qsa_paged", "qwen4_hybrid_qsa_paged")):
-            return bind("rejected", reason="Qwen4 private B1 requires explicit simulator or CUDA and hybrid QSA route")
-        kind = "qwen4_sim_private_b1" if device == "sim" else "qwen4_cuda_private_b1"
-        return bind(kind, constraints=("unquantized BF16", "B1 research only", "no fallback"))
-    if task == "qwen3_moe_private_b1":
-        if (family.private_entry != task or type(width) is not int or width != 1 or device not in ("cuda", "cuda:0")
-                or (prefill, decode) != ("reference_paged_exact", "reference_paged_exact")):
-            return bind("rejected", reason="private Qwen3-MoE requires explicit CUDA B1 and reference_paged_exact for both phases")
-        return bind("qwen3_moe_private_b1", constraints=("unquantized BF16", "private KV", "no fallback"))
+    if task in PRIVATE_B1:
+        profile = PRIVATE_B1[task]
+        chosen = profile.select(family.private_entry, task, device, width, prefill, decode)
+        if chosen is None:
+            return bind("rejected", reason=profile.rejection)
+        return bind(chosen, constraints=profile.constraints)
     if task not in ("run", "chat", "benchmark", "serve", "reference_compare"):
         raise ValueError("unknown entry: " + task)
     if task == "serve" and plan_only and family.metadata_only_serve:
