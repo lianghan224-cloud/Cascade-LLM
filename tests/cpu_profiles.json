@@ -86,7 +86,8 @@
       "test_backend_capability",
       "test_batch_schedule_contract",
       "test_moe_backends",
-      "test_phased_qwen"
+      "test_phased_qwen",
+      "test_backend_work_item"
     ]
   },
   "method_allowlists": {
@@ -252,7 +253,8 @@
         "EvidenceBoundaryTests.test_source_and_device_provenance_rejected",
         "EvidenceStorageTests.test_hash_or_report_substitution_is_rejected",
         "EvidenceStorageTests.test_old_reference_identity_and_generated_token_are_bound",
-        "EvidenceStorageTests.test_timing_refuses_diagnostic_work"
+        "EvidenceStorageTests.test_timing_refuses_diagnostic_work",
+        "EvidenceCLITests.test_current_source_and_direct_replay_sampling"
       ],
       "test_benchmark_request_lifecycle": [
         "BenchmarkRequestLifecycleTest.test_synthetic_tokens_run_as_one_session_and_release_request"
@@ -312,6 +314,16 @@
         "PublicPhasedQwen.test_public_plan_and_model_specific_refusals",
         "PublicPhasedQwen.test_public_short_four_is_a_separate_bounded_opt_in",
         "PublicPhasedQwen.test_rank_constructs_the_real_qwen_executor_without_another_weight_loader"
+      ],
+      "test_backend_work_item": [
+        "BackendWorkItemTest.test_one_token_prompt_and_decode_widths_share_phase_not_m",
+        "BackendWorkItemTest.test_stale_generation_reordered_rows_and_wrong_positions_refused",
+        "BackendWorkItemTest.test_width_shape_and_packing_are_separately_gated",
+        "BackendWorkItemTest.test_suffix_one_token_does_not_use_decode_and_appends_correctly",
+        "BackendWorkItemTest.test_missing_packed_metadata_refuses_not_shape_inference",
+        "BackendWorkItemTest.test_real_tiny_dense_scheduler_splits_mixed_and_b3_matches_hf_greedy",
+        "BackendWorkItemTest.test_physical_kernel_shape_rejects_wrong_n_k_m_and_dtype",
+        "BackendWorkItemTest.test_registered_provider_swap_and_mutable_map_rejected"
       ]
     }
   },
