@@ -97,6 +97,8 @@
     "backend_optimization": [
       "test_qwen4_transfer_ledger",
       "test_qwen4_fixed_head",
+      "test_qwen4_pack_dispatch_cpu",
+      "test_qwen4_packed_routing",
       "test_qwen4_cache_replay",
       "test_pr6a_attention_reference",
       "test_pr6a_frozen_fixtures"

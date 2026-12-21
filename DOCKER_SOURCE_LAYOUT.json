@@ -741,6 +741,9 @@
     "layer_streaming/qwen35_text_weights.py": {
       "executable": false
     },
+    "layer_streaming/qwen4_dispatch.py": {
+      "executable": false
+    },
     "layer_streaming/qwen4_paged_state.py": {
       "executable": false
     },
@@ -1444,6 +1447,12 @@
       "executable": false
     },
     "tests/test_qwen4_fixed_head.py": {
+      "executable": false
+    },
+    "tests/test_qwen4_pack_dispatch_cpu.py": {
+      "executable": false
+    },
+    "tests/test_qwen4_packed_routing.py": {
       "executable": false
     },
     "tests/test_qwen4_physical_state.py": {
