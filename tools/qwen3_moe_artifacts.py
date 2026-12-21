@@ -56,7 +56,11 @@ def compare(reference, observed):
             if k=="logits":
                 max_abs=max(max_abs,float(err.max()))
                 rank=(u.topk(10).indices!=v.topk(10).indices).any(-1)
-                bad[rank]=True
+                # Identify the expected token at the first bad rank position; never
+                # point to an unrelated matching channel merely because its row failed.
+                for row in rank.nonzero().flatten().tolist():
+                    ur=u[row].topk(10).indices; vr=v[row].topk(10).indices
+                    pos=int((ur!=vr).nonzero()[0].item()); bad[row,int(vr[pos])]=True
                 rows+=n
             if first is None and bad.any():
                 row,col=bad.nonzero()[0].tolist()

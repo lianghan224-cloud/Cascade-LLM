@@ -73,3 +73,24 @@ class EntryMatrix(unittest.TestCase):
                             ("b2.layer0.ids",{"different":1})):
             stats=blank(); stats[name].update(fields)
             with self.assertRaises(ValueError): validate_strict(stats,12)
+
+
+    def test_uncertain_device_fence_quarantines_before_release(self):
+        from unittest.mock import Mock
+        e=object.__new__(Qwen3MoeResearchStreamingEngine)
+        e.closed=False
+        e.device="cuda:0"
+        e.expert_transfer=None
+        e.stack=Mock()
+        with patch("torch.cuda.synchronize",side_effect=RuntimeError("unknown fence")):
+            with self.assertRaisesRegex(RuntimeError,"unknown fence"): e.close()
+        self.assertIn(e,e._quarantined)
+        self.assertFalse(e.closed)
+        e.stack.close.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError,"quarantined"): e.run(None,None)
+        with patch("torch.cuda.synchronize") as fence:
+            e.close(); e.close()
+        e.stack.close.assert_called_once()
+        self.assertTrue(e.closed)
+        self.assertNotIn(e,e._quarantined)
+        fence.assert_called_once()

@@ -25,7 +25,7 @@ class Limits:
     prefill: int
 
 
-def prepare(checkpoint, tokens, continuation, limits, prefill_backend, decode_backend):
+def prepare(checkpoint, tokens, continuation, limits, prefill_backend, decode_backend, *, config_only=False):
     config = load_local_model_config(checkpoint)
     binding = decide_entry(config, "qwen3_moe_private_b1", device="cuda:0", width=1,
                            prefill=prefill_backend, decode=decode_backend).require()
@@ -47,7 +47,8 @@ def prepare(checkpoint, tokens, continuation, limits, prefill_backend, decode_ba
     adapter = Qwen3MoeModelAdapter()
     sidecar, plan, budget = _plan_moe_streaming(adapter, config, policy, **budgets,
                                                attention_workspace_bytes=reserve)
-    adapter.validate_checkpoint(checkpoint, config, policy).raise_for_error()
+    if not config_only:
+        adapter.validate_checkpoint(checkpoint, config, policy).raise_for_error()
     shape = {k: list(s) for k,_,s in adapter._attention_shapes(g)}
     report = dict(family=binding.spec.model_type, executor=binding.executor, max_requests=1,
                   inputs={"prompt":list(tokens),"forced":list(continuation)},
@@ -57,7 +58,7 @@ def prepare(checkpoint, tokens, continuation, limits, prefill_backend, decode_ba
                   experts=sidecar.moe_config.num_experts, top_k=sidecar.moe_config.experts_per_token,
                   normalized_routes=sidecar.moe_config.normalize_topk, layers=g.num_hidden_layers,
                   limits=asdict(limits), budget=budget.as_dict(), weight_bytes=plan.host_arena_bytes,
-                  gpu_acceptance="GPU_NOT_RUN", production=False)
+                  checkpoint_headers="NOT_CHECKED" if config_only else "PASS",gpu_acceptance="GPU_NOT_RUN", production=False)
     return binding, config, policy, budgets, report
 
 
@@ -65,6 +66,8 @@ def execute(checkpoint, tokens, forced, prepared, output):
     import torch
     from safetensors.torch import save_file
     binding, config, policy, budgets, report = prepared
+    if report["checkpoint_headers"] != "PASS":
+        raise ValueError("config-only plan cannot be executed")
     # All gates, metadata and the declared budget passed before the first CUDA call.
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA unavailable; refusing CPU fallback")
@@ -118,6 +121,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plan-only",action="store_true")
+    mode.add_argument("--config-only",action="store_true",help="Shape/budget only, no claim weights are present")
     mode.add_argument("--execute-cuda",action="store_true")
     parser.add_argument("--checkpoint",required=True,type=Path)
     parser.add_argument("--tokens",nargs="+",type=int,required=True)
@@ -134,7 +138,7 @@ def main(argv=None):
         parser.error("--execute-cuda requires a new --output directory")
     lim=Limits(*(x << 20 for x in (a.gpu_mib,a.host_mib,a.pinned_mib,a.margin_mib,a.expert_cache_mib)),
                a.max_context,a.max_prefill)
-    prep=prepare(a.checkpoint,a.tokens,a.forced,lim,a.prefill_backend,a.decode_backend)
+    prep=prepare(a.checkpoint,a.tokens,a.forced,lim,a.prefill_backend,a.decode_backend,config_only=a.config_only)
     if a.execute_cuda:
         execute(a.checkpoint,a.tokens,a.forced,prep,a.output)
     else:
