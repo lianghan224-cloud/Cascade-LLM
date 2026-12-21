@@ -8,8 +8,10 @@ import torch
 from layer_streaming.batch_scheduler import ContinuousBatchScheduler
 from layer_streaming.chat import SamplingConfig
 from layer_streaming.qualification import require_hybrid_service
+from layer_streaming.entry_binding import decide_entry
+from tools.research_old_model_replay import verify_route_ledger
 from layer_streaming.qwen4_streaming_binding import (
-    Qwen4ResearchSim, Qwen4ResearchCUDA, plan_streaming, MIB)
+    Qwen4ResearchSim, Qwen4ResearchCUDA, plan_streaming, MIB, require_cuda_research_build)
 from layer_streaming.qwen4_text_cpu import Qwen4TextCPUSession
 from tests.test_qwen4_text_cpu import mini
 
@@ -109,7 +111,34 @@ class StreamingBindingTest(unittest.TestCase):
         with self.assertRaises(RuntimeError): b.create_request(8,2)
         with self.assertRaises(RuntimeError): b.close()
 
+    def test_research_entry_and_actual_old_route_ledger(self):
+        c,_=fixture()
+        route='qwen4_hybrid_qsa_paged'
+        good=decide_entry(c,'qwen4_private_b1',device='sim',width=1,prefill=route,decode=route).require()
+        self.assertIs(good.factory(),Qwen4ResearchSim)
+        with self.assertRaises(ValueError):
+            decide_entry(c,'qwen4_private_b1',device='sim',width=2,prefill=route,decode=route).require()
+        with self.assertRaises(ValueError):
+            decide_entry(c,'qwen4_private_b1',device='sim',width=1,prefill=route,decode='generic_cuda').require()
+        old_route='native_flash_sdpa_decode_b4_short'
+        ledger={'fallback_calls':0,'failed_calls':0,'pending_calls':0,'unresolved_error_calls':0,
+                'total_calls':2,'executions':[{'status':'completed'},{'status':'completed'}]}
+        routing={'fallback_calls':0,'reference_fallback_calls':0,
+                 'decisions':[{'selected':'gather_sdpa_prefill','count':1,'fallback_reason':None},
+                              {'selected':old_route,'count':1,'fallback_reason':None}]}
+        stats={'actual_attention_execution_summary':ledger,'provider_routing_summary':routing}
+        self.assertEqual(verify_route_ledger(stats,old_route),(ledger,routing))
+        ledger['pending_calls']=1
+        with self.assertRaises(ValueError): verify_route_ledger(stats,old_route)
+        ledger['pending_calls']=0
+        routing['decisions'][1]['selected']='generic_cuda'
+        with self.assertRaises(ValueError): verify_route_ledger(stats,old_route)
+
     def test_explicit_sim_never_substitutes_for_cuda(self):
+        with patch.object(torch,'__version__','2.4.1+cu121'):
+            with self.assertRaises(ValueError): require_cuda_research_build()
+        with patch.object(torch,'__version__','2.8.0+cu126'), patch.object(torch.version,'cuda','12.6'):
+            self.assertIsNone(require_cuda_research_build())
         c,w=fixture()
         with patch('layer_streaming.qwen4_transfer.make_transport',side_effect=AssertionError('allocate')):
             with self.assertRaises(ValueError):

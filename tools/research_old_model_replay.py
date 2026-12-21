@@ -37,6 +37,26 @@ def parser():
     return p
 
 
+def verify_route_ledger(stats,route):
+    ledger=stats.get('actual_attention_execution_summary')
+    routing=stats.get('provider_routing_summary')
+    if not isinstance(ledger,dict) or not isinstance(routing,dict):
+        raise ValueError('missing actual provider ledger')
+    if any(ledger.get(k)!=0 for k in ('fallback_calls','failed_calls','pending_calls','unresolved_error_calls')):
+        raise ValueError('fallback, failure or completion uncertainty in actual attention')
+    if routing.get('fallback_calls')!=0 or routing.get('reference_fallback_calls')!=0:
+        raise ValueError('unexpected provider fallback')
+    decisions=routing.get('decisions',[])
+    expected={'gather_sdpa_prefill',route}
+    actual={d['selected'] for d in decisions if d.get('count',0)>0}
+    if actual!=expected or any(d.get('fallback_reason') is not None for d in decisions):
+        raise ValueError('planned and observed phase providers differ: '+str(actual))
+    if (not ledger.get('total_calls') or not ledger.get('executions') or
+            any(e.get('status')!='completed' for e in ledger['executions'])):
+        raise ValueError('no complete attention execution')
+    return ledger,routing
+
+
 def main(argv=None):
     a=parser().parse_args(argv)
     if a.reference_gpu and not a.reference_only:
@@ -147,6 +167,16 @@ def main(argv=None):
                 receipt['groups']=groups
                 receipt['service_cleanup_errors']=list(service.cleanup_errors)
                 receipt['service_peak_batch_width']=service.peak_batch_width
+                kv=service.scheduler.kv_runtime
+                kv.quiesce()
+                stats=kv.profile_stats()
+                receipt['actual_attention_ledger']=stats.get('actual_attention_execution_summary')
+                receipt['actual_provider_routing']=stats.get('provider_routing_summary')
+                verify_route_ledger(stats,route)
+                receipt['kv_pool_allocated_pages']=stats['kv_pool_allocated_pages']
+                receipt['active_requests']=stats['active_requests']
+                if stats['kv_pool_allocated_pages'] or stats['active_requests']:
+                    raise RuntimeError('KV resources not released after replay')
             except BaseException as e: failures.append(repr(e))
             finally: server.shutdown()
         t=threading.Thread(target=client); thread.append(t); t.start()

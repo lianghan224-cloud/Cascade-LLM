@@ -1710,6 +1710,9 @@
     "tools/qwen3_moe_b1_reference.py": {
       "executable": false
     },
+    "tools/qwen4_artifact_identity.py": {
+      "executable": false
+    },
     "tools/qwen4_streaming_research.py": {
       "executable": false
     },

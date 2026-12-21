@@ -201,7 +201,8 @@
         "EntryMatrix.test_isomorphic_plugin_plans_but_cannot_borrow_dense_run",
         "EntryMatrix.test_private_b1_preflight_and_workspace",
         "EntryMatrix.test_oracle_rejects_one_ulp_batch_drift_missing_row_rank_or_router",
-        "EntryMatrix.test_uncertain_device_fence_quarantines_before_release"
+        "EntryMatrix.test_uncertain_device_fence_quarantines_before_release",
+        "EntryMatrix.test_bitwise_gate_rejects_actual_packed_ulp_under_hf_gate"
       ],
       "test_qwen4_physical_state": [
         "PhysicalStates.test_noncontiguous_absolute_reads_and_two_live_owners",
@@ -228,12 +229,15 @@
         "StreamingBindingTest.test_bound_sim_scheduler_and_reference",
         "StreamingBindingTest.test_cancel_before_compute_and_forbidden_id",
         "StreamingBindingTest.test_submitted_failure_quarantines_both_owners",
+        "StreamingBindingTest.test_research_entry_and_actual_old_route_ledger",
         "StreamingBindingTest.test_explicit_sim_never_substitutes_for_cuda"
       ],
       "test_qwen4_artifact_gates": [
         "OracleArtifactTests.test_ordered_topk_and_missing_output_fail",
         "OracleArtifactTests.test_corrupt_route_and_trace_identity_fail",
-        "OracleArtifactTests.test_nan_and_wrong_inputs_fail"
+        "OracleArtifactTests.test_nan_and_wrong_inputs_fail",
+        "OracleArtifactTests.test_identity_prompt_partition_and_joint_omission_fail",
+        "OracleArtifactTests.test_complete_full_capture_can_be_projected_to_declared_routes"
       ],
       "test_benchmark_request_lifecycle": [
         "BenchmarkRequestLifecycleTest.test_synthetic_tokens_run_as_one_session_and_release_request"

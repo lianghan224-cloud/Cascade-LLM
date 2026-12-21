@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 import torch
 
-from test_qwen4_text_cpu import mini
+from tests.test_qwen4_text_cpu import mini
 from layer_streaming.qwen4_text_cpu import Qwen4TextCPUSession
 from layer_streaming.qwen4_transfer import P, IndexedWeights, plan_transfer, make_transport
 from layer_streaming.qwen4_streaming import Qwen4StreamingExecutor

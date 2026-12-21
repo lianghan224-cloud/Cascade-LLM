@@ -19,6 +19,7 @@ def parser():
     p.add_argument('--output',type=Path)
     p.add_argument('--input-ids',default='9419,1814')
     p.add_argument('--forced-continuation',help='comma-separated teacher-forced input suffix; bypasses sampling only')
+    p.add_argument('--chunks',help='explicit teacher-forced chunk sizes covering prompt+suffix')
     p.add_argument('--max-new-tokens',type=int,default=2)
     p.add_argument('--eos-ids',default='')
     p.add_argument('--context',type=int,default=128)
@@ -57,6 +58,11 @@ def main(argv=None):
     config_path=root/'config.json'
     cfg=json.loads(config_path.read_text())
     c=_config(cfg)
+    from layer_streaming.entry_binding import decide_entry
+    from tools.qwen4_artifact_identity import checkpoint_identity
+    identity=checkpoint_identity(root)
+    decision=decide_entry(cfg,'qwen4_private_b1',device='sim' if a.simulate else (a.cuda or 'cuda:0'),
+                 width=1,prefill='qwen4_hybrid_qsa_paged',decode='qwen4_hybrid_qsa_paged').require()
     ids=_ids(a.input_ids)
     suffix=_ids(a.forced_continuation)
     eos=_ids(a.eos_ids)
@@ -65,6 +71,11 @@ def main(argv=None):
         raise ValueError('invalid research token input')
     if len(ids)+(len(suffix) if a.forced_continuation is not None else a.max_new_tokens)>a.context:
         raise ValueError('request exceeds planned context')
+    explicit_chunks=_ids(a.chunks)
+    if a.chunks is not None and (a.forced_continuation is None or not explicit_chunks or
+            min(explicit_chunks)<1 or max(explicit_chunks)>a.prefill_chunk or
+            sum(explicit_chunks)!=len(ids)+len(suffix)):
+        raise ValueError('explicit chunks need teacher forcing and exact input coverage')
     if a.slots==1 and not a.no_prefetch:
         raise ValueError('one slot requires --no-prefetch')
     budget=plan_streaming(cfg,max_context=a.context,page_size=a.page_size,max_prefill=a.prefill_chunk,
@@ -75,6 +86,8 @@ def main(argv=None):
     meta=preflight_qwen4_text_checkpoint(root,cfg)
     report={'budget':budget.as_dict(),'checkpoint':str(root),'metadata':meta,
             'config_sha256':hashlib.sha256(config_path.read_bytes()).hexdigest(),
+            'identity':identity,'execution_binding':decision.executor,
+            'prefill_route':decision.prefill,'decode_route':decision.decode,
             'input_ids':ids,'forced_continuation':suffix,'requested_cuda':a.cuda,
             'GPU':'GPU_NOT_RUN','numeric':'NOT_COMPARED','mode':'plan',
             'torch_version':torch.__version__,'torch_cuda_build':torch.version.cuda,
@@ -111,18 +124,19 @@ def main(argv=None):
         report['cuda_preflight']={'free_bytes':free,'total_bytes':total,
                 'name':torch.cuda.get_device_name(a.cuda),'torch':torch.__version__,
                 'cuda':torch.version.cuda}
-        binding_cls=Qwen4ResearchCUDA
+        binding_cls=decision.factory()
         device=a.cuda
         torch.cuda.reset_peak_memory_stats(device)
     else:
-        binding_cls=Qwen4ResearchSim
+        binding_cls=decision.factory()
         device='sim'
-    raw=[]; pos=[]; times=[]; generated=[]; traces=[]; trace_files=[]
+    raw=[]; pos=[]; times=[]; generated=[]; traces=[]; trace_files=[]; chunk_lengths=[]
     def record(rid,start,logits):
         if (logits.ndim!=3 or logits.shape[0]!=1 or logits.shape[-1]!=c['vocab_size']
                 or not torch.isfinite(logits).all()):
             raise ValueError('nonfinite or malformed raw logits')
         raw.append(logits.clone())
+        chunk_lengths.append(logits.shape[1])
         pos.extend(range(start,start+logits.shape[1]))
         times.append(time.perf_counter())
         if a.trace:
@@ -145,8 +159,14 @@ def main(argv=None):
                 # Teacher forcing alone bypasses scheduler sampling, reported explicitly.
                 st=binding.create_request(len(ids)+len(suffix),1)
                 item=SimpleNamespace(request_id=1,state=st)
-                sequence=[ids[i:i+a.prefill_chunk] for i in range(0,len(ids),a.prefill_chunk)]
-                sequence.extend([t] for t in suffix)
+                if explicit_chunks:
+                    full=ids+suffix
+                    cursor=0; sequence=[]
+                    for n in explicit_chunks:
+                        sequence.append(full[cursor:cursor+n]);cursor+=n
+                else:
+                    sequence=[ids[i:i+a.prefill_chunk] for i in range(0,len(ids),a.prefill_chunk)]
+                    sequence.extend([t] for t in suffix)
                 for span in sequence:
                     start=st.sequence_length
                     binding.run_hybrid_work_item([item],[span],[tuple(range(start,start+len(span)))])
@@ -177,8 +197,15 @@ def main(argv=None):
             report['transfer_by_layer']={str(k):dict(v) for k,v in binding._transport.by_layer.items()}
         if not raw or sorted(pos)!=list(range(len(pos))) or len(set(pos))!=len(pos):
             raise RuntimeError('missing or repeated output positions')
+        if checkpoint_identity(root)!=identity:
+            raise RuntimeError('checkpoint identity changed during execution')
         torch.save({'logits':torch.cat(raw,dim=1),'input_ids':ids,'forced_continuation':suffix,
-                    'generated_ids':generated,'positions':pos},a.output/'raw_logits.pt')
+                    'generated_ids':generated,'positions':pos,'chunks':chunk_lengths,
+                    'identity':identity,'trace_layer_types':list(c['layer_types']),
+                    'trace_scope':'full' if a.trace else 'none',
+                    'provenance':{'torch':str(torch.__version__),'device':device,
+                                  'prefill_route':decision.prefill,'decode_route':decision.decode,
+                                  'mode':report['mode']}},a.output/'raw_logits.pt')
         if a.trace:
             report['trace_step_files']=trace_files
         report['generated_ids']=generated

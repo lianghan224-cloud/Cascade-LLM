@@ -16,6 +16,8 @@ _FACTORIES = {
     "olmoe": ("layer_streaming.moe.olmoe_engine", "OlmoeStreamingEngine"),
     "aligned": ("layer_streaming.aligned_bf16", "AlignedLlamaBF16"),
     "qwen3_moe_private_b1": ("layer_streaming.moe.research", "Qwen3MoeResearchStreamingEngine"),
+    "qwen4_cuda_private_b1": ("layer_streaming.qwen4_streaming_binding", "Qwen4ResearchCUDA"),
+    "qwen4_sim_private_b1": ("layer_streaming.qwen4_streaming_binding", "Qwen4ResearchSim"),
     "cpu_reference": ("layer_streaming.cpu_reference", "run_cpu_reference"),
 }
 _ASSEMBLIES = {"dense_llama": "llama", "dense_qwen3": "qwen3", "moe_olmoe": "olmoe"}
@@ -62,6 +64,14 @@ def decide_entry(model, task, *, device=None, plan_only=False, phased=None, pref
 
     if task in ("identify", "plan"):
         return bind("metadata", constraints=("no model execution",))
+    if task == "qwen4_private_b1":
+        import re
+        if (spec.model_type != "qwen4_moe" or width != 1 or
+                type(device) is not str or (device != "sim" and not re.fullmatch(r"cuda:[0-9]+",device)) or
+                (prefill,decode) != ("qwen4_hybrid_qsa_paged", "qwen4_hybrid_qsa_paged")):
+            return bind("rejected", reason="Qwen4 private B1 requires explicit simulator or CUDA and hybrid QSA route")
+        kind = "qwen4_sim_private_b1" if device == "sim" else "qwen4_cuda_private_b1"
+        return bind(kind, constraints=("unquantized BF16", "B1 research only", "no fallback"))
     if task == "qwen3_moe_private_b1":
         if (spec.model_type != "qwen3_moe" or width != 1 or device not in ("cuda", "cuda:0")
                 or (prefill, decode) != ("reference_paged_exact", "reference_paged_exact")):
