@@ -1722,6 +1722,9 @@
     "tools/pr6a_attention_reference.py": {
       "executable": false
     },
+    "tools/pr6a_capture_manifest.json": {
+      "executable": false
+    },
     "tools/pr6a_qwen_rope_witness_cpu.py": {
       "executable": false
     },
