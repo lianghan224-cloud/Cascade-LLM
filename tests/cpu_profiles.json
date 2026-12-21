@@ -94,6 +94,12 @@
       "test_batch_service_plan",
       "test_serve_entry"
     ],
+    "backend_optimization": [
+      "test_qwen4_transfer_ledger",
+      "test_qwen4_cache_replay",
+      "test_pr6a_attention_reference",
+      "test_pr6a_frozen_fixtures"
+    ],
     "backend_plan": [
       "test_backend_plan",
       "test_native_route_ledger",

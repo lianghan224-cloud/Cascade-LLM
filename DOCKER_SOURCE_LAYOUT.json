@@ -762,6 +762,9 @@
     "layer_streaming/qwen4_transfer.py": {
       "executable": false
     },
+    "layer_streaming/qwen4_transfer_ledger.py": {
+      "executable": false
+    },
     "layer_streaming/reference_server.py": {
       "executable": false
     },
@@ -1362,6 +1365,12 @@
     "tests/test_portable_deployment.py": {
       "executable": false
     },
+    "tests/test_pr6a_attention_reference.py": {
+      "executable": false
+    },
+    "tests/test_pr6a_frozen_fixtures.py": {
+      "executable": false
+    },
     "tests/test_prefix_cache_budget.py": {
       "executable": false
     },
@@ -1431,6 +1440,9 @@
     "tests/test_qwen4_artifact_gates.py": {
       "executable": false
     },
+    "tests/test_qwen4_cache_replay.py": {
+      "executable": false
+    },
     "tests/test_qwen4_physical_state.py": {
       "executable": false
     },
@@ -1447,6 +1459,9 @@
       "executable": false
     },
     "tests/test_qwen4_text_preflight.py": {
+      "executable": false
+    },
+    "tests/test_qwen4_transfer_ledger.py": {
       "executable": false
     },
     "tests/test_qwen_single_cuda_service.py": {
@@ -1578,6 +1593,9 @@
     "tools/accept_checkpoint.py": {
       "executable": false
     },
+    "tools/analyze_qwen4_cache_corpus.py": {
+      "executable": false
+    },
     "tools/attribute_kv_numerics.py": {
       "executable": false
     },
@@ -1622,6 +1640,9 @@
     },
     "tools/capture_environment.py": {
       "executable": true
+    },
+    "tools/capture_qwen4_cache_oracle.py": {
+      "executable": false
     },
     "tools/chat_llama31_70b_int8.py": {
       "executable": true
@@ -1684,6 +1705,12 @@
       "executable": false
     },
     "tools/plan_metadata.py": {
+      "executable": false
+    },
+    "tools/pr6a_attention_reference.py": {
+      "executable": false
+    },
+    "tools/pr6a_qwen_rope_witness_cpu.py": {
       "executable": false
     },
     "tools/preflight_deepseek_fp8.py": {
@@ -1749,6 +1776,9 @@
     "tools/qwen4_artifact_identity.py": {
       "executable": false
     },
+    "tools/qwen4_cache_replay.py": {
+      "executable": false
+    },
     "tools/qwen4_streaming_research.py": {
       "executable": false
     },
@@ -1762,6 +1792,9 @@
       "executable": false
     },
     "tools/replay_olmoe_head.py": {
+      "executable": false
+    },
+    "tools/replay_pr6a_fixtures_cpu.py": {
       "executable": false
     },
     "tools/replay_qwen4_stream_cpu.py": {
@@ -1843,6 +1876,9 @@
       "executable": false
     },
     "tools/validate_tiered_long_decode.py": {
+      "executable": false
+    },
+    "tools/verify_qwen4_cache_ledger.py": {
       "executable": false
     }
   },
