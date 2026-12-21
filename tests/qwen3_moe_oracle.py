@@ -82,19 +82,39 @@ def verify(root, provider):
     from layer_streaming.moe.research import TinyQwen3MoeReference
     ref = load_file(str(root/"oracle.safetensors"))
     stats = {}
-    def compare(group,x,y):
+    first = []
+    def compare(group,x,y,*,location):
+        if x.shape != y.shape or not x.numel():
+            raise ValueError(f"missing output row or shape mismatch at {location} {group}: {x.shape} vs {y.shape}")
         s = stats.setdefault(group, {"values":0,"max_abs":0.,"violations":0,"different":0})
-        assert x.shape == y.shape, (group,x.shape,y.shape)
+        s["rows"] = s.get("rows",0) + x.shape[0]
         a,b = x.float(),y.float()
         d = (a-b).abs()
         s["values"] += a.numel()
         s["different"] += (a!=b).sum().item()
         s["max_abs"] = max(s["max_abs"], d.max().item())
         s["violations"] += (~torch.isfinite(a) | ~torch.isfinite(b) | (d > .05 + .05*b.abs())).sum().item()
+        bad = ~torch.isfinite(a) | ~torch.isfinite(b) | (d > .05 + .05*b.abs())
+        if group == "b2_vs_b1" or group.endswith(".ids"):
+            # Compare original bytes as well as numeric equality for frozen B1 witnesses.
+            bytes_changed = x.dtype != y.dtype or not torch.equal(
+                x.contiguous().view(torch.uint8), y.contiguous().view(torch.uint8))
+            if bytes_changed:
+                s["bit_mismatches"] = s.get("bit_mismatches",0) + 1
+                bad |= a!=b
+        if bad.any() and not first:
+            ix = tuple(bad.nonzero()[0].tolist())
+            first.append({"location":location, "module":group,"row_channel":ix,
+                          "observed":float(a[ix]),"expected":float(b[ix])})
         if group.endswith(".logits"):
             s["top10_order_mismatches"] = s.get("top10_order_mismatches",0) + (a.topk(10).indices!=b.topk(10).indices).any(-1).sum().item()
             s["greedy_mismatches"] = s.get("greedy_mismatches",0) + (a.argmax(-1)!=b.argmax(-1)).sum().item()
-            s["rows"] = s.get("rows",0) + a.shape[0]
+            bad_rank = (a.topk(10).indices != b.topk(10).indices).any(-1)
+            if bad_rank.any() and not first:
+                row = int(bad_rank.nonzero()[0].item())
+                first.append({"location":location,"module":group,"row":row,
+                              "observed_top10":a[row].topk(10).indices.tolist(),
+                              "expected_top10":b[row].topk(10).indices.tolist()})
     serial = {}
     for reqs in ((0,), (1,), (0,1)):
         mode = "b2" if len(reqs)>1 else "b1"
@@ -102,23 +122,41 @@ def verify(root, provider):
         with TinyQwen3MoeReference(root, attention_backend=provider, observer=lambda l,k,x:obs.update({(l,k):x.detach()})) as model:
             for t in range(3):
                 inp = {r:PROMPTS[r] if t==0 else [CONT[r][t-1]] for r in reqs}
+                obs.clear()
                 outputs = model.step(inp)
+                expected_obs = {(l,k) for l in range(model.config.num_hidden_layers)
+                                for k in ("attention","ids","weights","experts")}
+                if set(outputs) != set(reqs) or set(obs) != expected_obs:
+                    raise ValueError(f"missing/unexpected request or layer observations, tick={t}")
                 off = 0
                 for r,toks in inp.items():
                     key=f"{r}.{t}"
-                    compare(mode+".logits",outputs[r],ref[key+".logits"])
+                    if outputs[r].shape != (len(toks),model.config.vocab_size):
+                        raise ValueError(f"missing logits rows or channels: request/tick {key}")
                     if mode == "b1":
                         serial[key] = outputs[r].clone()
                     else:
-                        compare("b2_vs_b1",outputs[r],serial[key])
-                    for (l,k),x in obs.items():
-                        x=x.reshape(-1,x.shape[-1])
-                        compare(mode+f".layer{l}."+k,x[off:off+len(toks)],ref[f"{key}.{l}.{k}"])
+                        compare("b2_vs_b1",outputs[r],serial[key], location=key)
+                    for l in range(model.config.num_hidden_layers):
+                        for k in ("attention","ids","weights","experts"):
+                            x=obs[(l,k)].reshape(-1,obs[(l,k)].shape[-1])
+                            compare(mode+f".layer{l}."+k,x[off:off+len(toks)],ref[f"{key}.{l}.{k}"],location=key)
+                    compare(mode+".logits",outputs[r],ref[key+".logits"],location=key)
                     off+=len(toks)
-    print(json.dumps({"torch":torch.__version__, "provider":provider, "results":stats},sort_keys=True))
-    if any(s["violations"] or s.get("top10_order_mismatches",0) or
-           (k.endswith(".ids") and s["different"]) for k,s in stats.items()):
-        raise SystemExit("strict CPU reference comparison failed; do not promote")
+    print(json.dumps({"torch":torch.__version__, "provider":provider, "results":stats,
+                      "first_failure":first},sort_keys=True))
+    expected_rows = sum(map(len,PROMPTS)) + sum(map(len,CONT))
+    validate_strict(stats, expected_rows)
+    return stats
+
+
+def validate_strict(stats, expected_rows):
+    keys = ("b1.logits","b2.logits","b2_vs_b1")
+    if (any(stats.get(k,{}).get("rows") != expected_rows for k in keys)
+            or any(s.get("rows") != expected_rows or s["violations"] or s.get("top10_order_mismatches",0)
+                   or s.get("greedy_mismatches",0) or s.get("bit_mismatches",0)
+                   or ((k.endswith(".ids") or k=="b2_vs_b1") and s["different"]) for k,s in stats.items())):
+        raise ValueError("strict CPU reference comparison failed; do not promote")
 
 
 if __name__ == "__main__":

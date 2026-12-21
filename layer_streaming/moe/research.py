@@ -73,6 +73,9 @@ class Qwen3MoeResearchStreamingEngine(SparseMoEStreamingEngine):
     Weight slots, expert transfer, cache, scheduler, dispatch, and layer execution
     use exactly the existing sparse engine. Not selectable by production services.
     """
+    # Keep strong owners when a device/stream fence fails. Never replay the tick or
+    # return unproven slots to any pool. The explicit caller can retry close.
+    _quarantined = set()
     adapter_type = Qwen3MoeModelAdapter
     attention_executor_type = Qwen3MoeAttentionExecutor
     research_reference = True
@@ -88,10 +91,41 @@ class Qwen3MoeResearchStreamingEngine(SparseMoEStreamingEngine):
         reserve = ReferencePagedExactBackend().estimate_workspace_shape(shape).bytes
         return KVPolicy(attention_backend=REFERENCE, page_size=16), int(reserve)
 
+    @classmethod
+    def _bounded_attention_plan(cls, config, policy, context, prefill_tokens, decode, prefill):
+        kv, provider = cls._attention_plan(config, policy, context, decode, prefill)
+        if type(prefill_tokens) is not int or not 1 <= prefill_tokens <= context:
+            raise ValueError("Prefill token budget must fit the private request context")
+        g = geometry(config)
+        # The provider reports zero *persistent* scratch. Its reference loops retain
+        # the output for every query, two FP32 page tiles and a reduction accumulator.
+        # Full-vocab traces and streamed head conversion are live at finish as well.
+        output = prefill_tokens * g.num_attention_heads * g.head_dim * 2
+        page_scratch = (4 * 16 * g.head_dim + 4 * g.head_dim + 4 * 16) * 4
+        head = prefill_tokens * g.vocab_size * (2 + 4 + 4)
+        return kv, provider + output + page_scratch + head
+
     def __init__(self, *args, **kwargs):
         if kwargs.get("phased_service") is not None or kwargs.get("kv_runtime") is not None:
             raise KVUnsupportedError("Qwen3-MoE GPU research supports only private B1 reference KV")
         super().__init__(*args, **kwargs)
+
+
+    def close(self):
+        if self.closed:
+            return
+        try:
+            torch.cuda.synchronize(self.device)
+        except BaseException:
+            self._quarantined.add(self)
+            self.run = self._reject_quarantined
+            raise
+        super().close()
+        self._quarantined.discard(self)
+
+    @staticmethod
+    def _reject_quarantined(*args, **kwargs):
+        raise RuntimeError("quarantined research engine cannot submit another model step")
 
 
 class _CPUBlock:

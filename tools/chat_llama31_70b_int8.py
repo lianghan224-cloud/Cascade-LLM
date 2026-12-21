@@ -19,7 +19,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from layer_streaming import (  # noqa: E402
     GenerationSession,
-    Llama31DecodeExecutor,
     MemoryPlanner,
     SamplingConfig,
     WeightFormat,
@@ -36,7 +35,6 @@ from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
-    resolve_execution_policy,
 )
 
 
@@ -742,7 +740,8 @@ def _allocate_runtime(
         load_seconds = opened.timings_seconds["checkpoint_fill"]
         resident_load_seconds = opened.timings_seconds["resident_load"]
         executor_started = time.perf_counter()
-        executor = resources.enter_context(Llama31DecodeExecutor(
+        from layer_streaming.entry_binding import decide_entry
+        executor = resources.enter_context(decide_entry(config, "chat", width=1).factory()(
             config,
             resident,
             vocab_runtime=vocab_runtime,
@@ -779,10 +778,10 @@ def _allocate_runtime(
 
 def initialize(args):
     from layer_streaming.model_config import load_local_model_config
-    from layer_streaming.model_registry import require_entry, resolve_model
-    spec = resolve_model(args.checkpoint)
+    from layer_streaming.entry_binding import decide_entry
+    decision = decide_entry(args.checkpoint, "chat", width=1)
     try:
-        require_entry(spec, "chat")
+        decision.require()
     except ValueError as error:
         raise SystemExit(str(error)) from error
     validate_args(args)
@@ -797,7 +796,7 @@ def initialize(args):
     if not tokenizer.chat_template:
         raise SystemExit("checkpoint tokenizer has no chat template")
 
-    policy = resolve_execution_policy(
+    policy = decision.policy(
         config,
         granularity=args.granularity,
         weight_store=args.weight_store,

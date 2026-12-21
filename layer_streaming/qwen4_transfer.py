@@ -1,0 +1,326 @@
+"""Bounded, ordered Qwen4 research transport. Only explicit cuda:N allocates CUDA.
+
+Slot lifetimes: host overwrite waits the last H2D; device overwrite waits last
+consumer's compute event. Submission and completion are distinct. The CPU
+simulator uses the same schedule, slices, buffers, cache, and math.
+"""
+from collections import Counter, OrderedDict
+from contextlib import contextmanager, nullcontext
+from dataclasses import asdict, dataclass
+from math import prod
+from threading import RLock
+from types import SimpleNamespace, MappingProxyType
+import torch
+
+from .model_inspection import weight_bindings
+from .qwen4_text_weights import Qwen4TextTensorStore, qwen4_text_weight_specs
+
+P = "model.language_model."
+
+def _layer(key):
+    return int(key.split(".layers.", 1)[1].split(".", 1)[0]) if ".layers." in key else -1
+
+def _common(key):
+    return ("mlp.experts." not in key and ".ple_embedding." not in key
+            and key not in ("lm_head.weight", P + "embed_tokens.weight"))
+
+@dataclass(frozen=True)
+class TransferPlan:
+    slots: int
+    slot_bytes: int
+    expert_bytes: int
+    head_rows: int
+    max_prefill_tokens: int
+    expert_cache_entries: int
+    prefetch: bool
+    # (layer, common bytes); layer -1 denotes the final residual mixer.
+    common_bytes: tuple
+    route_no_hits_one_token: int
+
+    @property
+    def pinned_bytes(self):
+        return self.slots * self.slot_bytes
+
+    @property
+    def device_slot_bytes(self):
+        return self.slots * self.slot_bytes
+
+    @property
+    def cache_bytes(self):
+        return self.expert_cache_entries * self.expert_bytes
+
+    def as_dict(self):
+        return dict(asdict(self), pinned_bytes=self.pinned_bytes,
+                    device_slot_bytes=self.device_slot_bytes, cache_bytes=self.cache_bytes)
+
+def plan_transfer(config, *, slots=2, head_rows=4096, max_prefill_tokens=32,
+                  expert_cache_entries=0, prefetch=True):
+    if (type(slots) is not int or slots not in (1,2) or type(prefetch) is not bool or
+            type(expert_cache_entries) is not int or expert_cache_entries < 0 or
+            any(type(x) is not int or x < 1 for x in (head_rows, max_prefill_tokens))):
+        raise ValueError("invalid bounded Qwen4 transfer controls")
+    specs = qwen4_text_weight_specs(config)
+    c = config["text_config"]
+    b = dict(float32=4,bfloat16=2)[specs["lm_head.weight"][1]]
+    common = Counter()
+    for key,(shape,_) in specs.items():
+        if _common(key):
+            common[_layer(key)] += b*prod(shape)
+    ebytes = 3*b*c["hidden_size"]*c["moe_intermediate_size"]
+    # Embedding/PLE demand packs contain only gathered rows; never a full table.
+    size = max(max(common.values()), ebytes,
+               b*c["hidden_size"]*min(head_rows,c["vocab_size"]),
+               b*max_prefill_tokens*max(c["hidden_size"],c["ple_embed_dim"]))
+    return TransferPlan(slots,size,ebytes,head_rows,max_prefill_tokens,expert_cache_entries,
+                        prefetch,tuple(sorted(common.items())),
+                        len(c["layer_types"])*c["num_experts_per_tok"]*ebytes)
+
+class IndexedWeights:
+    """Order of axes is checked *before* selecting a single physical expert."""
+    def __init__(self, store, config):
+        self.store = store
+        self.identity = store._stack if type(store) is Qwen4TextTensorStore else None
+        self.specs = qwen4_text_weight_specs(config)
+        if set(store) != set(self.specs):
+            raise ValueError("missing, duplicate or unexpected physical text keys")
+        self.common = {}
+        self.experts = {}
+        spec = SimpleNamespace(model_type="qwen4_moe", config=config)
+        for w in weight_bindings(spec):
+            if w.expert is None:
+                if _common(w.source):
+                    self.common.setdefault(_layer(w.source),[]).append(w.source)
+                continue
+            target=(w.layer,w.expert,w.target)
+            if target in self.experts:
+                raise ValueError("duplicate logical expert target")
+            if w.axis_order != (1,2) or len(w.source_slice)!=3 or w.source_slice[0]!=(w.expert,w.expert+1):
+                raise ValueError("invalid expert axis order")
+            self.experts[target] = w
+        self.experts = MappingProxyType(self.experts)
+        self.common = MappingProxyType({k: tuple(v) for k,v in self.common.items()})
+
+    def verify(self):
+        if type(self.store) is Qwen4TextTensorStore and (
+                not self.store._active or self.store._stack is not self.identity):
+            raise RuntimeError("Qwen4 mapping was closed or replaced")
+
+    def view(self,key):
+        self.verify()
+        t = self.store[key]
+        shape,dtype = self.specs[key]
+        if tuple(t.shape)!=tuple(shape) or t.device.type!='cpu' or t.dtype!=getattr(torch,dtype):
+            raise ValueError("wrong mapped tensor: "+key)
+        return t
+
+    def expert(self,layer,eid):
+        result=[]
+        for role in ("gate","up","down"):
+            w = self.experts[layer,eid,"expert."+role]
+            tensor=self.view(w.source)
+            if any(not 0<=a<b<=dim for (a,b),dim in zip(w.source_slice,tensor.shape)):
+                raise ValueError("expert slice outside physical checkpoint")
+            t=tensor[eid, slice(*w.source_slice[1]), slice(*w.source_slice[2])]
+            if tuple(t.shape)!=w.shape or not t.is_contiguous():
+                raise ValueError("expert projection layout mismatch")
+            result.append((role,t))
+        return result
+
+class _Proof:
+    def __init__(self, *events):
+        self.events=tuple(e for e in events if e is not None)
+        self.done=False
+    def wait(self):
+        if not self.done:
+            for event in self.events:
+                event.synchronize()
+            self.done=True
+
+@dataclass(frozen=True,eq=False)
+class _Ticket:
+    owner: object
+    slot: object
+    generation: int
+    layout: tuple
+
+
+class _Transport:
+    def __init__(self, plan, device):
+        self.plan=plan
+        self.mode="sim" if device=="sim" else "cuda"
+        self.device=torch.device("cpu" if device=="sim" else device)
+        if self.mode=="cuda" and (self.device.type!="cuda" or self.device.index is None):
+            raise ValueError("Qwen4 transport requires explicit sim or cuda:N")
+        self.counters=Counter()
+        self.by_layer={}
+        self.cache=OrderedDict()
+        self.seen=set()
+        self.checkpoint=None
+        self.quarantined=False
+        self.closed=False
+        self._lock=RLock()
+        self._cursor=0
+        self._slots=[]
+        n=plan.slot_bytes
+        real=self.mode=="cuda"
+        self.compute=torch.cuda.Stream(device=self.device) if real else None
+        self.copy=torch.cuda.Stream(device=self.device) if real else None
+        for _ in range(plan.slots):
+            self._slots.append(SimpleNamespace(
+                host=torch.empty(n,dtype=torch.uint8,device='cpu',pin_memory=real),
+                dev=torch.empty(n,dtype=torch.uint8,device=self.device),
+                ready=None,reuse=None,busy=False,generation=0,ticket=None,consuming=False))
+        # Fixed backing prevents cache eviction from growing the live set.
+        self.cache_buffers=[torch.empty(plan.expert_bytes,dtype=torch.uint8,device=self.device)
+                            for _ in range(plan.expert_cache_entries)]
+        self.free=list(range(len(self.cache_buffers)))
+        if real:
+            # The caching allocator can return storage whose preceding default
+            # stream consumer is unfinished even for newly empty tensors.
+            origin=torch.cuda.current_stream(self.device)
+            self.copy.wait_stream(origin)
+            self.compute.wait_stream(origin)
+
+    def computing(self):
+        return torch.cuda.stream(self.compute) if self.compute is not None else nullcontext()
+
+    def fence(self,stream):
+        if stream is None: return None
+        e=torch.cuda.Event()
+        e.record(stream)
+        return e
+
+    def proof(self):
+        return _Proof(self.fence(self.copy),self.fence(self.compute))
+
+    def synchronize(self):
+        if self.compute is not None:
+            self.copy.synchronize()
+            self.compute.synchronize()
+
+    def close(self):
+        if self.closed: return
+        if any(s.consuming or (s.busy and not self.quarantined) for s in self._slots):
+            raise RuntimeError('cannot close while transfer tickets are active')
+        self.synchronize()   # no release if either stream has unknown completion
+        self.closed=True
+        self.cache.clear(); self._slots.clear(); self.cache_buffers.clear()
+
+    def _ensure(self):
+        if self.closed or self.quarantined:
+            raise RuntimeError("transfer engine closed or quarantined")
+
+    def submit(self, items, group):
+        self._ensure()
+        items=list(items)
+        if not items or len(dict(items))!=len(items): raise ValueError("empty or duplicate pack")
+        # All public packs are homogeneous; avoid misaligned typed offsets
+        # and mixed host metadata/math operands. Validate before claiming slot.
+        dtype=items[0][1].dtype
+        if any(t.device.type!="cpu" or not t.is_contiguous() or t.dtype!=dtype for _,t in items):
+            raise ValueError("noncontiguous, non-CPU or mixed-dtype weight pack")
+        n=sum(t.numel()*t.element_size() for _,t in items)
+        if not n or n>self.plan.slot_bytes: raise ValueError("weight pack exceeds slot")
+        # A slot held by a prefetched pack must never be overwritten.
+        with self._lock:
+            for j in range(len(self._slots)):
+                idx=(self._cursor+j)%len(self._slots); s=self._slots[idx]
+                if not s.busy: break
+            else: raise RuntimeError("no free transfer slot")
+            self._cursor=(idx+1)%len(self._slots); s.busy=True; s.generation+=1
+        offset=0; layout=[]
+        try:
+            if s.ready is not None: s.ready.synchronize()  # host slot safe to overwrite
+            for name,t in items:
+                if t.device.type!="cpu" or not t.is_contiguous(): raise ValueError("noncontiguous or non-CPU mapped slice")
+                raw=t.detach().reshape(-1).view(torch.uint8)
+                s.host[offset:offset+raw.numel()].copy_(raw)
+                layout.append((name,offset,raw.numel(),tuple(t.shape),t.dtype))
+                offset+=raw.numel()
+            if self.copy is not None:
+                with torch.cuda.stream(self.copy):
+                    if s.reuse is not None: self.copy.wait_event(s.reuse)
+                    s.dev[:n].copy_(s.host[:n],non_blocking=True)
+                    s.ready=self.fence(self.copy)
+            else: s.dev[:n].copy_(s.host[:n])
+            self.counters[group+"_planned_bytes"]+=n
+            self.counters["h2d_submitted_bytes" if self.copy else "simulated_copy_bytes"]+=n
+            ticket=_Ticket(self,s,s.generation,tuple(layout))
+            s.ticket=ticket
+            return ticket
+        except BaseException:
+            self.quarantined=True
+            raise
+
+    @contextmanager
+    def consume(self, ticket):
+        self._ensure()
+        with self._lock:
+            if type(ticket) is not _Ticket or ticket.owner is not self:
+                raise RuntimeError("foreign or invalid transfer ticket")
+            s=ticket.slot; layout=ticket.layout
+            if not s.busy or s.ticket is not ticket or s.generation!=ticket.generation or s.consuming:
+                raise RuntimeError("stale or consumed transfer ticket")
+            s.consuming=True
+        try:
+            if self.compute is not None: self.compute.wait_event(s.ready)
+            # Callers perform all work on compute stream until release.
+            views={key:s.dev[o:o+n].view(dt).reshape(shape) for key,o,n,shape,dt in layout}
+            yield views
+            s.reuse=self.fence(self.compute)
+            with self._lock:
+                s.busy=False; s.ticket=None; s.consuming=False
+        except BaseException:
+            s.consuming=False
+            self.quarantined=True
+            raise
+
+    def pack(self,items,group):
+        return self.consume(self.submit(items,group))
+
+    def expert_groups(self,weights,layer,ids):
+        """Yield packs in routing order. Prefetch next miss before current math."""
+        ids=tuple(ids); plan=self.plan
+        ledger=self.by_layer.setdefault(layer,Counter())
+        ledger["unique_routed_experts"]+=len(ids)
+        ledger["unique_routed_bytes"]+=len(ids)*plan.expert_bytes
+        self.counters["requested_unique_expert_bytes"]+=len(ids)*plan.expert_bytes
+        if len(set(ids))!=len(ids): raise ValueError("expert union not deduplicated")
+        def submit(i):
+            key=layer,ids[i]
+            if key in self.cache: return None
+            return self.submit(weights.expert(*key),"routed_expert")
+        ticket=None
+        for i,eid in enumerate(ids):
+            key=(layer,eid)
+            if ticket is None and key in self.cache:
+                slot,views=self.cache.pop(key); self.cache[key]=(slot,views)
+                ledger["cache_hit_bytes"]+=plan.expert_bytes
+                self.counters["cache_hit_bytes"]+=plan.expert_bytes
+                yield eid,views
+                continue
+            if ticket is None: ticket=submit(i)
+            with self.consume(ticket) as views:
+                ledger["transferred_expert_bytes"]+=plan.expert_bytes
+                if key in self.seen:
+                    self.counters["expert_reloads"]+=1
+                    ledger["expert_reloads"]+=1
+                self.seen.add(key)
+                if self.cache_buffers:
+                    ci=self.free.pop() if self.free else self.cache.popitem(last=False)[1][0]
+                    cached={}; offset=0
+                    for role,t in views.items():
+                        byte=t.reshape(-1).view(torch.uint8)
+                        z=self.cache_buffers[ci][offset:offset+byte.numel()]
+                        z.copy_(byte); cached[role]=z.view(t.dtype).reshape(t.shape)
+                        offset+=byte.numel()
+                    views=cached
+                    self.cache[key]=(ci,views)
+                ticket=None
+                if plan.prefetch and plan.slots>1 and i+1<len(ids) and (layer,ids[i+1]) not in self.cache:
+                    ticket=submit(i+1)
+                yield eid,views
+
+def make_transport(plan, *, device):
+    if not isinstance(plan, TransferPlan): raise TypeError("expected immutable transfer plan")
+    return _Transport(plan, device)

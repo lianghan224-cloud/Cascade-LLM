@@ -65,6 +65,7 @@ class _Entry:
     payload: object = None
     position: int = 0
     pending: object = None
+    submitted: bool = False
     publishing: bool = False
     quarantine: str | None = None
     retained: tuple = ()
@@ -173,10 +174,21 @@ class StateCoordinator:
             raise ValueError("stale hybrid step")
         return e
 
+    def mark_submitted(self, step):
+        """Call before the first device operation; unresolved work is never abortable."""
+        with self._lock:
+            e = self._pending(step)
+            if e.submitted:
+                raise RuntimeError("step already submitted")
+            e.submitted = True
+
     def abort_staged(self, step):
         """Only for out-of-place CPU work or proved pre-submission failures."""
         with self._lock:
-            self._pending(step).pending = None
+            e = self._pending(step)
+            if e.submitted:
+                raise RuntimeError("cannot abort a submitted hybrid step")
+            e.pending = None
 
     def quarantine(self, step, error, *retained):
         with self._lock:
@@ -204,7 +216,12 @@ class StateCoordinator:
                 e.quarantine = "pending publication identity changed"
                 e.retained = (payload, wait)
                 raise RuntimeError(e.quarantine)
-            e.payload, e.position, e.pending, e.publishing = payload, step.stop, None, False
+            e.payload, e.position, e.pending, e.publishing, e.submitted = payload, step.stop, None, False, False
+
+    def validate_release(self, lease):
+        with self._lock:
+            if self._entry(lease).pending is not None:
+                raise RuntimeError("cannot recycle in-flight hybrid state")
 
     def release(self, lease):
         with self._lock:

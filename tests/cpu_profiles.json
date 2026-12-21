@@ -2,13 +2,83 @@
   "schema_version": 1,
   "scope": "Explicit CPU-only profiles. CUDA availability/count are synthetic false/zero; all real CUDA initialization, Driver and kernel boundaries are denied.",
   "profiles": {
-    "paged_correctness": ["test_stale_parent", "test_page_invariance", "test_foreign_lifecycle", "test_paged_query_boundaries", "test_orca_paged_contract", "test_orca_llama_differential", "test_single_token_prefill", "test_llama_reference", "test_tiny_ragged_batch_e2e", "test_kv_retirement_contract", "test_stability"],
-    "basic": ["test_plan", "test_quantization_spec", "test_numerical_contract", "test_vocab", "test_policy_resolution", "test_api_contract", "test_run_report", "test_cleanup_contracts", "test_cleanup_byte_sizes", "test_matrix_evidence_source", "test_qwen4_text_cpu", "test_qwen4_text_preflight", "test_exact_model_registry", "test_model_arch_hybrid", "test_qwen4_qsa_boundaries", "test_qwen3_moe_execution"],
-    "dense_fake": ["test_dense_decode_execution", "test_dense_decode_validator", "test_dense_r68_lifecycle", "test_dense_side_stream_contract"],
-    "lifecycle": ["test_active_tier_runtime", "test_active_tier_coordinator", "test_tiered_fences", "test_kv_lifecycle_hardening", "test_pinned_cpu_store", "test_gpu_hot_cache", "test_kv_b21_closure"],
-    "deployment": ["test_docker_contracts", "test_portable_deployment"],
-    "alpha_service": ["test_batch_scheduler", "test_shared_batch_demand", "test_service_sse", "test_native_b4_short", "test_native_b2_2k_serial", "test_olmoe_service_batch", "test_alpha_service_regression", "test_alpha_generation_timing", "test_generation_timing", "test_benchmarking"],
-    "kv_retirement": ["test_kv_framework_v1", "test_gather_sdpa_absolute_positions", "test_rgkv_lifecycle_transactions", "test_tiered_streaming_attention", "test_native_flash_sdpa_decode"]
+    "paged_correctness": [
+      "test_stale_parent",
+      "test_page_invariance",
+      "test_foreign_lifecycle",
+      "test_paged_query_boundaries",
+      "test_orca_paged_contract",
+      "test_orca_llama_differential",
+      "test_single_token_prefill",
+      "test_llama_reference",
+      "test_tiny_ragged_batch_e2e",
+      "test_kv_retirement_contract",
+      "test_stability"
+    ],
+    "basic": [
+      "test_plan",
+      "test_quantization_spec",
+      "test_numerical_contract",
+      "test_vocab",
+      "test_policy_resolution",
+      "test_api_contract",
+      "test_run_report",
+      "test_cleanup_contracts",
+      "test_cleanup_byte_sizes",
+      "test_matrix_evidence_source",
+      "test_qwen4_text_cpu",
+      "test_qwen4_text_preflight",
+      "test_exact_model_registry",
+      "test_model_arch_hybrid",
+      "test_qwen4_qsa_boundaries",
+      "test_qwen3_moe_execution"
+    ],
+    "dense_fake": [
+      "test_dense_decode_execution",
+      "test_dense_decode_validator",
+      "test_dense_r68_lifecycle",
+      "test_dense_side_stream_contract"
+    ],
+    "lifecycle": [
+      "test_active_tier_runtime",
+      "test_active_tier_coordinator",
+      "test_tiered_fences",
+      "test_kv_lifecycle_hardening",
+      "test_pinned_cpu_store",
+      "test_gpu_hot_cache",
+      "test_kv_b21_closure"
+    ],
+    "deployment": [
+      "test_docker_contracts",
+      "test_portable_deployment"
+    ],
+    "alpha_service": [
+      "test_batch_scheduler",
+      "test_shared_batch_demand",
+      "test_service_sse",
+      "test_native_b4_short",
+      "test_native_b2_2k_serial",
+      "test_olmoe_service_batch",
+      "test_alpha_service_regression",
+      "test_alpha_generation_timing",
+      "test_generation_timing",
+      "test_benchmarking"
+    ],
+    "kv_retirement": [
+      "test_kv_framework_v1",
+      "test_gather_sdpa_absolute_positions",
+      "test_rgkv_lifecycle_transactions",
+      "test_tiered_streaming_attention",
+      "test_native_flash_sdpa_decode"
+    ],
+    "no_gpu_research": [
+      "test_no_gpu_entry_binding",
+      "test_qwen4_physical_state",
+      "test_qwen4_streaming",
+      "test_qwen4_streaming_binding",
+      "test_qwen4_artifact_gates",
+      "test_benchmark_request_lifecycle"
+    ]
   },
   "method_allowlists": {
     "alpha_service": {
@@ -123,6 +193,54 @@
       ],
       "test_native_flash_sdpa_decode": [
         "NativeFlashDecodeTest.test_grouped_operand_replay_uses_valid_slots_and_exact_native_op_contract"
+      ]
+    },
+    "no_gpu_research": {
+      "test_no_gpu_entry_binding": [
+        "EntryMatrix.test_family_tasks_and_research_only_never_allocates",
+        "EntryMatrix.test_isomorphic_plugin_plans_but_cannot_borrow_dense_run",
+        "EntryMatrix.test_private_b1_preflight_and_workspace",
+        "EntryMatrix.test_oracle_rejects_one_ulp_batch_drift_missing_row_rank_or_router",
+        "EntryMatrix.test_uncertain_device_fence_quarantines_before_release",
+        "EntryMatrix.test_bitwise_gate_rejects_actual_packed_ulp_under_hf_gate"
+      ],
+      "test_qwen4_physical_state": [
+        "PhysicalStates.test_noncontiguous_absolute_reads_and_two_live_owners",
+        "PhysicalStates.test_aborted_and_reused_page_rejects_prior_generation",
+        "PhysicalStates.test_unknown_submission_cannot_abort_release_or_admit",
+        "PhysicalStates.test_incomplete_duplicate_wrong_layer_and_out_of_range_reject",
+        "PhysicalStates.test_failed_record_and_cleanup_remain_owned",
+        "PhysicalStates.test_coordinator_no_release_before_join",
+        "PhysicalStates.test_1000_commit_release_or_cancel_cycles",
+        "PhysicalStates.test_sparse_boundary_groups_and_unfilled_tail_in_shuffled_pool",
+        "PhysicalStates.test_same_owner_page_alias_and_reordering_rejected_before_write"
+      ],
+      "test_qwen4_streaming": [
+        "Qwen4StreamingTests.test_slot_plans_dedup_cache_and_layer_math",
+        "Qwen4StreamingTests.test_full_40_layer_sequence_and_traces",
+        "Qwen4StreamingTests.test_expert_slice_wrong_axis_detected",
+        "Qwen4StreamingTests.test_plan_rejects_bad_limits_and_wrong_mode",
+        "Qwen4StreamingTests.test_paged_sparse_absolute_visibility_2047_to_2053",
+        "Qwen4StreamingTests.test_ticket_generation_owner_and_double_consume",
+        "Qwen4StreamingTests.test_post_copy_failure_quarantines_slots"
+      ],
+      "test_qwen4_streaming_binding": [
+        "StreamingBindingTest.test_static_budget_negative_and_aggregate",
+        "StreamingBindingTest.test_bound_sim_scheduler_and_reference",
+        "StreamingBindingTest.test_cancel_before_compute_and_forbidden_id",
+        "StreamingBindingTest.test_submitted_failure_quarantines_both_owners",
+        "StreamingBindingTest.test_research_entry_and_actual_old_route_ledger",
+        "StreamingBindingTest.test_explicit_sim_never_substitutes_for_cuda"
+      ],
+      "test_qwen4_artifact_gates": [
+        "OracleArtifactTests.test_ordered_topk_and_missing_output_fail",
+        "OracleArtifactTests.test_corrupt_route_and_trace_identity_fail",
+        "OracleArtifactTests.test_nan_and_wrong_inputs_fail",
+        "OracleArtifactTests.test_identity_prompt_partition_and_joint_omission_fail",
+        "OracleArtifactTests.test_complete_full_capture_can_be_projected_to_declared_routes"
+      ],
+      "test_benchmark_request_lifecycle": [
+        "BenchmarkRequestLifecycleTest.test_synthetic_tokens_run_as_one_session_and_release_request"
       ]
     }
   },
