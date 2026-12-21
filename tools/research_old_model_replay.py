@@ -37,6 +37,38 @@ def parser():
     return p
 
 
+def _check_returned_path(row, route, phase, provider):
+    """Read the implementation's returned metrics, independently of dispatcher intent."""
+    width = row.get('work_item_width')
+    if (row.get('returned_provider') != provider or type(width) is not int or width < 1
+            or row.get('returned_phase') != ('decode' if phase == 'decode' else 'prefill')):
+        raise ValueError('missing or contradictory returned provider, phase or width')
+    leaf = row.get('actual_attention_provider')
+    if phase == 'full_prefill':
+        if leaf != provider or width != 1:
+            raise ValueError('unexpected G1 Prefill implementation or width')
+        return
+    from layer_streaming.attention.paged.native_flash_sdpa import (
+        NATIVE_FLASH_SDPA_DECODE, NATIVE_FLASH_SDPA_DECODE_2K, NATIVE_FLASH_SDPA_MHA_DECODE, OP_NAME)
+    from layer_streaming.attention.paged.native_flash_sdpa_b2 import NAME as B2, VARLEN_OP
+    single = {PROFILES['llama'][1]: NATIVE_FLASH_SDPA_DECODE_2K,
+              PROFILES['qwen3'][1]: NATIVE_FLASH_SDPA_DECODE,
+              PROFILES['olmoe'][1]: NATIVE_FLASH_SDPA_MHA_DECODE}[route]
+    if width == 1:
+        wanted = (single, 'planned_native_singleton', OP_NAME, 1)
+    elif route == PROFILES['qwen3'][1] and width in (2, 4):
+        wanted = (B2 if width == 2 else route, f'native_packed_varlen_b{width}', VARLEN_OP, 1)
+    elif width == 2 and route in (PROFILES['llama'][1], PROFILES['olmoe'][1]):
+        tick = 'native_serial_attention_b2_2k' if route == PROFILES['llama'][1] else 'native_serial_rows_b2'
+        wanted = (single, tick, OP_NAME, 2)
+    else:
+        raise ValueError('unadmitted G1 decode width')
+    if (type(row.get('attention_operator_calls')) is not int
+            or type(row.get('attention_batch_size')) is not int or row['attention_batch_size'] != width
+            or (leaf, row.get('native_tick'), row.get('native_op'), row['attention_operator_calls']) != wanted):
+        raise ValueError('unexpected physical decode provider, operator or call count')
+
+
 def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=None):
     """Reconcile successful dispatch with independent completed calls, by phase."""
     from collections import Counter
@@ -76,6 +108,8 @@ def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=Non
             if (row.get('selected') != provider or row.get(engine_key) != provider
                     or row.get('selection_mode') != selection):
                 raise ValueError('planned and observed phase providers differ')
+            if completed:
+                _check_returned_path(row, route, phase, provider)
             if completed and (row.get('status') != 'completed'
                     or row.get('execution_path') != 'paged_dispatcher'
                     or row.get('error', 'missing') is not None

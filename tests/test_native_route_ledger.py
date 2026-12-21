@@ -18,16 +18,59 @@ class NativeRouteLedgerTests(unittest.TestCase):
         self.harness.setUp()
         self.addCleanup(self.harness.doCleanups)
 
-    def run_phases(self):
-        with self.harness.runtime() as runtime:
-            state = runtime.create_request(8)
-            for n, phase in ((2, "prefill"), (1, "decode")):
+    def run_phases(self, width=1, manager=None):
+        with manager or self.harness.runtime() as runtime:
+            states = [runtime.create_request(8) for _ in range(width)]
+            def step(selected, lengths, phase):
                 def x(h):
-                    return torch.ones(n, h, 128, dtype=torch.bfloat16, device="cpu")
-                runtime.append((state,), 0, x(8), x(8), (n,))
-                runtime.attend((state,), 0, x(32), (n,), phase=phase)
+                    return torch.ones(sum(lengths), h, 128, dtype=torch.bfloat16, device="cpu")
+                runtime.append(selected, 0, x(runtime.num_kv_heads), x(runtime.num_kv_heads), lengths)
+                runtime.attend(selected, 0, x(runtime.num_query_heads), lengths, phase=phase)
+            for row, state in enumerate(states):
+                step((state,), (2 + row,), "prefill")
+            step(tuple(states), (1,) * width, "decode")
             runtime.quiesce()
             return runtime.profile_stats()
+
+    def test_dense_and_mha_serial_rows_are_two_calls_not_one_varlen(self):
+        from layer_streaming.attention.paged.native_flash_sdpa_b2 import NativeFlashSDPAMHASerialRowsBackend
+        from layer_streaming.attention.paged.native_flash_sdpa_b2_2k_serial import NativeFlashSDPAB2_2KSerialAttentionBackend
+        for cls, heads, kv, page_count, leaf in (
+            (NativeFlashSDPAMHASerialRowsBackend,16,16,16,"native_flash_sdpa_decode_mha"),
+            (NativeFlashSDPAB2_2KSerialAttentionBackend,32,8,258,"native_flash_sdpa_decode_2k"),
+        ):
+            reg = b4.default_paged_registry(load_cuda=False)
+            backend = cls()
+            reg.register(PagedProviderBundle(cls.name, backend, b4.TorchPagedKVKernelBackend()))
+            with patch("layer_streaming.kv.runtime.validate_runtime_provider",return_value=backend):
+                manager = b4.PagedKVRuntime(layer_count=1, num_query_heads=heads, num_kv_heads=kv,
+                    head_dim=128, page_count=page_count, page_size=16, device="cpu",
+                    dtype=torch.bfloat16, policy=b4.KVPolicy(attention_backend=cls.name),
+                    prefill_backend="gather_sdpa_prefill", provider_registry=reg)
+            ledger, _ = verify_route_ledger(self.run_phases(2, manager), cls.name,
+                                            scheduled_calls={"full_prefill":2, "decode":1})
+            row = next(r for r in ledger["executions"] if r["workload"]=="decode")
+            self.assertEqual((row["actual_attention_provider"], row["attention_operator_calls"]),
+                             (leaf, 2))
+
+    def test_lower_width_leaf_and_packed_op_are_not_attributed_to_wrapper(self):
+        for width in (1, 2, 4):
+            stats = self.run_phases(width)
+            ledger, _ = verify_route_ledger(stats, b4.NAME,
+                scheduled_calls={"full_prefill":width, "decode":1})
+            row = next(r for r in ledger["executions"] if r["workload"] == "decode")
+            self.assertEqual(row["attention_operator_calls"], 1)
+            self.assertEqual(row["work_item_width"], width)
+            self.assertEqual(row["actual_attention_provider"],
+                             {1:"native_flash_sdpa_decode", 2:b4.B2_NAME, 4:b4.NAME}[width])
+            for key, value in (("actual_attention_provider", "reference_paged_exact"),
+                               ("attention_operator_calls", 0), ("native_op", None),
+                               ("returned_provider", None), ("work_item_width", 3)):
+                bad = deepcopy(stats)
+                next(r for r in bad["actual_attention_execution_summary"]["executions"]
+                     if r["workload"] == "decode")[key] = value
+                with self.subTest(width=width, key=key), self.assertRaises(ValueError):
+                    verify_route_ledger(bad, b4.NAME)
 
     def test_configured_gather_and_native_completion_reconcile(self):
         stats = self.run_phases()

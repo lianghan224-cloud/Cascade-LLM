@@ -769,7 +769,7 @@ class KVExecutionCoordinator:
 
     def _record_dispatch_execution(self, workload, path, status, error=None,
                                    completion_fence=None, states=(), layer=None,
-                                   host_execute_ms=None, dense_final=False):
+                                   host_execute_ms=None, dense_final=False, returned_metrics=None):
         decision = self.runtime.dispatcher.last_decision or {}
         invoked = self.runtime.dispatcher._engine_invoked
         recorder = (self.runtime._metrics.record_dense_execution if dense_final
@@ -781,8 +781,17 @@ class KVExecutionCoordinator:
                 "cuda_event" if completion_fence is not None else
                 "cpu_return" if status == "completed" and self.runtime.device.type == "cpu" else None
             )
+            reported = returned_metrics or {}
+            returned = reported.get("provider")
+            # A profiled wrapper can deliberately call a registered lower-width
+            # implementation. Do not relabel that leaf as the wrapper or infer
+            # operator calls from the logical batch width.
             binding = (decision["requested"], decision["selected"], native_mode,
-                       decision["is_reference"], proof_source)
+                       decision["is_reference"], proof_source, returned,
+                       reported.get("actual_attention_provider", returned),
+                       reported.get("phase"), len(states), reported.get("native_tick"),
+                       reported.get("native_op"), reported.get("attention_batch_size"),
+                       reported.get("attention_operator_calls"))
         recorder(
             native_phase_binding=binding,
             engine=(decision.get("attention_backend", "unavailable")
@@ -1366,7 +1375,7 @@ class KVExecutionCoordinator:
             workload.value,
             "paged_dispatcher",
             "submitted" if completion_fence is not None else "completed",
-            completion_fence=completion_fence,
+            completion_fence=completion_fence, returned_metrics=result.provider_metrics,
             states=requests, layer=layer, host_execute_ms=elapsed,
         )
         return result

@@ -130,6 +130,12 @@ class StreamingBindingTest(unittest.TestCase):
                        reference_fallback_calls=0, decisions=decisions)
         executions = [dict(d, engine=d['selected'], execution_path='paged_dispatcher', error=None,
                            status='completed', completion_source='cpu_return') for d in decisions]
+        for e in executions:
+            e.update(returned_provider=e['selected'], work_item_width=1)
+        executions[0].update(returned_phase='prefill', actual_attention_provider='gather_sdpa_prefill')
+        executions[1].update(returned_phase='decode', actual_attention_provider='native_flash_sdpa_decode',
+                             native_op='aten::_scaled_dot_product_flash_attention', native_tick='planned_native_singleton',
+                             attention_batch_size=1, attention_operator_calls=1)
         ledger = dict(schema_version=2, fallback_calls=0, failed_calls=0, pending_calls=0,
                       unresolved_error_calls=0, total_calls=2, executions=executions)
         stats={'actual_attention_execution_summary':ledger,'provider_routing_summary':routing}

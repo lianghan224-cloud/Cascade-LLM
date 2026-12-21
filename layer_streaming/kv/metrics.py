@@ -321,7 +321,9 @@ class KVMetrics:
                         "fallback_reason", "residency_path", "error"), key[:7]))
         if key[7] is not None:
             row.update(zip(("requested", "selected", "selection_mode", "is_reference",
-                            "completion_source"), key[7]))
+                            "completion_source", "returned_provider", "actual_attention_provider",
+                            "returned_phase", "work_item_width", "native_tick", "native_op",
+                            "attention_batch_size", "attention_operator_calls"), key[7]))
         return row
 
     @property
