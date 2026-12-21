@@ -175,3 +175,22 @@ class IndependentCompatibility(unittest.TestCase):
                     self.assertFalse(static["device_verified"])
                     self.assertFalse(static["production_admitted"])
                     self.assertFalse(report["production_admitted"])
+    def test_nonsquare_dense_needs_explicit_family_capability_and_preserves_v1(self):
+        from layer_streaming.adapter import ModelGeometry
+        values = dict(model_id="independent", hidden_size=2048, intermediate_size=100,
+                      num_hidden_layers=1, num_attention_heads=32, num_key_value_heads=4,
+                      head_dim=128, vocab_size=128, max_position_embeddings=64)
+        self.addCleanup(unregister, NAME)
+        register_model_adapter(NAME, FixtureDense, architectures=(ARCH,))
+        with self.assertRaises(ValueError):
+            ModelGeometry(model_type=NAME, **values)
+        unregister(NAME)
+        register_model_adapter(NAME, FixtureDense, architectures=(ARCH,), independent_attention_width=True)
+        g = ModelGeometry(model_type=NAME, **values)
+        payload = g.as_dict()
+        self.assertNotIn("independent_attention_width", payload)
+        self.assertEqual(ModelGeometry.from_dict(payload), g)
+        with self.assertRaises(ValueError):
+            ModelGeometry(model_type="llama", **values)
+        with self.assertRaises(ValueError):
+            resolve_backend_plan({"model_type": NAME, "architectures": [ARCH]}, "run").require()
