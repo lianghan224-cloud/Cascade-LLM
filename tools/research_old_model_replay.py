@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Re-run old Native model profiles with actual batch width and raw logits.
+
+No CUDA in --plan-only or --reference-only; real execution is explicit.
+Default inputs are deterministic NEW witnesses, not the unavailable old raw
+receipt. Supply --samples for the original prompt IDs when available.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import threading
+import time
+
+
+PROFILES={
+    'llama':('Llama-3.1-8B-Instruct','native_flash_sdpa_decode_b2_2k_serial_attention',2048,258,(2,)),
+    'qwen3':('Qwen3-8B','native_flash_sdpa_decode_b4_short',64,16,(2,4)),
+    'olmoe':('OLMoE-1B-7B-0924','native_flash_sdpa_decode_mha_serial_rows',64,8,(2,)),
+}
+
+
+def parser():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--model',choices=PROFILES,required=True)
+    p.add_argument('--models-root',type=Path,required=True)
+    p.add_argument('--output',type=Path,required=True)
+    m=p.add_mutually_exclusive_group(required=True)
+    m.add_argument('--plan-only',action='store_true')
+    m.add_argument('--reference-only',action='store_true')
+    m.add_argument('--cuda-execute',action='store_true')
+    p.add_argument('--reference',type=Path,help='independent HF raw output')
+    p.add_argument('--reference-gpu',action='store_true',help='explicitly run HF reference on cuda:0; only with --reference-only')
+    p.add_argument('--reference-attn',choices=('eager','sdpa'),default='eager')
+    p.add_argument('--samples',type=Path,help='JSON array with prompt ID arrays, length max required batch width')
+    p.add_argument('--timeout',type=float,default=300)
+    return p
+
+
+def main(argv=None):
+    a=parser().parse_args(argv)
+    if a.reference_gpu and not a.reference_only:
+        raise ValueError('--reference-gpu requires --reference-only')
+    name,route,cap,pages,widths=PROFILES[a.model]
+    checkpoint=a.models_root/name
+    if a.samples:
+        prompts=json.loads(a.samples.read_text())
+        source='user_supplied_frozen_ids'
+    else:
+        lens=[2048,2047] if a.model=='llama' else ([11,12,13,14] if a.model=='qwen3' else [11,12])
+        prompts=[[17+(i%23) for i in range(n)] for n in lens]
+        source='new_deterministic_witness_not_historical'
+    count=3 if a.model=='llama' else 8
+    if len(prompts)!=max(widths) or any(not v or len(v)>cap or any(type(i) is not int or i<0 for i in v) for v in prompts):
+        raise ValueError('incorrect prompt shape for selected Native profile')
+    # Llama provider reservation ceiling 2051; short routes <=64 visible.
+    if any(len(s)+count>(2051 if a.model=='llama' else 64) for s in prompts):
+        raise ValueError('prompt+generation exceeds Native reservation')
+    common=['--checkpoint',str(checkpoint),'--mode','single','--device','cuda',
+            '--native-phased-decode',route,'--kv-prefill-backend','gather_sdpa_prefill',
+            '--max-active',str(max(widths)),'--max-batch-size',str(max(widths)),
+            '--prefill-chunk-tokens',str(cap),'--page-count',str(pages),
+            '--safety-margin-mib','1024','--pinned-budget-mib','512',
+            '--host-budget-mib','131072','--port','0']
+    common+=['--gpu-memory-budget-mib','22528'] if a.model=='olmoe' else ['--gpu-weight-budget-mib','4096']
+    a.output.mkdir(parents=True,exist_ok=False)
+    receipt={'model':a.model,'checkpoint':str(checkpoint),'samples':prompts,
+             'input_source':source,'generation_tokens':count,'route':route,
+             'widths_required':widths,'runtime_argv':common,'GPU':'GPU_NOT_RUN','numeric':'NOT_RUN'}
+    def save():
+        (a.output/'report.json').write_text(json.dumps(receipt,indent=2,sort_keys=True)+'\n')
+    save()
+    if a.plan_only:
+        from contextlib import redirect_stdout
+        from tools.serve_gloo_pp_cpu import main as serve
+        with (a.output/'plan.json').open('w') as f,redirect_stdout(f):
+            serve(common+['--plan-only'])
+        return 0
+    import torch
+    if a.reference_only:
+        # Independent Transformers CPU, never imports Cascade model math.
+        from transformers import AutoModelForCausalLM
+        ref_device='cuda:0' if a.reference_gpu else 'cpu'
+        hf=AutoModelForCausalLM.from_pretrained(checkpoint,local_files_only=True,
+                      torch_dtype=torch.bfloat16,attn_implementation=a.reference_attn,device_map=ref_device).eval()
+        refs=[]
+        with torch.inference_mode():
+            for ids in prompts:
+                seq=torch.tensor([ids],dtype=torch.long,device=ref_device)
+                rows=[]; tokens=[]; past=None
+                for _ in range(count):
+                    out=hf(input_ids=seq,past_key_values=past,use_cache=True)
+                    past=out.past_key_values
+                    row=out.logits[0,-1].float().cpu()
+                    rows.append(row)
+                    token=int(row.argmax())
+                    tokens.append(token)
+                    seq=torch.tensor([[token]],dtype=torch.long,device=ref_device)
+                refs.append({'token_ids':tokens,'logits':torch.stack(rows)})
+        torch.save({'prompts':prompts,'reference':refs,'device':ref_device,
+                    'attn_implementation':a.reference_attn,'torch':torch.__version__},a.output/'hf_reference.pt')
+        receipt['numeric']='HF_INDEPENDENT_REFERENCE_ONLY'
+        receipt['reference_device']=ref_device
+        receipt['reference_attn']=a.reference_attn
+        receipt['GPU']='REFERENCE_EXECUTED' if a.reference_gpu else 'GPU_NOT_RUN'
+        save()
+        return 0
+    from tools.serve_gloo_pp_cpu import main as serve
+    from tools.replay_validation_service import replay_one
+    from layer_streaming import batch_scheduler
+    original=batch_scheduler.run_batch_work_item
+    rows={}; calls=[]; current=[]; failures=[]; responses={}; thread=[]
+    def observer(logits):
+        current.append(logits.detach().float().cpu().clone())
+    def wrapped(executor,runtime,request_ids,token_ids,positions):
+        current.clear()
+        result=original(executor,runtime,request_ids,token_ids,positions)
+        if len(current)!=1 or current[0].shape[0]!=1 or current[0].shape[1]!=len(request_ids):
+            raise RuntimeError('unmapped raw selected-logits rows')
+        for i,rid in enumerate(request_ids):
+            rows.setdefault(rid,[]).append(current[0][0,i])
+        calls.append({'request_ids':list(request_ids),'lengths':[len(t) for t in token_ids],
+                      'positions':[list(p) for p in positions]})
+        return result
+    def listening(server,service):
+        service.scheduler.executor.logits_observer=observer
+        batch_scheduler.run_batch_work_item=wrapped
+        def client():
+            url='http://127.0.0.1:'+str(server.server_port)+'/v1/generate'
+            def one(rid,i):
+                return replay_one(url,{'id':i,'input_ids':prompts[i]},rid,seed=20261221,
+                        max_new_tokens=count,eos_ids=[],timeout=a.timeout,cancel_after_first=False)
+            try:
+                groups=[]
+                rid=0
+                for i in range(len(prompts)):
+                    rid+=1
+                    responses[rid]=one(rid,i)
+                groups.append(('serial',list(range(1,rid+1))))
+                for width in widths:
+                    start=rid+1
+                    with ThreadPoolExecutor(max_workers=width) as pool:
+                        fs=[pool.submit(one,start+i,i) for i in range(width)]
+                        for i,f in enumerate(fs): responses[start+i]=f.result()
+                    rid+=width
+                    groups.append(('burst'+str(width),list(range(start,rid+1))))
+                receipt['groups']=groups
+                receipt['service_cleanup_errors']=list(service.cleanup_errors)
+                receipt['service_peak_batch_width']=service.peak_batch_width
+            except BaseException as e: failures.append(repr(e))
+            finally: server.shutdown()
+        t=threading.Thread(target=client); thread.append(t); t.start()
+    try:
+        serve(common,on_listening=listening)
+        for t in thread:t.join()
+    finally:
+        batch_scheduler.run_batch_work_item=original
+        torch.save({'responses':responses,'raw_rows':rows,'calls':calls},a.output/'raw_replay.pt')
+        receipt['GPU']='EXECUTED_UNQUALIFIED'
+        receipt['errors']=failures
+        receipt['actual_decode_widths']=sorted(set(len(c['request_ids']) for c in calls
+                                                   if all(n==1 for n in c['lengths']) and
+                                                   all(p[0]>0 for p in c['positions'])))
+        save()
+    if failures or not responses or any(r['status']!='finished' or len(r['token_ids'])!=count for r in responses.values()):
+        raise RuntimeError('incomplete real replay')
+    if any(len(rows.get(rid,[]))!=count for rid in responses):
+        raise RuntimeError('missing raw selected-logits steps')
+    actual=set(receipt['actual_decode_widths'])
+    if not set(widths)<=actual:
+        raise RuntimeError('required actual decode widths not observed')
+    serial={i:torch.stack(rows[i+1]) for i in range(len(prompts))}
+    mismatches=[]
+    for rid,r in responses.items():
+        i=int(r['sample_id'])
+        x=torch.stack(rows[rid])
+        if not torch.equal(x,serial[i]):mismatches.append(rid)
+    receipt['B1_bitwise_mismatched_requests']=mismatches
+    if a.reference:
+        hf=torch.load(a.reference,map_location='cpu',weights_only=True)
+        if hf['prompts']!=prompts or len(hf['reference'])!=len(prompts):
+            raise ValueError('reference input mismatch')
+        bad=[]
+        for rid,r in responses.items():
+            ref=hf['reference'][int(r['sample_id'])]
+            y=ref['logits']; x=torch.stack(rows[rid])
+            if (x.shape!=y.shape or not torch.isfinite(x).all() or not torch.isfinite(y).all()
+                or not bool(((x-y).abs()<=.05+.05*y.abs()).all())
+                or not torch.equal(x.topk(10).indices,y.topk(10).indices)
+                or r['token_ids']!=ref['token_ids']): bad.append(rid)
+        receipt['HF_failed_requests']=bad
+        receipt['numeric']='PASS' if not bad and not mismatches else 'FAIL'
+    else: receipt['numeric']='NO_INDEPENDENT_REFERENCE'
+    save()
+    if mismatches or receipt['numeric']!='PASS':
+        raise RuntimeError('strict gate not passed; see retained report')
+    return 0
+
+
+if __name__=='__main__':
+    raise SystemExit(main())
