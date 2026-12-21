@@ -45,5 +45,13 @@ class OracleArtifactTests(unittest.TestCase):
         for row in g["trace"]:
             row.update({"layer.0."+k:torch.tensor([1.]) for k in ("attn_out","moe_out","out","recurrent")})
         self.assertTrue(compare(r,g,require_trace=True)["ok"])
+        # Only HF Qwen4's documented raw-vs-runtime QSA spelling is equivalent.
+        q=self.gold(); other=deepcopy(q)
+        q["trace_layer_types"]=["indexed_attention"]; other["trace_layer_types"]=["full_attention"]
+        self.assertTrue(compare(q,other,require_trace=True)["ok"])
+        other["trace_layer_types"]=["linear_attention"]
+        with self.assertRaises(ValueError):compare(q,other,require_trace=True)
+        other.pop("trace_layer_types")
+        with self.assertRaises(ValueError):compare(q,other,require_trace=True)
         del g["trace"][0]["layer.0.out"]
         with self.assertRaises(ValueError):compare(r,g,require_trace=True)

@@ -20,6 +20,14 @@ def trace_keys(layers,scope):
     return keys
 
 
+def canonical_qwen4_types(layers):
+    # HF 5.27 Qwen4MoeTextConfig.__post_init__ normalizes the on-disk full_attention
+    # spelling to indexed_attention. This contract applies to Qwen4 artifacts only;
+    # it does not equate dense and indexed attention in any general backend.
+    trace_keys(layers,"routes")  # validate the vocabulary before canonicalizing
+    return tuple("indexed_attention" if k=="full_attention" else k for k in layers)
+
+
 def compare(ref,got, *, require_trace=False):
     identity=ref.get("identity")
     allowed={"config.json","model.safetensors.index.json","fixture_identity.json","model.safetensors",
@@ -65,8 +73,8 @@ def compare(ref,got, *, require_trace=False):
                 len(ref["trace"])!=len(got.get("trace",())) or len(ref["trace"])!=len(ref["chunks"])):
             raise ValueError("missing or incompatible trace steps")
         rscope=ref.get("trace_scope","full"); gscope=got.get("trace_scope","full")
-        layers=ref.get("trace_layer_types",got.get("trace_layer_types"))
-        glayers=got.get("trace_layer_types",layers)
+        layers=canonical_qwen4_types(ref.get("trace_layer_types"))
+        glayers=canonical_qwen4_types(got.get("trace_layer_types"))
         rkeys=trace_keys(layers,rscope);gkeys=trace_keys(glayers,gscope)
         if layers!=glayers or not rkeys<=gkeys:
             raise ValueError("observed trace geometry or scope cannot cover the reference")
