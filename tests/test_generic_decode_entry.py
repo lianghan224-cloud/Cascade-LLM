@@ -109,3 +109,94 @@ class TestGenericDecodeEntry(unittest.TestCase):
         for i,count in ((0,2),(1,1)):
             for key in required_stages(i,2):
                 self.assertEqual(buf[key].shape[:2],(1,count));self.assertEqual(buf[key].device.type,"cpu")
+
+    def test_exact_bytes_and_zero_ownership(self):
+        self.assertFalse(g.bitwise_equal(torch.tensor([0.]),torch.tensor([-0.])))
+        for inv in (None,{},{"active_requests":1,"kv_pool_allocated_pages":0},{"active_requests":0,"kv_pool_allocated_pages":False}):
+            with self.assertRaises(ValueError): g.checked_cleanup({"cleanup":inv})
+        g.checked_cleanup({"cleanup":{"active_requests":0,"kv_pool_allocated_pages":0}})
+
+    def test_native_control_65_rejected_before_device_or_weight_open(self):
+        p=self.fixture(dict(prompt=[1]*64,forced=[2]))
+        with self.assertRaisesRegex(ValueError,"above 64"):
+            g.main(["--arm","native","--model","llama","--checkpoint",str(p.parent/"unused"),
+                    "--case",str(p),"--output",str(p.parent/"out")])
+
+    def test_synthetic_compare_cli_repeat_positive_and_negative_no_cuda(self):
+        """Entire offline CLI including actual receipt validator; manufactured fixture, NOT GPU evidence."""
+        from safetensors.torch import save_file
+        from tools.generic_decode_trace import required_stages
+        from tools.generic_decode_route import SOURCE_SHA256
+        from copy import deepcopy
+        import math
+        path=self.fixture({}).parent
+        case=g.case_for("llama","forced",2)
+        n,h,k,v=g.PROFILES["llama"][1:]
+        logits,steps,ids=g.trajectory(case,v,lambda i,t,q:torch.zeros(1,len(t),v))
+        traces={}; route_rows=[]; schedule=[]; visibility=[]
+        for st in steps:
+            i=st["index"]; T=len(st["input_ids"]); S=st["stop"]; phase=st["phase"]
+            for key in required_stages(i,n):
+                kh=k if key.endswith(("k_proj","v_proj")) else h
+                traces[key]=torch.zeros(1,T,kh*128,dtype=torch.bfloat16)
+            for stage,shape in (("sdpa_q",(1,h,T,128)),("visible_k",(1,k,S,128)),("visible_v",(1,k,S,128))):
+                traces[f"{i}/layer0/{stage}"]=torch.zeros(shape,dtype=torch.bfloat16)
+            visibility.append(dict(step=i,q_len=T,seq_len=S,full_causal_verified=True))
+            schedule.append(dict(step_index=i,phase=phase,query_len=T,sequence_len=S))
+            for layer in range(n):
+                target=g.GENERIC if i else "reference_paged_exact"
+                physical=(dict(kind="nvrtc_driver_launch",source_sha256=SOURCE_SHA256,retained_ptx_buffer_sha256="b"*64,
+                               symbol="paged_attention_bf16",architecture="sm86",grid=[1,1,h],block=[256,1,1]) if i else
+                          dict(kind="prefill_provider_call",provider_class="ReferencePagedExactBackend",aten_operator_counts={"aten.mv.default":T*h},compiled_kernel="NOT_ATTRIBUTED_FOR_PREFILL"))
+                route_rows.append(dict(layer=layer,step_index=i,phase=phase,query_len=T,sequence_len=S,requested=g.GENERIC,
+                       workload="decode" if i else "full_prefill",completion="cuda_event_on_observed_stream",view="host_v1",
+                       stream=0,device="cuda:0",query_heads=h,kv_heads=k,head_dim=128,softmax_scale=1/math.sqrt(128),
+                       logical_blocks=[0],page_ids=[0],physical_slots=[0],valid_tokens=[S],selected=target,returned=target,
+                       selection_mode="direct" if i else "fallback",fallback_reason=None if i else
+                       "generic_cuda has no full_prefill kernel; using correctness prefill fallback reference_paged_exact",physical=physical))
+        receipt=dict(schema="generic-decode-route-v1",prefill_provider="reference_paged_exact",layer_count=n,steps=schedule,
+                     observed_decode_launches=n,rows=route_rows)
+        source={"head":"b"*40,"tree":"a"*40,"dirty":False,"sources":{k:"a"*64 for k in [
+            "tools/qualify_generic_decode.py","tools/generic_decode_trace.py","tools/generic_decode_route.py",
+            "layer_streaming/providers/generic_cuda/cuda_source.py","layer_streaming/providers/generic_cuda/paged_attention.py","layer_streaming/kv/runtime.py"]}}
+        weights={f.split("/")[1]:sha for sha,f in (l.split() for l in g.MANIFEST.read_text().splitlines()) if f.startswith("Llama-3.1-8B-Instruct/")}
+        common=dict(schema=1,status="CAPTURED_NOT_QUALIFIED",case=case,steps=steps,generated_ids=ids,synthetic_fixture=True,
+                    weights=weights,device="cuda:0",sm=[8,6],torch="2.4.1+cu121",cuda_build="12.1",transformers="fixture",
+                    source=source,executed_sources=source["sources"],numeric_env=dict(gpu_name="SYNTHETIC",torch_git="a"*40,driver_version=12010,pci="00:00.0",gpu_uuid="1"*32,tf32_matmul=False,tf32_cudnn=True,bf16_reduced=True,flash_sdp=True,math_sdp=True,memory_efficient_sdp=True),GPU="EXECUTED_UNQUALIFIED")
+        def emit(name,meta):
+            out=path/name;out.mkdir()
+            save_file({"logits":logits.clone(),**traces},str(out/"raw.safetensors"))
+            g.dump(out/"report.json",dict(common,**meta,run_id=name,raw_sha256=g.digest(out/"raw.safetensors")))
+        generic=dict(arm="generic",requested=g.GENERIC,requested_prefill="reference_paged_exact",generic_witness=receipt,
+                     cleanup={"active_requests":0,"kv_pool_allocated_pages":0})
+        emit("c",generic);emit("r",generic)
+        emit("h",dict(arm="hf-cuda",hf_class="LlamaForCausalLM",hf_source_sha256="f"*64,hf_implementation="sdpa",hf_ops=[{"aten::_scaled_dot_product_flash_attention":n}]*2,
+                      hf_layer0_visibility=visibility))
+        args=["--arm","compare","--candidate",str(path/"c"),"--reference",str(path/"h"),"--repeat",str(path/"r")]
+        code=g.main(args+["--output",str(path/"pass")])
+        report=json.loads((path/"pass"/"comparison.json").read_text())
+        self.assertEqual(code,2);self.assertEqual(report["status"],"SYNTHETIC_MATCH_NOT_QUALIFIED")
+        self.assertTrue(report["reference_gpu_environment_match"]);self.assertTrue(report["b1_bitwise"])
+        logits[0,10]=-0.
+        emit("rn",generic); args[-1]=str(path/"rn")
+        self.assertEqual(g.main(args+["--output",str(path/"fail")]),2)
+        report=json.loads((path/"fail"/"comparison.json").read_text())
+        self.assertEqual(report["status"],"FAIL");self.assertFalse(report["b1_bitwise"])
+        bad=deepcopy(generic);bad["generic_witness"]["rows"][0]["kv_heads"]=4
+        emit("bad",bad);args[-1]=str(path/"bad")
+        with self.assertRaises((ValueError,RuntimeError)):g.main(args+["--output",str(path/"badout")])
+
+    def test_real_tiny_hf_sdpa_input_and_page_visibility_cpu(self):
+        from transformers import LlamaConfig,LlamaForCausalLM
+        from tools.generic_decode_trace import hf_sdpa_input_tap
+        cfg=LlamaConfig(hidden_size=16,intermediate_size=32,num_hidden_layers=2,num_attention_heads=4,num_key_value_heads=2,vocab_size=32)
+        cfg._attn_implementation="sdpa"
+        mdl=LlamaForCausalLM(cfg).eval().to(torch.bfloat16); i=[0];traces={};seen=[]
+        with torch.inference_mode(),hf_sdpa_input_tap(mdl,i,traces,4,2,seen):
+            out=mdl(torch.tensor([[1,2,3]]),use_cache=True);i[0]=1
+            mdl(torch.tensor([[4]]),past_key_values=out.past_key_values,use_cache=True)
+        self.assertEqual([(r["q_len"],r["seq_len"]) for r in seen],[(3,3),(1,4)])
+        self.assertTrue(all(r["full_causal_verified"] for r in seen))
+        self.assertEqual(tuple(traces["1/layer0/sdpa_q"].shape),(1,4,1,4))
+        self.assertTrue(torch.equal(traces["0/layer0/visible_k"],traces["1/layer0/visible_k"][:,:,:3]))
+        self.assertTrue(torch.equal(traces["0/layer0/visible_v"],traces["1/layer0/visible_v"][:,:,:3]))

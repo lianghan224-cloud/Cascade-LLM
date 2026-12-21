@@ -182,8 +182,13 @@ def hf_capture(torch, device, case, checkpoint_dir, traces, provenance, complete
             for name,t in (("router_logits",logits),("expert_ids",ix),("routing_weights",vals.to(torch.bfloat16))):
                 traces[f"{i}/layer2/{name}"]=t.detach().cpu().reshape(len(chunk),-1).contiguous()
         return out.logits
-    with hf_taps(model,current,traces):
-        return trajectory(case,PROFILES[case["model"]][-1],step,completed)
+    from tools.generic_decode_trace import hf_sdpa_input_tap
+    _,_,h,k,v=PROFILES[case["model"]]
+    seen=provenance["hf_layer0_visibility"]=[]
+    with hf_taps(model,current,traces), hf_sdpa_input_tap(model,current,traces,h,k,seen):
+        result=trajectory(case,v,step,completed)
+    if len(seen)!=len(result[1]): raise ValueError("missing actual HF layer0 SDPA call")
+    return result
 
 
 def cascade_capture(torch,device,case,p,arm,traces,provenance,completed):
@@ -218,7 +223,8 @@ def cascade_capture(torch,device,case,p,arm,traces,provenance,completed):
                   prefill_backend=prefill,allow_reference=arm=="generic"))
         # Root of trust for one original KV request; do not replace Attention.
         request=RequestKVCacheV1(kv,kv.create_request(cap))
-        stack.callback(request.close)
+        release=stack.enter_context(ExitStack())
+        release.callback(request.close)
         step_no=[None]
         def diagnostic(layer,stage,t):
             if layer==2 and stage in ("router_logits","expert_ids","routing_weights"):
@@ -243,7 +249,12 @@ def cascade_capture(torch,device,case,p,arm,traces,provenance,completed):
         witness=None
         if arm=="generic":
             from tools.generic_decode_route import GenericDecodeWitness
-            witness=stack.enter_context(GenericDecodeWitness(prefill_provider=prefill,layer_count=n))
+            from tools.generic_decode_trace import put
+            def layer0_inputs(index,phase,q,k,v):
+                for name,value in (("sdpa_q",q),("visible_k",k),("visible_v",v)):
+                    put(traces,f"{index}/layer0/{name}",value)
+            witness=stack.enter_context(GenericDecodeWitness(prefill_provider=prefill,layer_count=n,
+                                                            layer0_inputs=layer0_inputs))
         def step(i,chunk,total):
             from layer_streaming.batch_schedule import WorkItemMeta
             step_no[0]=i
@@ -275,6 +286,10 @@ def cascade_capture(torch,device,case,p,arm,traces,provenance,completed):
                 counts[phase]+=row["count"]
             if counts!={"full_prefill":n,"decode":(len(answer[1])-1)*n}:
                 raise ValueError("Native control missing layer calls")
+        release.close()
+        idle=kv.quiesce()
+        provenance["cleanup"]={k:idle[k] for k in ("active_requests","kv_pool_allocated_pages")}
+        checked_cleanup(provenance)
         return answer
 
 def validate_trajectory(art,raw):
@@ -325,7 +340,7 @@ def observed_sources():
     return files
 
 
-def bitwise(x,y):
+def bitwise_equal(x,y):
     import torch
     return x.dtype==y.dtype and x.shape==y.shape and torch.equal(x.contiguous().view(torch.uint8),y.contiguous().view(torch.uint8))
 
@@ -344,6 +359,47 @@ def artifact(path, expected):
     return meta,raw
 
 
+def gpu_driver_id():
+    # Called only after --arm GPU and explicit one-card binding. Do not use nvidia-smi.
+    import ctypes
+    cd=ctypes.CDLL("libcuda.so.1"); version=ctypes.c_int(); ordinal=ctypes.c_int()
+    pci=ctypes.create_string_buffer(64); uuid=(ctypes.c_ubyte*16)()
+    get_uuid=getattr(cd,"cuDeviceGetUuid_v2",None) or cd.cuDeviceGetUuid
+    calls=[cd.cuDriverGetVersion(ctypes.byref(version)),cd.cuDeviceGet(ctypes.byref(ordinal),0),
+           get_uuid(ctypes.byref(uuid),ordinal),cd.cuDeviceGetPCIBusId(pci,64,ordinal)]
+    if any(calls) or not version.value or not pci.value or not any(uuid):
+        raise ValueError("missing CUDA driver and physical device identity")
+    return dict(driver_version=version.value,pci=pci.value.decode("ascii"),gpu_uuid=bytes(uuid).hex())
+
+
+def checked_env(e):
+    import re
+    return (isinstance(e,dict) and type(e.get("driver_version")) is int and e["driver_version"]>0 and
+            re.fullmatch(r"[a-fA-F0-9:.]+",str(e.get("pci",""))) is not None and
+            re.fullmatch(r"[a-f0-9]{32}",str(e.get("gpu_uuid",""))) is not None and
+            re.fullmatch(r"[a-f0-9]{40}",str(e.get("torch_git",""))) is not None and bool(e.get("gpu_name")) and
+            all(type(e.get(k)) is bool for k in ("tf32_matmul","tf32_cudnn","bf16_reduced","flash_sdp","math_sdp","memory_efficient_sdp")))
+
+
+def checked_cleanup(meta):
+    x=meta.get("cleanup")
+    if not isinstance(x,dict) or set(x)!={"active_requests","kv_pool_allocated_pages"} or any(type(v) is not int or v!=0 for v in x.values()):
+        raise ValueError("missing post-release quiescent zero inventory")
+
+
+def validate_model_witness(meta):
+    from tools.generic_decode_route import validate_witness_receipt
+    model=meta["case"]["model"]
+    _,layers,heads,kv_heads,_=PROFILES[model]
+    receipt=meta["generic_witness"]
+    validate_witness_receipt(receipt,prefill_provider=meta["requested_prefill"],layer_count=layers,steps=meta["steps"])
+    for row in receipt["rows"]:
+        if (row["query_heads"],row["kv_heads"],row["head_dim"],row["softmax_scale"],row["device"])!=(
+                  heads,kv_heads,128,1.0/math.sqrt(128),meta["device"]):
+            raise ValueError("actual Generic geometry/scale/device does not match checkpoint")
+    checked_cleanup(meta)
+
+
 def compare(a):
     import torch
     c,x=artifact(a.candidate,{"generic"})
@@ -355,14 +411,22 @@ def compare(a):
     name=PROFILES[model][0]
     expected={s.split("/")[1]:v for v,s in (l.split() for l in MANIFEST.read_text().splitlines()) if s.startswith(name+"/")}
     if c["weights"]!=expected: raise ValueError("weight payload identities incomplete or unknown")
-    if (c["device"]!="cuda:0" or c["requested"]!=GENERIC or c.get("sm")!=[8,6] or
+    if (c["device"]!="cuda:0" or c["requested"]!=GENERIC or c.get("sm")!=[8,6] or c.get("GPU")!="EXECUTED_UNQUALIFIED" or
             c["requested_prefill"]!="reference_paged_exact" or not c.get("generic_witness")):
         raise ValueError("not a completed original Generic capture")
-    from tools.generic_decode_route import validate_witness_receipt
-    validate_witness_receipt(c["generic_witness"], prefill_provider=c["requested_prefill"],
-                             layer_count=PROFILES[model][1], steps=c["steps"])
+    validate_model_witness(c)
+    import re
+    expected_class={"llama":"LlamaForCausalLM","olmoe":"OlmoeForCausalLM","qwen3":"Qwen3ForCausalLM"}[model]
+    if h.get("hf_class")!=expected_class or not re.fullmatch(r"[a-f0-9]{64}",str(h.get("hf_source_sha256",""))):
+        raise ValueError("missing independent HF model implementation identity")
     if h.get("hf_implementation")!="sdpa" or h["device"]!=("cpu" if h["arm"]=="hf-cpu" else "cuda:0"):
         raise ValueError("reference provenance mismatch")
+    observed=h.get("hf_layer0_visibility")
+    if not isinstance(observed,list) or len(observed)!=len(h["steps"]):
+        raise ValueError("missing observed HF layer0 visibility")
+    for i,(obs,st) in enumerate(zip(observed,h["steps"])):
+        if obs.get("step")!=i or obs.get("q_len")!=len(st["input_ids"]) or obs.get("seq_len")!=st["stop"] or obs.get("full_causal_verified") is not True:
+            raise ValueError("inconsistent observed HF layer0 visibility")
     rows=[]; first_stage=None; first_stage_outside=None; same_inputs=True
     from tools.generic_decode_trace import required_stages
     for cs,hs in zip(c["steps"],h["steps"]):
@@ -370,8 +434,17 @@ def compare(a):
             same_inputs=False
             break
         start,end=cs["start"],cs["stop"]
-        for key in required_stages(cs["index"],PROFILES[model][1]):
-            if key not in x or key not in y or x[key].shape!=y[key].shape or x[key].shape[:2]!=(1,end-start):
+        _,layers,hq,hk,_=PROFILES[model]
+        T=end-start
+        def expected_stage(key):
+            stage=key.rsplit("/",1)[-1]
+            if stage=="sdpa_q": return (1,hq,T,128)
+            if stage in ("visible_k","visible_v"): return (1,hk,end,128)
+            return (1,T,(hk if stage in ("k_proj","v_proj") else hq)*128)
+        keys=required_stages(cs["index"],layers)
+        keys[3:3]=[f'{cs["index"]}/layer0/{t}' for t in ("sdpa_q","visible_k","visible_v")]
+        for key in keys:
+            if key not in x or key not in y or x[key].shape!=y[key].shape or tuple(x[key].shape)!=expected_stage(key) or x[key].dtype!=torch.bfloat16 or y[key].dtype!=torch.bfloat16:
                 raise ValueError("missing or incompatible stage "+key)
             xx,yy=x[key].float(),y[key].float()
             if not xx.isfinite().all() or not yy.isfinite().all():
@@ -395,10 +468,14 @@ def compare(a):
             if cs["input_ids"]!=hs["input_ids"]: break
             key=f"{cs['index']}/layer2/"
             for stage in ("expert_ids","routing_weights","router_logits"):
-                if key+stage not in x or key+stage not in y or x[key+stage].shape!=y[key+stage].shape:
+                shape=(len(cs["input_ids"]),64 if stage=="router_logits" else 8)
+                if any(key+stage not in raw or tuple(raw[key+stage].shape)!=shape or not bool(torch.isfinite(raw[key+stage]).all()) for raw in (x,y)):
                     raise ValueError("missing OLMoE layer-2 evidence")
             ix,iy=x[key+"expert_ids"],y[key+"expert_ids"]
             wx,wy=x[key+"routing_weights"].float(),y[key+"routing_weights"].float()
+            for ids in (ix,iy):
+                if ids.dtype not in (torch.int32,torch.int64) or ids.min()<0 or ids.max()>=64 or (ids.sort().values.diff(dim=-1)==0).any():
+                    raise ValueError("invalid observed expert IDs")
             sets=torch.equal(ix.sort().values,iy.sort().values)
             order=torch.equal(ix,iy)
             # Align weights by expert ID, not top-k position.
@@ -410,10 +487,11 @@ def compare(a):
     if a.repeat:
         rep,z=artifact(a.repeat,{"generic"})
         if (rep["run_id"]==c["run_id"] or rep["case"]!=case or rep["weights"]!=expected or
+                any(rep.get(k)!=c.get(k) for k in ("sm","torch","cuda_build","transformers","GPU","requested","requested_prefill")) or
                 rep["source"]!=c["source"] or rep["device"]!=c["device"] or rep.get("numeric_env")!=c.get("numeric_env") or rep.get("executed_sources")!=c.get("executed_sources")):
             raise ValueError("not an independent same-source B1 repeat")
-        validate_witness_receipt(rep["generic_witness"],prefill_provider=c["requested_prefill"],layer_count=PROFILES[model][1],steps=rep["steps"])
-        bitwise=rep["steps"]==c["steps"] and z.keys()==x.keys() and all(bitwise(z[k],x[k]) for k in x)
+        validate_model_witness(rep)
+        bitwise=rep["steps"]==c["steps"] and z.keys()==x.keys() and all(bitwise_equal(z[k],x[k]) for k in x)
         ok &= bitwise
     def executable_identity_ok(meta):
         frozen=meta.get("source",{}).get("sources",{})
@@ -422,12 +500,14 @@ def compare(a):
                 "layer_streaming/providers/generic_cuda/cuda_source.py","layer_streaming/providers/generic_cuda/paged_attention.py")
         return (checked_sources(meta.get("source")) and
                 all(k in frozen and actual.get(k)==frozen[k] for k in wanted))
-    compatible = (executable_identity_ok(c) and h["arm"]=="hf-cuda" and h.get("sm")==[8,6] and h["torch"]==c["torch"]=="2.4.1+cu121"
+    compatible = (executable_identity_ok(c) and h["arm"]=="hf-cuda" and h.get("GPU")=="EXECUTED_UNQUALIFIED" and h.get("sm")==[8,6] and h["torch"]==c["torch"]=="2.4.1+cu121"
                   and h["cuda_build"]==c["cuda_build"]=="12.1" and h["transformers"]==c["transformers"]
-                  and checked_sources(h["source"]) and c["source"]==h["source"] and c.get("numeric_env")==h.get("numeric_env") and bool(c.get("numeric_env"))
+                  and checked_sources(h["source"]) and c["source"]==h["source"] and c.get("numeric_env")==h.get("numeric_env") and checked_env(c.get("numeric_env"))
                   and len(h.get("hf_ops",[]))==len(h["steps"]) and all(op=={"aten::_scaled_dot_product_flash_attention":PROFILES[model][1]} for op in h["hf_ops"]))
     # Per-case result only; never promote a profile from one prompt or accept a different HF backend.
     status="FAIL" if not ok else ("SAMPLE_PASS" if compatible and bitwise is True else "DIAGNOSTIC_ONLY")
+    if status=="SAMPLE_PASS" and any(m.get("synthetic_fixture") for m in (c,h,rep)):
+        status="SYNTHETIC_MATCH_NOT_QUALIFIED"
     result=dict(status=status,model=model,mode=case["mode"],first_unequal_row=next((r["row"] for r in rows if r["unequal"]),None),
                 first_outside_row=next((r["row"] for r in rows if r["outside"]),None),
                 first_ranking_change=next((r["row"] for r in rows if not r["ordered_top10"] or not r["stable_ordered_top10"]),None),
@@ -441,6 +521,7 @@ def compare(a):
             or m.get("requested")!=pname or m.get("requested_prefill")!="gather_sdpa_prefill"
             or m.get("source")!=c["source"] or m.get("torch")!=c["torch"]):
             raise ValueError("Native control identity mismatch")
+        checked_cleanup(m)
         counts={"full_prefill":0,"decode":0}
         for row in m["actual_execution"]["executions"]:
             phase=row["workload"]; want=pname if phase=="decode" else "gather_sdpa_prefill"
@@ -519,7 +600,7 @@ def main(argv=None):
                     torch=str(torch.__version__),transformers=str(transformers.__version__),cuda_build=torch.version.cuda,
                     GPU="GPU_NOT_RUN" if dev.type=="cpu" else "EXECUTED_UNQUALIFIED")
         if dev.type=="cuda":
-            base["numeric_env"]={"gpu_name":torch.cuda.get_device_name(dev),"torch_git":str(torch.version.git_version),
+            base["numeric_env"]={**gpu_driver_id(),"gpu_name":torch.cuda.get_device_name(dev),"torch_git":str(torch.version.git_version),
                 "tf32_matmul":torch.backends.cuda.matmul.allow_tf32,"tf32_cudnn":torch.backends.cudnn.allow_tf32,
                 "bf16_reduced":torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction,
                 "flash_sdp":torch.backends.cuda.flash_sdp_enabled(),"math_sdp":torch.backends.cuda.math_sdp_enabled(),
