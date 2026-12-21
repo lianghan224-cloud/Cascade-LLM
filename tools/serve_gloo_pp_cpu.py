@@ -149,6 +149,7 @@ def serve_olmoe(args, config, parser, safety_margin_mib, *, native_batch=None, o
         parser.error("OLMoE memory budget cannot fit the admitted full Prefill")
     if args.plan_only:
         print(json.dumps({
+            "model_compatibility":args.model_compatibility,
             "mode": "single", "device": "cuda", "model_type": "olmoe",
             "capability": "cuda_streaming_pending_device_validation",
             **({"phase_routes": dict(cap.phase_routes), "decode_widths": cap.decode_widths,
@@ -334,6 +335,26 @@ def main(argv=None, *, on_listening=None):
         parser.error("PP requires at least two ranks")
     if not args.plan_only and int(os.environ.get("WORLD_SIZE", "1")) != world_size:
         parser.error("{} requires {} process(es)".format(args.mode, world_size))
+    from layer_streaming.model_registry import inspect_checkpoint, require_entry, resolve_model
+    spec = resolve_model(args.checkpoint)
+    metadata = spec.config
+    args.model_compatibility = (inspect_checkpoint(args.checkpoint, page_size=args.page_size,
+                                token_capacity=args.page_count*args.page_size) if args.plan_only else None)
+    if args.plan_only and (args.model_compatibility["structural"]["status"] == "invalid" or
+                           args.model_compatibility["tokenizer"]["status"] == "invalid"):
+        print(json.dumps({"plan_only":True,"runtime_qualified":False,"model_compatibility":args.model_compatibility}, indent=2))
+        raise SystemExit(2)
+    if args.plan_only and spec.executor_kind in {"moe_research", "hybrid_cpu_reference", "unsupported"}:
+        # A successful structural plan is not execution or production admission.
+        print(json.dumps({"mode":args.mode,"device":args.device,"plan_only":True,
+                          "runtime_qualified":False,"model_compatibility":args.model_compatibility}, indent=2))
+        return 0
+    if spec.executor_kind == "external" and args.native_phased_decode is None:
+        parser.error("external adapter requires an explicit phased provider and verified executor binding")
+    try:
+        require_entry(spec, "serve")
+    except ValueError as error:
+        parser.error(str(error))
     devices = None
     if args.devices is not None:
         devices = tuple(args.devices.split(","))
@@ -357,7 +378,6 @@ def main(argv=None, *, on_listening=None):
             parser.error("implicit CUDA devices: {}".format(error))
         if not args.plan_only:
             require_visible_cuda((last_device,))
-    metadata = json.loads((args.checkpoint / "config.json").read_text(encoding="utf-8"))
     native_batch = None
     native_long = args.native_b2_2k or args.native_b2_2k_serial_attention
     explicit_phased = args.native_phased_decode is not None
@@ -390,7 +410,7 @@ def main(argv=None, *, on_listening=None):
         prefill_cap, min_pages = capability.full_prefill_tokens, native_batch.min_pages
         # This legacy Native CLI only resolves the Llama service adapter. The
         # numerical/schedule provisioner does not select models.
-        if ((not explicit_phased and metadata.get("model_type") != "llama") or args.mode != "single" or args.device != "cuda"
+        if ((not explicit_phased and spec.model_type != "llama") or args.mode != "single" or args.device != "cuda"
                 or args.aligned_bf16 or args.requestwise_numerics
                 or args.kv_attention_backend is not None or (not explicit_phased and args.kv_prefill_backend is not None)
                 or args.page_size != capability.page_size or args.page_count < min_pages
@@ -403,7 +423,7 @@ def main(argv=None, *, on_listening=None):
                          ">=1024 MiB safety margin and no conflicting backend options")
         if not explicit_phased:
             args.resident_lm_head = True
-    if metadata.get("model_type") == "qwen3" and not explicit_phased:
+    if spec.model_type == "qwen3" and not explicit_phased:
         from tools.qwen_single_cuda_service import serve_qwen3
         return serve_qwen3(args, parser, safety_margin_mib=safety_margin_mib, on_listening=on_listening)
     if not explicit_phased and (args.kv_attention_backend is not None or args.kv_prefill_backend is not None):
@@ -413,17 +433,17 @@ def main(argv=None, *, on_listening=None):
     if args.aligned_bf16:
         if args.requestwise_numerics or args.device != "cuda" or args.mode != "single":
             parser.error("--aligned-bf16 requires single CUDA and selects its own attention provider")
-        if (metadata.get("model_type") != "llama" or args.page_size != 16
+        if (spec.model_type != "llama" or args.page_size != 16
                 or args.max_batch_size > 16 or args.prefill_chunk_tokens != 512
                 or args.vocab_chunk_mib != 4):
             parser.error("aligned BF16 requires Llama, 16-token pages, 512-token chunks, "
                          "4 MiB vocabulary chunks and at most 16 requests per step")
     numerics = "aligned_bf16" if args.aligned_bf16 else "native"
     if args.requestwise_numerics and (
-        args.mode != "single" or args.device != "cuda" or metadata.get("model_type") != "llama"
+        args.mode != "single" or args.device != "cuda" or spec.model_type != "llama"
     ):
         parser.error("--requestwise-numerics requires single CUDA Llama")
-    if metadata.get("model_type") == "olmoe":
+    if spec.model_type == "olmoe":
         config = load_local_model_config(args.checkpoint)
         if explicit_phased:
             try:
@@ -434,7 +454,7 @@ def main(argv=None, *, on_listening=None):
                            **({"native_batch": native_batch, "on_listening": on_listening} if explicit_phased else {}))
     if args.expert_cache_mib != 0 or args.gpu_memory_budget_mib is not None:
         parser.error("MoE memory options require an OLMoE checkpoint")
-    if not explicit_phased and metadata.get("model_type") != "llama":
+    if not explicit_phased and spec.model_type != "llama":
         parser.error("CPU Gloo PP requires a Llama checkpoint")
     if args.gpu_weight_budget_mib is None:
         args.gpu_weight_budget_mib = 3072 if native_batch else 1024
@@ -514,6 +534,7 @@ def main(argv=None, *, on_listening=None):
     if args.plan_only:
         native_reservation = native_batch.capability.reservation_tokens if native_batch else None
         print(json.dumps({
+            "model_compatibility":args.model_compatibility,
             "mode": args.mode, "device": args.device,
             "numerics": numerics,
             "lm_head": policy.lm_head_mode.value,

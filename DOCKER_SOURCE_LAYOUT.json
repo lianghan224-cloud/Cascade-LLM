@@ -519,6 +519,12 @@
     "layer_streaming/model_config.py": {
       "executable": false
     },
+    "layer_streaming/model_inspection.py": {
+      "executable": false
+    },
+    "layer_streaming/model_registry.py": {
+      "executable": false
+    },
     "layer_streaming/moe/__init__.py": {
       "executable": false
     },
@@ -532,6 +538,9 @@
       "executable": false
     },
     "layer_streaming/moe/config.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/cpu_eager_reference.py": {
       "executable": false
     },
     "layer_streaming/moe/dispatch.py": {
@@ -550,6 +559,9 @@
       "executable": false
     },
     "layer_streaming/moe/policy_benchmark.py": {
+      "executable": false
+    },
+    "layer_streaming/moe/research.py": {
       "executable": false
     },
     "layer_streaming/moe/residency.py": {
@@ -681,6 +693,9 @@
     "layer_streaming/py.typed": {
       "executable": false
     },
+    "layer_streaming/qualification.py": {
+      "executable": false
+    },
     "layer_streaming/qualification_status.py": {
       "executable": false
     },
@@ -708,6 +723,9 @@
     "layer_streaming/qwen35_text_weights.py": {
       "executable": false
     },
+    "layer_streaming/qwen4_state_adapter.py": {
+      "executable": false
+    },
     "layer_streaming/qwen4_text_cpu.py": {
       "executable": false
     },
@@ -730,6 +748,9 @@
       "executable": false
     },
     "layer_streaming/stability.py": {
+      "executable": false
+    },
+    "layer_streaming/state_resources.py": {
       "executable": false
     },
     "layer_streaming/tensor_parallel.py": {
@@ -850,6 +871,9 @@
       "executable": false
     },
     "tests/qualification/README.md": {
+      "executable": false
+    },
+    "tests/qwen3_moe_oracle.py": {
       "executable": false
     },
     "tests/soak/README.md": {
@@ -1029,6 +1053,9 @@
     "tests/test_engine_resources.py": {
       "executable": false
     },
+    "tests/test_exact_model_registry.py": {
+      "executable": false
+    },
     "tests/test_expert_parallel.py": {
       "executable": false
     },
@@ -1141,6 +1168,9 @@
       "executable": false
     },
     "tests/test_mixtral_adapter.py": {
+      "executable": false
+    },
+    "tests/test_model_arch_hybrid.py": {
       "executable": false
     },
     "tests/test_moe_adapter.py": {
@@ -1338,10 +1368,16 @@
     "tests/test_qwen3_moe_adapter.py": {
       "executable": false
     },
+    "tests/test_qwen3_moe_execution.py": {
+      "executable": false
+    },
     "tests/test_qwen3_public_cpu.py": {
       "executable": false
     },
     "tests/test_qwen3_rope_initialization.py": {
+      "executable": false
+    },
+    "tests/test_qwen4_qsa_boundaries.py": {
       "executable": false
     },
     "tests/test_qwen4_text_cpu.py": {

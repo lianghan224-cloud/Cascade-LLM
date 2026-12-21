@@ -424,7 +424,9 @@ class LlamaModelAdapter(ModelAdapter):
     def build_geometry(self, config):
         model_type = str(_config_value(config, "model_type", ""))
         architectures = _config_value(config, "architectures", ()) or ()
-        if model_type != "llama" and not any("Llama" in item for item in architectures):
+        if model_type not in ("", "llama") or (not model_type and not architectures) or any(
+            item != "LlamaForCausalLM" for item in architectures
+        ):
             raise ValueError("expected a Llama config, got {!r}".format(model_type))
         hidden = _required_int(config, "hidden_size")
         attention_heads = _required_int(config, "num_attention_heads")
@@ -784,64 +786,17 @@ def validate_safetensors_checkpoint(checkpoint, expected_specs):
     )
 
 
-_MODEL_ADAPTER_FACTORIES = {}
-
-
-def register_model_adapter(model_type, factory, replace=False):
-    """Register an adapter factory without changing the ModelAdapter contract."""
-
-    name = str(model_type).strip().lower()
-    if not name:
-        raise ValueError("model_type must be non-empty")
-    if not callable(factory):
-        raise TypeError("adapter factory must be callable")
-    if name in _MODEL_ADAPTER_FACTORIES and not replace:
-        raise ValueError("model adapter {} is already registered".format(name))
-    _MODEL_ADAPTER_FACTORIES[name] = factory
+def register_model_adapter(model_type, factory, replace=False, *, architectures=(), origin=None):
+    """Public v1 entry point. Collision is never a silent registration."""
+    from .model_registry import register_many
+    register_many((model_type,), factory,origin,architectures=architectures)
 
 
 def unregister_model_adapter(model_type):
-    return _MODEL_ADAPTER_FACTORIES.pop(str(model_type).strip().lower(), None)
+    from .model_registry import unregister
+    return unregister(model_type)
 
 
 def adapter_for_config(config):
-    model_type = str(_config_value(config, "model_type", ""))
-    from .advanced_preflight import advanced_model_requirements
-
-    requirements = advanced_model_requirements(config)
-    if requirements is not None:
-        raise ValueError(
-            "{} runtime is not supported; requires {}".format(
-                model_type, ", ".join(requirements)
-            )
-        )
-    architectures = _config_value(config, "architectures", ()) or ()
-    factory = _MODEL_ADAPTER_FACTORIES.get(model_type.lower())
-    if factory is not None:
-        adapter = factory()
-        if not isinstance(adapter, ModelAdapter):
-            raise TypeError(
-                "adapter factory for {} did not return ModelAdapter".format(
-                    model_type
-                )
-            )
-        return adapter
-    if model_type == "llama" or any("Llama" in item for item in architectures):
-        return LlamaModelAdapter()
-    if model_type == "olmoe" or any("Olmoe" in item for item in architectures):
-        from .moe.adapters import OlmoeModelAdapter
-
-        return OlmoeModelAdapter()
-    if model_type == "mixtral" or any("Mixtral" in item for item in architectures):
-        from .moe.adapters import MixtralModelAdapter
-
-        return MixtralModelAdapter()
-    if model_type == "qwen3_moe" or any("Qwen3Moe" in item for item in architectures):
-        from .moe.adapters import Qwen3MoeModelAdapter
-
-        return Qwen3MoeModelAdapter()
-    if model_type == "qwen3":
-        from .qwen3 import Qwen3ModelAdapter
-
-        return Qwen3ModelAdapter()
-    raise ValueError("no ModelAdapter is registered for {!r}".format(model_type))
+    from .model_registry import resolve_model
+    return resolve_model(config).adapter()

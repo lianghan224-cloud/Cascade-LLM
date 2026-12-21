@@ -134,7 +134,7 @@ def serve_qwen3(args, parser, *, safety_margin_mib, on_listening=None):
         "planned_gpu_resident_transformer_bytes": estimate.gpu_resident_transformer_bytes,
     }
     if args.plan_only:
-        print(json.dumps({**meta, "capability": "cpu_plan_only", "request_reservation": capacity,
+        print(json.dumps({**meta, "model_compatibility":getattr(args, "model_compatibility", None), "capability": "cpu_plan_only", "request_reservation": capacity,
                           "visible_cap": max_prefill, "max_queued": args.max_queued,
                           "max_active": 1, "page_count": page_count, **planned_memory},
                          sort_keys=True), flush=True)
