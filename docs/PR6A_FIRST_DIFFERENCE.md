@@ -46,7 +46,7 @@ receipt; the historical Llama downloader recorded a moving master revision.
   losslessly compared in F32): Decode 415/50304 outside gate, max .21875, first
   failed token 6, ordered Top10 failed, greedy unchanged. Prefill 34 unequal,
   0 outside gate, native and stable Top10 both matched on the frozen raw bytes.
-  Source report's historical tied ranking must be distinguished from CPU
+  Source report's historical ranking must be distinguished from CPU
   recomputation, not silently overwritten. Historical layer-2 route-set mismatch
   resolves on HF layer-0 output reinjection in the final patch report.
 * **Qwen3-8B: BLOCKED_FIXTURE** for the ORIGINAL run. Present: real checkpoint
@@ -116,4 +116,3 @@ The G1 inputs above are new Native qualification trajectories, NOT the historica
 Generic failures. The old Llama layer-only producer takes the original IDs:
 
     "$PY" -m tools.replay_llama_layer0_attention --checkpoint "$MODELS/Llama-3.1-8B-Instruct" --input-ids 128000,9906 --decode-id 11 --attention-backend generic_cuda --prefill-backend reference_paged_exact --output "$OUT/llama-generic.json" --tensors "$OUT/llama-generic.safetensors"
-
