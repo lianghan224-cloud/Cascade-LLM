@@ -82,14 +82,12 @@ def phased_olmoe_workspace(service):
                int(service.registry.get(service.prefill).attention_backend.estimate_workspace_shape(shape).bytes))
 
 
-def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens,
+def _plan_moe_streaming(adapter, config, policy, *, max_batch_tokens, max_context_tokens,
                          expert_cache_bytes, gpu_budget_bytes,
                          pinned_budget_bytes, host_budget_bytes=None,
                          safety_margin_bytes=0, kv_page_count=None,
                          kv_page_size=16, attention_workspace_bytes=0):
     """Reserve one temporary Expert even when persistent cache is zero."""
-    if getattr(config, "model_type", None) != "olmoe":
-        raise ValueError("OLMoE streaming plan requires an OLMoE config")
     if policy.embedding_mode != PlacementMode.STREAMED or policy.lm_head_mode != PlacementMode.STREAMED:
         raise ValueError("OLMoE workstation path requires streamed vocabulary")
     if policy.weight_format not in {WeightFormat.BF16, WeightFormat.FP16}:
@@ -103,7 +101,7 @@ def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens
         raise ValueError("OLMoE request exceeds model context")
     if kv_page_count is not None and (kv_page_count < 1 or kv_page_size < 1):
         raise ValueError("OLMoE KV page pool dimensions are invalid")
-    sidecar = OlmoeModelAdapter().build_moe_plan(config, policy)
+    sidecar = adapter.build_moe_plan(config, policy)
     plan = sidecar.execution_plan
     attention = tuple(unit for unit in plan.units if unit.operation != "expert")
     experts = tuple(unit for unit in plan.units if unit.operation == "expert")
@@ -165,6 +163,13 @@ def plan_olmoe_streaming(config, policy, *, max_batch_tokens, max_context_tokens
     return sidecar, runtime_plan, budget
 
 
+def plan_olmoe_streaming(config, policy, **budgets):
+    # Historical entry point: never silently reinterpret a different family.
+    if getattr(config, "model_type", None) != "olmoe":
+        raise ValueError("OLMoE streaming plan requires an OLMoE config")
+    return _plan_moe_streaming(OlmoeModelAdapter(), config, policy, **budgets)
+
+
 class OlmoeAttentionExecutor(Llama31DecodeExecutor):
     """Reuse the Dense attention/KV kernel with OLMoE's Q/K norms and clip."""
 
@@ -212,8 +217,11 @@ def _borrow_phased_manager(manager, owner):
         manager._phased_engine_owner = None
 
 
-class OlmoeStreamingEngine:
-    """One GPU: Dense attention once per layer, exact routed Expert waves."""
+class SparseMoEStreamingEngine:
+    """Shared attention and selected-expert streaming; family declares its semantics."""
+    adapter_type = None
+    attention_executor_type = None
+    research_reference = False
 
     def __init__(self, checkpoint, config, policy, device, *,
                  max_batch_tokens, max_context_tokens, top_k,
@@ -221,7 +229,9 @@ class OlmoeStreamingEngine:
                  host_budget_bytes=None, safety_margin_bytes=0, kv_runtime=None,
                  diagnostic_callback=None, logits_observer=None,
                  kv_attention_backend=None, kv_prefill_backend=None, phased_service=None):
-        kv_policy, attention_workspace = olmoe_native_attention_plan(
+        adapter = self.adapter_type()
+        geometry = adapter.build_geometry(config)
+        kv_policy, attention_workspace = self._attention_plan(
             config, policy, max_context_tokens, kv_attention_backend, kv_prefill_backend,
         )
         if logits_observer is not None and not callable(logits_observer):
@@ -240,7 +250,7 @@ class OlmoeStreamingEngine:
             if (kv_policy is not None or type(phased_service) is not _PhasedBatchService
                     or type(kv_runtime) is not PagedKVRuntime or kv_runtime.device != self.device):
                 raise KVUnsupportedError("explicit phased OLMoE requires shared paged KV, not singleton KV")
-            model = phased_service.qualify_model(config, device=self.device, expected_adapter_type=OlmoeModelAdapter)
+            model = phased_service.qualify_model(config, device=self.device, expected_adapter_type=self.adapter_type)
             phased_service.check_registered_route(kv_runtime.dispatcher)
             cap = phased_service.capability
             if (kv_runtime._provider_admission is not kv_runtime.attention_backend
@@ -254,7 +264,7 @@ class OlmoeStreamingEngine:
             self._phased_manager = kv_runtime
             self.max_work_item_requests = cap.decode_widths[-1]
             attention_workspace = phased_olmoe_workspace(phased_service)
-        if kv_policy is not None:
+        if kv_policy is not None and not self.research_reference:
             if kv_runtime is not None:
                 raise KVUnsupportedError("OLMoE Native Flash requires its own single-request KV")
             native = NativeFlashSDPAMHADecodeBackend()
@@ -263,14 +273,14 @@ class OlmoeStreamingEngine:
             kv_runtime.layer_count != config.num_hidden_layers
             or kv_runtime.num_query_heads != config.num_attention_heads
             or kv_runtime.num_kv_heads != config.num_key_value_heads
-            or kv_runtime.head_dim != config.hidden_size // config.num_attention_heads
+            or kv_runtime.head_dim != geometry.head_dim
             or kv_runtime.dtype != torch.bfloat16
             or kv_runtime.page_size < 1
             or kv_runtime.device != torch.device(device)
         ):
             raise ValueError("OLMoE shared KV manager does not match model and device")
-        self.sidecar, self.plan, self.budget = plan_olmoe_streaming(
-            config, policy, max_batch_tokens=max_batch_tokens,
+        self.sidecar, self.plan, self.budget = _plan_moe_streaming(
+            adapter, config, policy, max_batch_tokens=max_batch_tokens,
             max_context_tokens=max_context_tokens,
             expert_cache_bytes=expert_cache_bytes,
             gpu_budget_bytes=gpu_budget_bytes,
@@ -284,7 +294,7 @@ class OlmoeStreamingEngine:
         self.max_work_item_tokens = max_batch_tokens
         if not 1 <= top_k <= config.vocab_size:
             raise ValueError("OLMoE top_k exceeds vocabulary")
-        OlmoeModelAdapter().validate_checkpoint(checkpoint, config, policy).raise_for_error()
+        adapter.validate_checkpoint(checkpoint, config, policy).raise_for_error()
         self.stack = ExitStack()
         self.closed = False
         self.expert_transfer = None
@@ -301,13 +311,14 @@ class OlmoeStreamingEngine:
             self.resident = opened.resident
             self.runtime = opened.runtime
             self.vocab_runtime = opened.vocab_runtime
-            self.executor = self.stack.enter_context(OlmoeAttentionExecutor(
+            self.executor = self.stack.enter_context(self.attention_executor_type(
                 config, self.resident, vocab_runtime=self.vocab_runtime,
                 top_k=top_k, max_cache_length=max_context_tokens,
                 kv_cache=(kv_runtime if self._phased_manager is not None else
                           SimpleNamespace(sequence_length=lambda: 0) if kv_runtime is not None else None),
                 requestwise_linear=self._phased_manager is not None,
                 kv_policy=kv_policy, logits_observer=logits_observer,
+                allow_kv_reference=self.research_reference,
                 **({"kv_prefill_backend": kv_prefill_backend} if kv_policy is not None else {}),
             ))
             if self._phased_manager is not None:
@@ -365,19 +376,9 @@ class OlmoeStreamingEngine:
                     if cache.query_lengths != (1,) * len(cache.states):
                         raise KVUnsupportedError("multi-request MoE execution only accepts terminal Decode rows")
                     requestwise_decode = True
-        for layer, units in enumerate(self.attention_units):
-            state = self.runtime.run_units(executor, state, units=units)
-            residual = state.hidden_states
-            normalized = _rms_norm(
-                residual,
-                self.resident["model.layers.{}.post_attention_layernorm.weight".format(layer)],
-                executor.config.rms_norm_eps,
-            )
-            output, _router_logits = (self.blocks[layer](normalized, requestwise_decode=True)
-                                      if requestwise_decode else self.blocks[layer](normalized))
-            state.hidden_states = residual.to(output.dtype) + output
-            state.layer_values = {}
-        return state
+        return execute_sparse_layers(executor, state, self.attention_units, self.runtime.run_units,
+                                     self.resident, self.blocks, requestwise_decode)
+
 
     def close(self):
         if self.closed:
@@ -404,3 +405,32 @@ class OlmoeStreamingEngine:
 
     def __exit__(self, *_):
         self.close()
+
+
+class OlmoeStreamingEngine(SparseMoEStreamingEngine):
+    """Compatibility entry point bound to the original OLMoE numerical path."""
+    adapter_type = OlmoeModelAdapter
+    attention_executor_type = OlmoeAttentionExecutor
+    @staticmethod
+    def _attention_plan(config, *args):
+        if getattr(config, "model_type", None) != "olmoe":
+            raise ValueError("OLMoE streaming plan requires an OLMoE config")
+        return olmoe_native_attention_plan(config, *args)
+
+
+def execute_sparse_layers(executor, state, attention_units, run_units, resident, blocks,
+                          requestwise_decode=False):
+    """Shared ordered attention, residual and sparse FFN loop for streamed or CPU work."""
+    for layer, units in enumerate(attention_units):
+        state = run_units(executor, state, units=units)
+        residual = state.hidden_states
+        normalized = _rms_norm(
+            residual,
+            resident["model.layers.{}.post_attention_layernorm.weight".format(layer)],
+            executor.config.rms_norm_eps,
+        )
+        output, _router_logits = (blocks[layer](normalized, requestwise_decode=True)
+                                  if requestwise_decode else blocks[layer](normalized))
+        state.hidden_states = residual.to(output.dtype) + output
+        state.layer_values = {}
+    return state

@@ -1,6 +1,7 @@
 """MoE model adapters and additive execution-plan sidecars."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Mapping
 
 from ..adapter import (
@@ -47,11 +48,48 @@ class MoEExecutionSidecar:
     q_norm_names_by_layer: Mapping[int, str]
     k_norm_names_by_layer: Mapping[int, str]
 
+    _expert_index: Mapping = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        # Plans can contain >6,000 experts. Scheduling a selected expert must
+        # not scan those units, especially inside each sparse compute wave.
+        by_id = {unit.unit_id: unit for unit in self.execution_plan.units}
+        if len(by_id) != len(self.execution_plan.units):
+            raise ValueError("duplicate unit ID in MoE execution plan")
+        expected_layers = set(range(self.execution_plan.geometry.num_hidden_layers))
+        expected_experts = set(range(self.moe_config.num_experts))
+        if set(self.expert_unit_ids_by_layer) != expected_layers:
+            raise ValueError("incomplete expert layer mapping")
+        records = self.weight_objects.iter_experts()
+        catalog = {(r.key.layer_id, r.key.expert_id): r for r in records}
+        if len(catalog) != len(records) or len(catalog) != len(expected_layers)*len(expected_experts):
+            raise ValueError("incomplete or ambiguous expert catalog")
+        index, used, frozen = {}, set(), {}
+        for layer, entries in self.expert_unit_ids_by_layer.items():
+            if set(entries) != expected_experts:
+                raise ValueError("incomplete expert mapping")
+            frozen[layer] = MappingProxyType(dict(entries))
+            for expert, unit_id in entries.items():
+                unit = by_id.get(unit_id)
+                record = catalog.get((layer, expert))
+                if (unit is None or unit.operation != "expert" or unit.layer_id != layer
+                        or unit_id in used or record is None):
+                    raise ValueError("invalid or aliased expert unit")
+                physical = tuple((t.weight_name, t.storage_region, t.host_offset, t.storage_bytes)
+                                 for t in unit.tensors)
+                sources = tuple((s.tensor_name, s.storage_region, s.host_offset, s.nbytes)
+                                for s in record.sources)
+                if physical != sources:
+                    raise ValueError("expert unit contents disagree with semantic catalog")
+                index[layer, expert] = unit
+                used.add(unit_id)
+        if used != {u.unit_id for u in self.execution_plan.units if u.operation == "expert"}:
+            raise ValueError("unmapped expert units")
+        object.__setattr__(self, "expert_unit_ids_by_layer", MappingProxyType(frozen))
+        object.__setattr__(self, "_expert_index", MappingProxyType(index))
+
     def expert_unit(self, layer_id, expert_id):
-        unit_id = self.expert_unit_ids_by_layer[int(layer_id)][int(expert_id)]
-        return next(
-            item for item in self.execution_plan.units if item.unit_id == unit_id
-        )
+        return self._expert_index[int(layer_id), int(expert_id)]
 
 
 def _compute_dtype(policy):
@@ -151,7 +189,7 @@ class OlmoeModelAdapter(ModelAdapter):
     def build_geometry(self, config):
         model_type = str(_config_value(config, "model_type", ""))
         architectures = _config_value(config, "architectures", ()) or ()
-        if model_type != "olmoe" and not any("Olmoe" in item for item in architectures):
+        if model_type != "olmoe" or (architectures and tuple(architectures) != ("OlmoeForCausalLM",)):
             raise ValueError("expected an OLMoE config, got {!r}".format(model_type))
         if bool(_config_value(config, "attention_bias", False)):
             raise ValueError("OLMoE attention bias is not supported")
@@ -580,7 +618,9 @@ class MixtralModelAdapter(OlmoeModelAdapter):
     """Mixtral Top-2 layout using the shared MoE plan and weight catalog."""
 
     def build_geometry(self, config):
-        if _config_value(config, "model_type") != "mixtral":
+        architectures = _config_value(config, "architectures") or ()
+        if (_config_value(config, "model_type") != "mixtral"
+                or (architectures and tuple(architectures) != ("MixtralForCausalLM",))):
             raise ValueError("expected a Mixtral config")
         if _config_value(config, "attention_bias", False):
             raise ValueError("Mixtral attention bias is not supported")
@@ -636,7 +676,9 @@ class Qwen3MoeModelAdapter(OlmoeModelAdapter):
     """Text-only Qwen3-MoE with every layer sparse and no shared expert."""
 
     def build_geometry(self, config):
-        if _config_value(config, "model_type") != "qwen3_moe":
+        architectures = _config_value(config, "architectures") or ()
+        if (_config_value(config, "model_type") != "qwen3_moe"
+                or (architectures and tuple(architectures) != ("Qwen3MoeForCausalLM",))):
             raise ValueError("expected a Qwen3-MoE config")
         if _config_value(config, "attention_bias", False):
             raise ValueError("Qwen3-MoE attention bias is not supported")

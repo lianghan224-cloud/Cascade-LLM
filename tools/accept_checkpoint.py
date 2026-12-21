@@ -250,9 +250,31 @@ def _comparison_outputs(args, policy, config, device, prefill, decode, inferred)
 
 def main():
     args = parse_args()
+    from layer_streaming.model_registry import inspect_checkpoint, require_entry, resolve_model
+    spec = resolve_model(args.checkpoint)
+    compatibility = inspect_checkpoint(args.checkpoint) if args.metadata_only else None
+    if args.metadata_only and (spec.executor_kind in {"moe_research", "hybrid_cpu_reference", "unsupported"}
+                               or compatibility["structural"]["status"] != "headers_valid"
+                               or compatibility["tokenizer"]["status"] != "metadata_present"):
+        # Never instantiate a tokenizer/provider or allocate GPU for an unavailable executor.
+        ok = (compatibility["structural"]["status"] == "headers_valid"
+              and compatibility["tokenizer"]["status"] == "metadata_present")
+        report = {"schema_version": ACCEPTANCE_REPORT_SCHEMA_VERSION, "ok": ok,
+                  "metadata_only": True, "checkpoint": str(args.checkpoint.resolve()),
+                  "model_compatibility": compatibility}
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        rendered = json.dumps(report, indent=2, ensure_ascii=False)
+        args.output.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        if not ok: raise SystemExit(1)
+        return
+    if not args.metadata_only:
+        try:
+            require_entry(spec, "reference_compare")
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     config = load_local_model_config(args.checkpoint)
-    require_qualified_streaming_model(config)
-    if args.provider == "cutlass":
+    if args.provider == "cutlass" and not args.metadata_only:
         from layer_streaming.providers.cutlass import (
             load_cutlass_w8a16_provider,
         )
@@ -382,6 +404,7 @@ def main():
         ok = ok and comparison_ok
     report = {
         "schema_version": ACCEPTANCE_REPORT_SCHEMA_VERSION,
+        **({"model_compatibility": compatibility} if compatibility else {}),
         "ok": ok,
         "checkpoint": str(args.checkpoint.resolve()),
         "synthetic": (

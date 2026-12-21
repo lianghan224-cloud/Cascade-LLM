@@ -792,6 +792,12 @@ def main():
         raise SystemExit("warmup must be non-negative and chunk size positive")
     if args.baseline_factor and args.baseline is None:
         raise SystemExit("--baseline-factor requires --baseline")
+    from layer_streaming.model_registry import require_entry, resolve_model
+    for checkpoint in args.checkpoint:
+        try:
+            require_entry(resolve_model(checkpoint), "benchmark")
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is required for the benchmark")
     args._provider_identity = {"name": "none"}

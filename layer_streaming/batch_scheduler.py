@@ -42,11 +42,21 @@ class ContinuousBatchScheduler:
 
     def __init__(self, kv_runtime, executor, model_runtime, *, max_queued=32,
                  max_active=8, prefill_chunk_tokens=128, max_batch_size=8, max_context_tokens=None,
-                 schedule_binding=None):
+                 schedule_binding=None, hybrid_binding=None, hybrid_mode="production"):
+        self._hybrid = hybrid_binding
+        self._hybrid_permit = None
         self.kv_runtime = kv_runtime
         self.executor = executor
         self.model_runtime = model_runtime
-        self._schedule = prepare_batch_schedule(
+        if hybrid_binding is None:
+            if hybrid_mode != "production":
+                raise ValueError("a hybrid research profile needs an explicit binding")
+            prepare = prepare_batch_schedule
+        else:
+            from .qualification import require_hybrid_service
+            self._hybrid_permit = require_hybrid_service(hybrid_binding, executor, model_runtime, mode=hybrid_mode)
+            prepare = hybrid_binding.build_schedule
+        self._schedule = prepare(
             kv_runtime, executor, model_runtime, max_queued=max_queued, max_active=max_active,
             max_batch_size=max_batch_size, prefill_chunk_tokens=prefill_chunk_tokens,
             max_context_tokens=max_context_tokens, binding=schedule_binding,
@@ -54,6 +64,9 @@ class ContinuousBatchScheduler:
         (self.max_queued, self.max_active, self.max_batch_size, self.prefill_chunk_tokens,
          self.max_context_tokens, self.max_work_item_tokens,
          self.max_work_item_requests) = self._schedule.control_limits
+        if self._hybrid_permit is not None:
+            widths = self._schedule.capability.decode_widths or tuple(range(1, self.max_batch_size + 1))
+            self._hybrid_permit.check(context=self.max_context_tokens, prefill=self.prefill_chunk_tokens, widths=widths)
         self._prefill_streak = 0
         self.queued = deque()
         self.active = deque()
@@ -67,9 +80,11 @@ class ContinuousBatchScheduler:
         self._cancelling = {}
 
     def _check_schedule_limits(self):
+        if self._hybrid is not None:
+            self._hybrid.check_contract()
         # Preserve legacy controls; strict schedules cannot be modified after
         # their validated runtime was bound to the queue.
-        if self._schedule.capability.phase_separated and self._schedule.control_limits != (
+        if (self._hybrid is not None or self._schedule.capability.phase_separated) and self._schedule.control_limits != (
                 self.max_queued, self.max_active, self.max_batch_size, self.prefill_chunk_tokens,
                 self.max_context_tokens, self.max_work_item_tokens, self.max_work_item_requests):
             raise ValueError("strict batch scheduling limits changed after validation")
@@ -82,7 +97,6 @@ class ContinuousBatchScheduler:
             request_id = int(request_id)
             prompt = tuple(int(token) for token in prompt_tokens)
             config = SamplingConfig(**(sampling or SamplingConfig()).as_dict()).validate()
-            pool = self.kv_runtime.page_pool
             if not prompt:
                 raise ValueError("batch prompt must not be empty")
             capability = self._schedule.capability
@@ -111,8 +125,16 @@ class ContinuousBatchScheduler:
                 raise BatchAdmissionQueueFull("batch admission queue is full")
             if request_id in self.requests:
                 raise ValueError("duplicate batch request ID")
-            if pages_for_tokens(len(prompt) + config.max_new_tokens, self.kv_runtime.page_size) > pool.page_count - pool.reserved_free_pages:
-                raise ValueError("request exceeds total KV page budget")
+            if self._hybrid_permit is not None:
+                self._hybrid_permit.check(context=len(prompt)+config.max_new_tokens,
+                                          prefill=len(prompt), widths=(1,))
+            if self._hybrid is not None:
+                if not self._hybrid.coordinator.can_fit(len(prompt) + config.max_new_tokens, total=True):
+                    raise ValueError("request exceeds total hybrid state budget")
+            else:
+                pool = self.kv_runtime.page_pool
+                if pages_for_tokens(len(prompt) + config.max_new_tokens, self.kv_runtime.page_size) > pool.page_count - pool.reserved_free_pages:
+                    raise ValueError("request exceeds total KV page budget")
             if config.top_k > self.executor.top_k:
                 raise ValueError("request top_k exceeds executor top_k")
             generator = torch.Generator(device=self.model_runtime.device).manual_seed(int(seed))
@@ -143,6 +165,9 @@ class ContinuousBatchScheduler:
         return next((item for item in self.queued if item.request_id in eligible), None)
 
     def _admission_decision(self, head):
+        if self._hybrid is not None:
+            from .state_resources import ResourceAdmission
+            return ResourceAdmission(self._hybrid.coordinator.can_fit(head.capacity_tokens))
         pool = self.kv_runtime.page_pool
         unallocated = sum(
             pages_for_tokens(item.capacity_tokens, self.kv_runtime.page_size)
@@ -178,7 +203,10 @@ class ContinuousBatchScheduler:
                         else self._demanded_head(consumer_demand))
                 if head is None or not self._admission_decision(head).admitted:
                     break
-                state = self.kv_runtime.create_request(
+                if self._hybrid_permit is not None:
+                    self._hybrid_permit.check(context=head.capacity_tokens, prefill=len(head.prompt), widths=(1,))
+                state_runtime = self.kv_runtime if self._hybrid is None else self._hybrid
+                state = state_runtime.create_request(
                     head.capacity_tokens, request_id=head.request_id
                 )
                 remote_admit = getattr(self.model_runtime, "admit_request", None)
@@ -186,7 +214,7 @@ class ContinuousBatchScheduler:
                     try:
                         remote_admit(head.request_id, head.capacity_tokens)
                     except BaseException:
-                        self.kv_runtime.release(state)
+                        state_runtime.release(state)
                         raise
                 head.state = state
                 head.status = "active"
@@ -214,6 +242,13 @@ class ContinuousBatchScheduler:
             if request.cleanup_uncertain is not None:
                 raise RuntimeError("request cleanup outcome is unproven: " + request.cleanup_uncertain)
 
+            if self._hybrid is not None:
+                try:
+                    self._hybrid.verify_request(request.state, request.request_id)
+                except BaseException as error:
+                    request.cleanup_uncertain = str(error)
+                    self.shutdown_state = "close_failed"
+                    raise
             remote_release = getattr(self.model_runtime, "release_request", None)
             if (remote_release is not None and not request.remote_released
                     and self._remote_release_error is not None):
@@ -221,7 +256,14 @@ class ContinuousBatchScheduler:
 
             # Nothing is released while completion of prior device work is unknown.
             # A failed quiesce has not submitted either release and can be retried.
-            self.kv_runtime.quiesce()
+            state_runtime = self.kv_runtime if self._hybrid is None else self._hybrid
+            try:
+                state_runtime.quiesce()
+            except BaseException as error:
+                if self._hybrid is not None and self._hybrid.coordinator.snapshot()["quarantined"]:
+                    request.cleanup_uncertain = str(error)
+                    self.shutdown_state = "close_failed"
+                raise
             if remote_release is not None and not request.remote_released:
                 try:
                     remote_release(request.request_id)
@@ -235,7 +277,7 @@ class ContinuousBatchScheduler:
                     raise
                 request.remote_released = True
             try:
-                self.kv_runtime.release(request.state)
+                state_runtime.release(request.state)
             except BaseException as error:
                 # A partial local release is not known to be restartable.
                 request.cleanup_uncertain = str(error)
@@ -334,6 +376,9 @@ class ContinuousBatchScheduler:
                 count, self._prefill_streak,
             )
             chosen = [active[index] for index in chosen_indices]
+            if self._hybrid_permit is not None and chosen:
+                self._hybrid_permit.check(context=max(r.capacity_tokens for r in chosen),
+                                          prefill=max(len(r.prompt) for r in chosen), widths=(len(chosen),))
             for item in chosen:
                 self.active.remove(item)
                 self.active.append(item)
@@ -354,12 +399,15 @@ class ContinuousBatchScheduler:
                     positions.append((item.state.sequence_length,))
                 if remaining is not None:
                     remaining -= len(tokens[-1])
-            cache = RaggedBatchKVCache(self.kv_runtime, [item.state for item in chosen])
-            old_cache = self.executor.kv_cache
-            self.executor.kv_cache = cache
+            if self._hybrid is None:
+                cache = RaggedBatchKVCache(self.kv_runtime, [item.state for item in chosen])
+                old_cache = self.executor.kv_cache
+                self.executor.kv_cache = cache
             try:
                 distributed_work = getattr(self.model_runtime, "run_batch_work_item", None)
-                if distributed_work is None:
+                if self._hybrid is not None:
+                    outputs = self._hybrid.run_hybrid_work_item(chosen, tokens, positions)
+                elif distributed_work is None:
                     outputs = run_batch_work_item(
                         self.executor, self.model_runtime,
                         [item.request_id for item in chosen], tokens, positions,
@@ -373,7 +421,8 @@ class ContinuousBatchScheduler:
                 self._cancel_failed(chosen, error)
                 raise
             finally:
-                self.executor.kv_cache = old_cache
+                if self._hybrid is None:
+                    self.executor.kv_cache = old_cache
             emitted = {}
             try:
                 for item, submitted in zip(chosen, tokens):

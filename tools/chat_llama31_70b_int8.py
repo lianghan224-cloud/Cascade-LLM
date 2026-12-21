@@ -778,11 +778,18 @@ def _allocate_runtime(
 
 
 def initialize(args):
+    from layer_streaming.model_config import load_local_model_config
+    from layer_streaming.model_registry import require_entry, resolve_model
+    spec = resolve_model(args.checkpoint)
+    try:
+        require_entry(spec, "chat")
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     validate_args(args)
     torch.set_num_threads(args.cpu_threads)
     torch.set_num_interop_threads(1)
     print("[1/4] Loading tokenizer and configuration...", flush=True)
-    config = AutoConfig.from_pretrained(args.checkpoint, local_files_only=True)
+    config = load_local_model_config(args.checkpoint)
     tokenizer = AutoTokenizer.from_pretrained(
         args.checkpoint,
         local_files_only=True,
