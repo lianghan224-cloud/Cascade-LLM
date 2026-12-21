@@ -337,12 +337,11 @@ def main(argv=None, *, on_listening=None):
     from layer_streaming.model_registry import inspect_checkpoint, resolve_model
     spec = resolve_model(args.checkpoint)
     from layer_streaming.backend_plan import resolve_backend_plan
-    phased_config = (load_local_model_config(args.checkpoint)
-                     if (args.native_phased_decode or args.native_b2 or args.native_b4_short
-                         or args.native_b2_2k or args.native_b2_2k_serial_attention)
-                     and spec.family.phased_route is not None
-                     else None)
-    decision = resolve_backend_plan(phased_config if phased_config is not None else spec, "serve", device=args.device, plan_only=args.plan_only,
+    # Resolve once against the actual runtime config. Metadata-only research
+    # families must not trigger a Transformers config loader or executor.
+    entry_config = (load_local_model_config(args.checkpoint)
+                    if "serve" in spec.family.public_entries else None)
+    decision = resolve_backend_plan(entry_config if entry_config is not None else spec, "serve", device=args.device, plan_only=args.plan_only,
                             phased=args.native_phased_decode, prefill=args.kv_prefill_backend,
                             decode=args.native_phased_decode or args.kv_attention_backend, width=args.max_batch_size,
                             aligned=args.aligned_bf16)
@@ -453,7 +452,7 @@ def main(argv=None, *, on_listening=None):
     ):
         parser.error("--requestwise-numerics requires single CUDA Llama")
     if serve_assembly == "single_expert":
-        config = phased_config if phased_config is not None else load_local_model_config(args.checkpoint)
+        config = entry_config
         if explicit_phased:
             try:
                 decision.qualify_service_model(config, device="cuda:0")
@@ -467,8 +466,7 @@ def main(argv=None, *, on_listening=None):
         parser.error("CPU Gloo PP requires a Llama checkpoint")
     if args.gpu_weight_budget_mib is None:
         args.gpu_weight_budget_mib = 3072 if native_batch else 1024
-    config = (phased_config if phased_config is not None else
-              load_local_model_config(args.checkpoint))
+    config = entry_config
     native_model = None
     if native_batch:
         try:
@@ -703,7 +701,8 @@ def main(argv=None, *, on_listening=None):
                     safety_margin_bytes=safety_bytes,
                     requestwise_linear=requestwise_linear,
                     numerics=numerics,
-                    **({"phased_model": native_model, "backend_plan": decision} if explicit_phased else {}),
+                    backend_plan=decision,
+                    **({"phased_model": native_model} if explicit_phased else {}),
                 )
                 resident = engine.resident
                 executor = engine.executor

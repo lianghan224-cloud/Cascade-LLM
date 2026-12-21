@@ -177,20 +177,18 @@ class DenseRankStreamingEngine:
             # The legacy rank also resolves a real model declaration. It must never
             # silently construct the Llama executor for a different family.
             from .backend_plan import resolve_backend_plan
-            rank_entry = resolve_backend_plan(config, "serve", device=self.device,
-                                              aligned=numerics == "aligned_bf16").require()
-            if rank_entry.spec.family.serve_assembly != "dense_rank":
-                raise ValueError("no registered legacy Dense rank assembly for this model")
-            executor_type = rank_entry.factory()
+            rank_entry = backend_plan or resolve_backend_plan(config, "serve", device=self.device,
+                                                               aligned=numerics == "aligned_bf16")
+            executor_type = rank_entry.legacy_rank_factory(config, device=self.device, numerics=numerics)
         if self.device.type != "cuda":
             raise ValueError("DenseRankStreamingEngine requires CUDA")
         # Only the explicitly selected phased service installs this sidecar.
         # The qualified model receipt and actual rank-local storage are unchanged.
         self.backend_plan = backend_plan
         linear_phase_plan = None
-        if backend_plan is not None:
+        if backend_plan is not None and phased_model is not None:
             from .backend_capability import BackendSelection
-            if phased_model is None or backend_plan.service is not phased_model._service:
+            if backend_plan.service is not phased_model._service:
                 raise ValueError("rank received a different backend service plan")
             names = {tensor.backend for unit in self.local_plan.units for tensor in unit.tensors if tensor.backend}
             if len(names) != 1:

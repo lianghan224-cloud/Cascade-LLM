@@ -43,7 +43,11 @@ class ExecutionBinding:
         self.require()
         if self.executor not in _FACTORIES:
             raise ValueError("this binding requires its registered executor, not a direct constructor")
-        module, symbol = _FACTORIES[self.executor]
+        descriptor = _FACTORIES[self.executor]
+        if (self.executor == self.spec.family.route
+                and descriptor != self.spec.family.executor_factory):
+            raise ValueError("registered executor changed before construction")
+        module, symbol = descriptor
         return getattr(import_module(module), symbol)
 
     def policy(self, config, **options):

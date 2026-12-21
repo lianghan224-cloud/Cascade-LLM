@@ -69,12 +69,28 @@ class BackendPlan:
             raise ValueError("registered executor object changed after backend resolution")
         return factory
 
-    def policy(self, config, **options):
+    def require_config(self, config):
         self.require()
         if (resolve_model(config).family is not self.spec.family
                 or _fingerprint(config) != self.config_sha256):
             raise ValueError("backend plan does not describe this model config")
+        return self
+
+    def policy(self, config, **options):
+        self.require_config(config)
         return self.binding.policy(config, **options)
+
+    def legacy_rank_factory(self, config, *, device, numerics):
+        """Construct only the registered rank path and retain exact live identity."""
+        self.require_config(config)
+        self._check_device(device)
+        family = self.spec.family
+        expected = "aligned" if numerics == "aligned_bf16" else family.route
+        if (self.plan_only or self.binding.task != "serve" or self.route != family.route
+                or family.serve_assembly != "dense_rank" or self.executor != expected
+                or (numerics == "aligned_bf16" and not family.allow_aligned)):
+            raise ValueError("no registered legacy Dense rank assembly for this model and plan")
+        return self.factory()
 
     def with_linear(self, execution_plan, selection, *, device,
                     prefill_m_values, decode_m_values=(1,), **phase_constraints):
