@@ -208,7 +208,24 @@ class BackendPhasePlan:
     requestwise_linear: bool
     _registry: Mapping = field(compare=False, repr=False)
     _weights: Mapping = field(compare=False, repr=False)
+    _owner_plan: object = field(compare=False, repr=False)
+    device_name: Optional[str]
     prefill_m_limit: Optional[int] = None
+
+    def check_runtime(self, plan, device):
+        if plan is not self._owner_plan:
+            raise ValueError("Linear phase qualification belongs to another execution plan")
+        live = torch.device(device)
+        if live.type == "cuda":
+            if self.device_name is None or not self.device_name.startswith("cuda:"):
+                raise ValueError("offline Linear phase plan has no validated CUDA device")
+            if live.index is None:
+                live = torch.device("cuda", torch.cuda.current_device())
+            if str(live) != self.device_name or _sm_for_device(live) != self.device_sm:
+                raise ValueError("CUDA device or SM differs from Linear phase qualification")
+        elif self.device_name is not None and self.device_name != str(live):
+            raise ValueError("runtime device differs from Linear phase qualification")
+        self.check_registration()
 
     def check_registration(self):
         current = default_backend_registry()
@@ -399,6 +416,9 @@ def build_backend_phase_plan(
         raise ValueError("dynamic Prefill validation requires the actual 1 and limit endpoints")
     registry = default_backend_registry()
     device_sm = _sm_for_device(device)
+    target = torch.device(device) if device is not None else None
+    if target is not None and target.type == "cuda" and target.index is None:
+        target = torch.device("cuda", torch.cuda.current_device())
     weights = {
         tensor.weight_name: plan.weights[tensor.weight_name]
         for unit in plan.units
@@ -453,6 +473,7 @@ def build_backend_phase_plan(
         device_sm=device_sm,
         prefill_m_values=prefill_m_values, decode_m_values=decode_m_values, decode_widths=widths,
         requestwise_linear=requestwise_linear,
-        _weights=MappingProxyType(weights), prefill_m_limit=prefill_m_limit,
+        _weights=MappingProxyType(weights), _owner_plan=plan, prefill_m_limit=prefill_m_limit,
+        device_name=None if target is None else str(target),
         _registry=MappingProxyType({name: registry[name] for name in (selection.prefill, selection.decode)}),
     )

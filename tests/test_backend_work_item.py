@@ -201,3 +201,14 @@ class BackendWorkItemTest(TestCase):
         lookup["bf16_linear"] = object()
         with patch("layer_streaming.backend_capability.default_backend_registry", return_value=lookup):
             with self.assertRaisesRegex(ValueError, "provider changed"): sc.check_registration()
+
+    def test_reject_different_plan_same_weight_names_and_offline_device(self):
+        sc = make_plan()
+        other = LlamaModelAdapter().build_execution_plan(tiny_config(), ExecutionPolicy(vocab_chunk_bytes=4096))
+        self.assertEqual(set(sc._weights), set(make_plan()._weights))
+        sc.check_runtime(sc._owner_plan, "cpu")
+        with self.assertRaisesRegex(ValueError, "another execution plan"):
+            sc.check_runtime(other, "cpu")
+        # The offline plan must fail before the CUDA runtime is queried.
+        with self.assertRaisesRegex(ValueError, "no validated CUDA device"):
+            sc.check_runtime(sc._owner_plan, "cuda:0")

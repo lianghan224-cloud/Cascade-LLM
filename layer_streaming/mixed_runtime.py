@@ -492,7 +492,7 @@ class MixedDtypeRuntime:
                         sorted(actual - expected),
                     )
                 )
-        phase_plan.check_registration()
+        phase_plan.check_runtime(self.plan, self.device)
         self.backend_phase_plan = phase_plan
         return self
 
