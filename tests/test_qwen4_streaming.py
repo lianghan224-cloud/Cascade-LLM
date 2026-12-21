@@ -100,6 +100,27 @@ class Qwen4StreamingTests(unittest.TestCase):
         with self.assertRaises(ValueError): e.step(torch.tensor([[2]]),position=1,previous_state={},pages=None)
         e.close()
 
+    def test_ticket_generation_owner_and_double_consume(self):
+        cfg,_=fixture()
+        p=plan_transfer(cfg,slots=1); tr=make_transport(p,device="sim"); other=make_transport(p,device="sim")
+        def put(v): return tr.submit([("x",torch.tensor([v]))],"fixture")
+        a=put(11)
+        with tr.consume(a) as z:
+            self.assertEqual(int(z["x"][0]),11)
+            with self.assertRaises(RuntimeError):
+                with tr.consume(a): pass
+            with self.assertRaises(RuntimeError): tr.close()
+        b=put(22)
+        with self.assertRaises(RuntimeError):
+            with tr.consume(a): pass
+        with self.assertRaises(RuntimeError):
+            with other.consume(b): pass
+        with self.assertRaises(RuntimeError): put(33)
+        self.assertFalse(tr.quarantined or other.quarantined)
+        with tr.consume(b) as z: self.assertEqual(int(z["x"][0]),22)
+        with self.assertRaises(ValueError): tr.submit([("bf",torch.ones(1).bfloat16()),("i",torch.ones(1).long())],"bad")
+        tr.close();other.close()
+
     def test_post_copy_failure_quarantines_slots(self):
         cfg,_=fixture()
         tr=make_transport(plan_transfer(cfg,slots=1),device="sim")

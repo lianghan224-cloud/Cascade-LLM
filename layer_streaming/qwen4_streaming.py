@@ -5,6 +5,8 @@ bounded transfer slots and checkpoint row/axis slicing. CPU simulation replaces
 transport/events only. Step output is not published until its fence is waited.
 """
 from copy import deepcopy
+from collections import Counter
+from .benchmarking import comparison_fingerprint
 import torch
 import torch.nn.functional as F
 
@@ -45,11 +47,13 @@ class Qwen4StreamingExecutor:
         self.head_rows=head_rows; self.trace=trace; self.device=transport.device
         self._identity=(self.store,self.index,self.transport,self.c,self.transport.plan,
                         self.dtype,self.device,self.max_context,self.head_rows)
+        self._sealed_config=comparison_fingerprint(config)
         self._closed=False
 
     def check_contract(self):
         if (self._closed or self.index.store is not self.store or self.transport.checkpoint is not self
                 or self.transport.device!=self.device or self.c!=_config(self.config_dict)
+                or comparison_fingerprint(self.config_dict)!=self._sealed_config
                 or any(a is not b for a,b in zip(self._identity[:5],
                     (self.store,self.index,self.transport,self.c,self.transport.plan)))
                 or self._identity[5:]!=(self.dtype,self.device,self.max_context,self.head_rows)):
@@ -66,6 +70,34 @@ class Qwen4StreamingExecutor:
     def _record(self,name,value):
         if self.trace is not None:
             self.trace(name,value)
+
+    def _check_state(self,state,position):
+        c=self.c
+        def require(value,shape,dtype,device):
+            if (not isinstance(value,torch.Tensor) or tuple(value.shape)!=tuple(shape)
+                    or value.dtype!=dtype or value.device!=torch.device(device)):
+                raise ValueError("wrong previous-state shape, device or dtype")
+        for i,kind in enumerate(c["layer_types"]):
+            v=state[i,"attention"]
+            if kind=="linear_attention":
+                kh,vh,kd,vd=(c[n] for n in ("linear_num_key_heads","linear_num_value_heads",
+                                              "linear_key_head_dim","linear_value_head_dim"))
+                if not isinstance(v,tuple) or len(v)!=2: raise ValueError("missing DeltaNet state")
+                require(v[0],(1,c["linear_conv_kernel_dim"]-1,2*kh*kd+vh*vd),self.dtype,self.device)
+                require(v[1],(1,vh,kd,vd),torch.float32,self.device)
+            else:
+                g,di=c["indexer_compress_ratio"],c["indexer_head_dim"]
+                if not isinstance(v,tuple) or len(v)!=4 or v[0] is not None or v[1] is not None:
+                    raise ValueError("stale QSA KV backing or missing index")
+                require(v[2],(1,position//g,di),self.dtype,self.device)
+                require(v[3],(1,position%g,di),self.dtype,self.device)
+            if i+1 in c["ple_layer_ids"]:
+                v=state[i,"ple"]
+                if not isinstance(v,tuple) or len(v)!=2: raise ValueError("missing PLE history")
+                n=c["ngram_size"]
+                require(v[0],(1,n-1),torch.long,"cpu")
+                require(v[1],(1,c["hidden_size"]*c["hc_count"],(c["ple_conv_kernel_size"]-1)*n),
+                        self.dtype,self.device)
 
     @torch.inference_mode()
     def step(self,ids_cpu,*,position,previous_state,pages):
@@ -85,14 +117,21 @@ class Qwen4StreamingExecutor:
             raise ValueError("missing, excess, or stale layer state")
         if pages is None or not callable(getattr(pages,'append',None)) or not callable(getattr(pages,'read',None)):
             raise ValueError("bound QSA page transaction required")
+        if position:
+            self._check_state(previous_state,position)
         new={}
         try:
+            if tr.compute is not None:
+                # Pool slabs and externally-owned dependencies are created on
+                # the scheduler caller stream. Establish readiness before use.
+                tr.compute.wait_stream(torch.cuda.current_stream(self.device))
             with tr.computing():
                 emb=w.view(P+"embed_tokens.weight")[ids_cpu]
                 with tr.pack([("embedding",emb)],"embedding_rows") as pack:
                     h=pack["embedding"].repeat(1,1,c["hc_count"])
                 for i,kind in enumerate(c["layer_types"]):
                     base=P+f"layers.{i}."
+                    layer_stats=tr.by_layer.setdefault(i,Counter())
                     ple=None
                     if i+1 in c["ple_layer_ids"]:
                         key=(i,"ple"); old=previous_state.get(key)
@@ -100,8 +139,10 @@ class Qwen4StreamingExecutor:
                         # only demanded embedding values cross to the math device.
                         rows,hist=_ple_rows(ids_cpu,lambda k:w.view(base+"ple."+k),c,
                                             None if old is None else old[0],self.dtype)
+                        layer_stats["ple_rows_bytes"]+=rows.numel()*rows.element_size()
                         with tr.pack([("rows",rows.contiguous())],"ple_rows") as z:
                             ple=(z["rows"].clone(),hist)
+                    layer_stats["common_bytes"]+=dict(tr.plan.common_bytes)[i]
                     with tr.pack(((k,w.view(k)) for k in w.common[i]),"common") as common:
                         def get(group):
                             return lambda k: common[base+group+k]
@@ -136,6 +177,7 @@ class Qwen4StreamingExecutor:
                     tr.counters["route_ids_host_waits"]+=int(tr.mode=="cuda")
                     tr.counters["route_ids_host_bytes"]+=idx.numel()*idx.element_size()
                     counts=host_idx.numel()
+                    layer_stats["logical_routed_expert_bytes"]+=counts*tr.plan.expert_bytes
                     tr.counters["routed_expert_logical_bytes"]+=counts*tr.plan.expert_bytes
                     total=torch.zeros_like(src)
                     for eid,z in tr.expert_groups(w,i,eids):

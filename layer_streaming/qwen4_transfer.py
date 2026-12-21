@@ -8,7 +8,8 @@ from collections import Counter, OrderedDict
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from math import prod
-from types import SimpleNamespace
+from threading import RLock
+from types import SimpleNamespace, MappingProxyType
 import torch
 
 from .model_inspection import weight_bindings
@@ -96,6 +97,8 @@ class IndexedWeights:
             if w.axis_order != (1,2) or len(w.source_slice)!=3 or w.source_slice[0]!=(w.expert,w.expert+1):
                 raise ValueError("invalid expert axis order")
             self.experts[target] = w
+        self.experts = MappingProxyType(self.experts)
+        self.common = MappingProxyType({k: tuple(v) for k,v in self.common.items()})
 
     def verify(self):
         if type(self.store) is Qwen4TextTensorStore and (
@@ -124,14 +127,22 @@ class IndexedWeights:
         return result
 
 class _Proof:
-    def __init__(self, event=None):
-        self.event=event
+    def __init__(self, *events):
+        self.events=tuple(e for e in events if e is not None)
         self.done=False
     def wait(self):
         if not self.done:
-            if self.event is not None:
-                self.event.synchronize()
+            for event in self.events:
+                event.synchronize()
             self.done=True
+
+@dataclass(frozen=True,eq=False)
+class _Ticket:
+    owner: object
+    slot: object
+    generation: int
+    layout: tuple
+
 
 class _Transport:
     def __init__(self, plan, device):
@@ -141,12 +152,13 @@ class _Transport:
         if self.mode=="cuda" and (self.device.type!="cuda" or self.device.index is None):
             raise ValueError("Qwen4 transport requires explicit sim or cuda:N")
         self.counters=Counter()
-        self.events=[]
+        self.by_layer={}
         self.cache=OrderedDict()
         self.seen=set()
         self.checkpoint=None
         self.quarantined=False
         self.closed=False
+        self._lock=RLock()
         self._cursor=0
         self._slots=[]
         n=plan.slot_bytes
@@ -157,11 +169,17 @@ class _Transport:
             self._slots.append(SimpleNamespace(
                 host=torch.empty(n,dtype=torch.uint8,device='cpu',pin_memory=real),
                 dev=torch.empty(n,dtype=torch.uint8,device=self.device),
-                ready=None,reuse=None,busy=False))
+                ready=None,reuse=None,busy=False,generation=0,ticket=None,consuming=False))
         # Fixed backing prevents cache eviction from growing the live set.
         self.cache_buffers=[torch.empty(plan.expert_bytes,dtype=torch.uint8,device=self.device)
                             for _ in range(plan.expert_cache_entries)]
         self.free=list(range(len(self.cache_buffers)))
+        if real:
+            # The caching allocator can return storage whose preceding default
+            # stream consumer is unfinished even for newly empty tensors.
+            origin=torch.cuda.current_stream(self.device)
+            self.copy.wait_stream(origin)
+            self.compute.wait_stream(origin)
 
     def computing(self):
         return torch.cuda.stream(self.compute) if self.compute is not None else nullcontext()
@@ -173,7 +191,7 @@ class _Transport:
         return e
 
     def proof(self):
-        return _Proof(self.fence(self.compute))
+        return _Proof(self.fence(self.copy),self.fence(self.compute))
 
     def synchronize(self):
         if self.compute is not None:
@@ -182,6 +200,8 @@ class _Transport:
 
     def close(self):
         if self.closed: return
+        if any(s.consuming or (s.busy and not self.quarantined) for s in self._slots):
+            raise RuntimeError('cannot close while transfer tickets are active')
         self.synchronize()   # no release if either stream has unknown completion
         self.closed=True
         self.cache.clear(); self._slots.clear(); self.cache_buffers.clear()
@@ -194,14 +214,20 @@ class _Transport:
         self._ensure()
         items=list(items)
         if not items or len(dict(items))!=len(items): raise ValueError("empty or duplicate pack")
+        # All public packs are homogeneous; avoid misaligned typed offsets
+        # and mixed host metadata/math operands. Validate before claiming slot.
+        dtype=items[0][1].dtype
+        if any(t.device.type!="cpu" or not t.is_contiguous() or t.dtype!=dtype for _,t in items):
+            raise ValueError("noncontiguous, non-CPU or mixed-dtype weight pack")
         n=sum(t.numel()*t.element_size() for _,t in items)
         if not n or n>self.plan.slot_bytes: raise ValueError("weight pack exceeds slot")
         # A slot held by a prefetched pack must never be overwritten.
-        for j in range(len(self._slots)):
-            idx=(self._cursor+j)%len(self._slots); s=self._slots[idx]
-            if not s.busy: break
-        else: raise RuntimeError("no free transfer slot")
-        self._cursor=(idx+1)%len(self._slots); s.busy=True
+        with self._lock:
+            for j in range(len(self._slots)):
+                idx=(self._cursor+j)%len(self._slots); s=self._slots[idx]
+                if not s.busy: break
+            else: raise RuntimeError("no free transfer slot")
+            self._cursor=(idx+1)%len(self._slots); s.busy=True; s.generation+=1
         offset=0; layout=[]
         try:
             if s.ready is not None: s.ready.synchronize()  # host slot safe to overwrite
@@ -219,23 +245,33 @@ class _Transport:
             else: s.dev[:n].copy_(s.host[:n])
             self.counters[group+"_planned_bytes"]+=n
             self.counters["h2d_submitted_bytes" if self.copy else "simulated_copy_bytes"]+=n
-            return s,layout
+            ticket=_Ticket(self,s,s.generation,tuple(layout))
+            s.ticket=ticket
+            return ticket
         except BaseException:
             self.quarantined=True
             raise
 
     @contextmanager
     def consume(self, ticket):
-        s,layout=ticket
         self._ensure()
+        with self._lock:
+            if type(ticket) is not _Ticket or ticket.owner is not self:
+                raise RuntimeError("foreign or invalid transfer ticket")
+            s=ticket.slot; layout=ticket.layout
+            if not s.busy or s.ticket is not ticket or s.generation!=ticket.generation or s.consuming:
+                raise RuntimeError("stale or consumed transfer ticket")
+            s.consuming=True
         try:
             if self.compute is not None: self.compute.wait_event(s.ready)
             # Callers perform all work on compute stream until release.
             views={key:s.dev[o:o+n].view(dt).reshape(shape) for key,o,n,shape,dt in layout}
             yield views
             s.reuse=self.fence(self.compute)
-            s.busy=False
+            with self._lock:
+                s.busy=False; s.ticket=None; s.consuming=False
         except BaseException:
+            s.consuming=False
             self.quarantined=True
             raise
 
@@ -245,6 +281,9 @@ class _Transport:
     def expert_groups(self,weights,layer,ids):
         """Yield packs in routing order. Prefetch next miss before current math."""
         ids=tuple(ids); plan=self.plan
+        ledger=self.by_layer.setdefault(layer,Counter())
+        ledger["unique_routed_experts"]+=len(ids)
+        ledger["unique_routed_bytes"]+=len(ids)*plan.expert_bytes
         self.counters["requested_unique_expert_bytes"]+=len(ids)*plan.expert_bytes
         if len(set(ids))!=len(ids): raise ValueError("expert union not deduplicated")
         def submit(i):
@@ -256,12 +295,16 @@ class _Transport:
             key=(layer,eid)
             if ticket is None and key in self.cache:
                 slot,views=self.cache.pop(key); self.cache[key]=(slot,views)
+                ledger["cache_hit_bytes"]+=plan.expert_bytes
                 self.counters["cache_hit_bytes"]+=plan.expert_bytes
                 yield eid,views
                 continue
             if ticket is None: ticket=submit(i)
             with self.consume(ticket) as views:
-                if key in self.seen: self.counters["expert_reloads"]+=1
+                ledger["transferred_expert_bytes"]+=plan.expert_bytes
+                if key in self.seen:
+                    self.counters["expert_reloads"]+=1
+                    ledger["expert_reloads"]+=1
                 self.seen.add(key)
                 if self.cache_buffers:
                     ci=self.free.pop() if self.free else self.cache.popitem(last=False)[1][0]
