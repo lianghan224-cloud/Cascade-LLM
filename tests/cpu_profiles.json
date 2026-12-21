@@ -313,7 +313,8 @@
       "test_phased_qwen": [
         "PublicPhasedQwen.test_public_plan_and_model_specific_refusals",
         "PublicPhasedQwen.test_public_short_four_is_a_separate_bounded_opt_in",
-        "PublicPhasedQwen.test_rank_constructs_the_real_qwen_executor_without_another_weight_loader"
+        "PublicPhasedQwen.test_rank_constructs_the_real_qwen_executor_without_another_weight_loader",
+        "PublicPhasedQwen.test_rank_receives_same_qualified_backend_and_linear_plan"
       ],
       "test_backend_work_item": [
         "BackendWorkItemTest.test_one_token_prompt_and_decode_widths_share_phase_not_m",

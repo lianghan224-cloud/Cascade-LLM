@@ -149,6 +149,40 @@ class PublicPhasedQwen(unittest.TestCase):
                                          **(limits | {"phased_model":forged}))
             loader.assert_not_called()
 
+    def test_rank_receives_same_qualified_backend_and_linear_plan(self):
+        from layer_streaming.adapter import ExecutionPolicy
+        from layer_streaming.backend_plan import resolve_backend_plan
+        from layer_streaming.engine import DenseRankStreamingEngine
+        from layer_streaming.model_config import load_local_model_config
+        from layer_streaming.parallel_topology import plan_pipeline_ranks
+        cfg = load_local_model_config(self.directory)
+        plan = resolve_backend_plan(cfg, "serve", device="cuda", phased=SERIAL,
+                prefill=GATHER, decode=SERIAL, width=2).with_phased_service(
+                    default_paged_registry(), prefill=GATHER, decode=SERIAL)
+        receipt = plan.qualify_service_model(cfg, device="cuda:0")
+        storage = receipt.adapter.build_execution_plan(cfg, ExecutionPolicy(
+            vocab_chunk_bytes=4<<20, linear_backend=receipt.dense_numerics.linear_backend))
+        rank,=plan_pipeline_ranks(storage,["cuda:0"])
+        opened=SimpleNamespace(store=object(),resident=SimpleNamespace(device=torch.device("cpu")),
+            runtime=object(),vocab_runtime=SimpleNamespace(stream_lm_head=True,requestwise_projection=False),timings_seconds={})
+        limits=dict(slots=2,prefetch_depth=2,top_k=10,max_batch_tokens=2048,page_count=258,page_size=16,
+            gpu_weight_budget_bytes=4<<30,pinned_budget_bytes=1<<30,requestwise_linear=True,phased_model=receipt)
+        with patch("layer_streaming.backend_capability._sm_for_device",return_value=86), \
+             patch("layer_streaming.engine.open_dense_streaming_resources",return_value=opened) as loader:
+            with DenseRankStreamingEngine(cfg,self.directory,storage,rank,"cuda:0",object(),backend_plan=plan,**limits) as engine:
+                same=loader.call_args.kwargs["backend_phase_plan"]
+                self.assertIs(same,engine.backend_plan.linear)
+                self.assertEqual(same.decode_widths,(1,2))
+                self.assertEqual(same.decode_m_values,(1,))
+                self.assertEqual(same.prefill_m_limit,2048)
+                self.assertEqual(engine.backend_plan.device,"cuda:0")
+                self.assertIs(engine.backend_plan.service,receipt._service)
+            loader.reset_mock()
+            wrong=resolve_backend_plan(cfg,"serve",device="cuda",phased=SERIAL,prefill=GATHER,decode=SERIAL,width=2).with_phased_service(default_paged_registry(),prefill=GATHER,decode=SERIAL)
+            with self.assertRaisesRegex(ValueError,"different backend service plan"):
+                DenseRankStreamingEngine(cfg,self.directory,storage,rank,"cuda:0",object(),backend_plan=wrong,**limits)
+            loader.assert_not_called()
+
     def test_real_http_two_ids_one_model_step_with_device_and_weights_emulated(self):
         # One real CLI/server/registry/binder/scheduler, KV page pool, work-item
         # mapper and dense serial composer. CUDA math and weights are doubles.
