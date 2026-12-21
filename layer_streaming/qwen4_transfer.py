@@ -195,6 +195,7 @@ class _Transport:
         self._head_bound=None
         self._head_states={}
         self._head_readers=0
+        self._head_unknown_on_release=0
         if real:
             # The caching allocator can return storage whose preceding default
             # stream consumer is unfinished even for newly empty tensors.
@@ -212,7 +213,8 @@ class _Transport:
         return e
 
     def _mark_heads_ready(self, immutable_starts):
-        if self.quarantined: return
+        # A later successful non-ambiguous stream proof can settle a previously
+        # fenced copy. Quarantine still prevents consuming any of its data.
         for start in immutable_starts:
             state=self._head_states.get(start)
             if state and state[0]=='submitted':
@@ -244,6 +246,9 @@ class _Transport:
             self.synchronize()   # no release if either stream has unknown completion
             self.closed=True
             self.cache.clear(); self._slots.clear(); self.cache_buffers.clear()
+            if self.quarantined:
+                self._head_unknown_on_release=sum(n for status,n in self._head_states.values()
+                                                   if status in ('attempted','unfenced','submitted'))
             self._head_states.clear(); self._head_slab=None; self._head_bound=None
 
     def _ensure(self):
@@ -304,12 +309,15 @@ class _Transport:
                 else: self.ledger.copy(record,issue)
                 if head_start is not None:
                     self.counters['resident_head_init_submitted_bytes']+=n
-                    self._head_states[head_start]=('submitted',n)
+                    self._head_states[head_start]=('unfenced' if async_copy else 'submitted',n)
             if self.copy is not None:
                 with torch.cuda.stream(self.copy):
                     if s.reuse is not None: self.copy.wait_event(s.reuse)
                     enqueue(True)
                     s.ready=self.fence(self.copy)
+                    if head_start is not None:
+                        if s.ready is None: raise RuntimeError('missing fixed-head copy event')
+                        self._head_states[head_start]=('submitted',n)
                     s.ready_record=record
             else: enqueue(False)
             self.counters[group+"_planned_bytes"]+=n
@@ -356,21 +364,29 @@ class _Transport:
         # A synthetic dictionary is mutable: bind the exact tensor and mutation version.
         # A production mmap is identified by the checked store/handle+lifetime and file extent;
         # safe_open may return a new Tensor wrapper for the same immutable file slice.
+        # The private runner owns mapped weights as immutable for this instance.
+        # An unrelated in-process writer to a MAP_PRIVATE tensor alias need not
+        # advance the original wrapper version or alter the backing file. This
+        # contract is not a content-integrity proof against such a writer.
         store=executor.index.store
         if type(store) is dict:
             marker=head._version
         else:
             marker=store._tensors['lm_head.weight']
-        self._head_bound=(executor,store,marker,head,self._head_slab,self.device,self._head_slab.data_ptr())
+        self._head_bound=(executor,store,marker,head,self._head_slab,self.device,self._head_slab.data_ptr(),
+                          head.data_ptr(),tuple(head.shape),tuple(head.stride()))
 
     def check_head(self,head):
-        executor,store,marker,original,slab,device,address=self._head_bound
+        executor,store,marker,original,slab,device,address,src,shape,strides=self._head_bound
+        executor.index.verify()
         if (executor is not self.checkpoint or store is not executor.index.store or
                 self.device!=device or self._head_slab is not slab or slab.device!=device or
-                slab.numel()!=self.plan.resident_head_bytes or slab.dtype!=torch.uint8 or slab.data_ptr()!=address or
+                tuple(slab.shape)!=(self.plan.resident_head_bytes,) or tuple(slab.stride())!=(1,) or
+                slab.dtype!=torch.uint8 or slab.data_ptr()!=address or head.data_ptr()!=src or
+                original.data_ptr()!=src or tuple(original.shape)!=shape or tuple(original.stride())!=strides or
                 tuple(head.shape)!=tuple(original.shape) or head.dtype!=original.dtype or
                 head.device.type!='cpu' or not head.is_contiguous() or
-                (type(store) is dict and (head is not original or head._version!=marker)) or
+                (type(store) is dict and (store.get('lm_head.weight') is not original or head is not original or head._version!=marker)) or
                 (type(store) is not dict and store._tensors['lm_head.weight'] is not marker)):
             raise RuntimeError('resident LM head source/layout/owner/device changed')
 
@@ -382,7 +398,8 @@ class _Transport:
         if (self._head_states.get(start)!=('loading',n) or type(start) is not int or
                 not 0<=start<self.plan.resident_head_tiles*self.plan.head_rows or
                 start%self.plan.head_rows or n!=(end-start)*row or
-                len(items)!=1 or items[0][0]!='head' or items[0][1].data_ptr()!=head[start:].data_ptr() or
+                len(items)!=1 or items[0][0]!='head' or items[0][1].dtype!=head.dtype or
+                tuple(items[0][1].shape)!=(end-start,head.shape[1]) or items[0][1].data_ptr()!=head[start:].data_ptr() or
                 start*row+n>self._head_slab.numel()):
             raise RuntimeError('invalid or duplicate fixed-head destination')
         return self._head_slab[start*row:start*row+n]
@@ -427,15 +444,16 @@ class _Transport:
             with self._lock: self._head_readers-=1
 
     def head_snapshot(self):
-        unconfirmed=sum(n for status,n in self._head_states.values() if status in ('attempted','submitted'))
+        unconfirmed=sum(n for status,n in self._head_states.values() if status in ('attempted','unfenced','submitted'))
         return dict(mode=self.mode,configured_tiles=self.plan.resident_head_tiles,
+                    source_contract="immutable checkpoint payload for the instance; in-process alias writes are unsupported",
                     budget_bytes=self.plan.resident_head_bytes,
                     live_payload_bytes=self._head_slab.numel() if self._head_slab is not None else 0,
                     peak_payload_allocation_bytes=self.plan.resident_head_bytes, # not allocator/card peak
                     init_submitted_bytes=self.counters['resident_head_init_submitted_bytes'],
                     init_completed_bytes=self.counters['resident_head_init_completed_bytes'],
                     hits_bytes=self.counters['resident_head_hit_bytes'],awaiting_proof_bytes=unconfirmed,
-                    unknown_bytes=unconfirmed if self.quarantined else 0)
+                    unknown_bytes=max(unconfirmed,self._head_unknown_on_release) if self.quarantined else 0)
 
     def expert_groups(self,weights,layer,ids,*,logical_count=None):
         """Yield packs in routing order. Prefetch next miss before current math."""

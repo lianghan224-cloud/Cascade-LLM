@@ -332,6 +332,7 @@ class _StreamingBinding:
                 txn.abort()
                 self.coordinator.abort_staged(step)
             else:
+                if self.budget.transfer.resident_head_tiles: self._transport.quarantined=True
                 refs=(txn,logits,payload,done,self._executor)
                 self._quarantined.append(refs)
                 try:

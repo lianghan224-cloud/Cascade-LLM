@@ -124,6 +124,7 @@ class FixedHeadTests(TestCase):
         self.assertFalse(tr.closed);self.assertIsNotNone(tr._head_slab)
         tr.close();tr.close();self.assertIsNone(tr._head_slab)
         self.assertEqual(tr.head_snapshot()['init_completed_bytes'],0)
+        self.assertEqual(tr.head_snapshot()['unknown_bytes'],128)
 
     def test_stale_proof_does_not_enable_hit_and_no_hit_sync(self):
         cfg,w=fixture();b=Qwen4ResearchSim(cfg,w,plan(cfg,resident_head_tiles=1),device='sim')
@@ -149,3 +150,80 @@ class FixedHeadTests(TestCase):
             self.assertEqual(tr.counters['resident_head_init_submitted_bytes'],128)
             self.assertEqual(tr.counters['resident_head_hit_bytes'],128)
         tr.close()
+    def test_actual_safetensors_header_mapping_lifetime_and_mutation(self):
+        import os
+        from safetensors.torch import save_file
+        from layer_streaming.qwen4_text_weights import Qwen4TextTensorStore
+        cfg,w=fixture()
+        with TemporaryDirectory() as d:
+            path=Path(d);(path/'config.json').write_text(json.dumps(cfg))
+            file=path/'model.safetensors'
+            save_file(w,str(file))
+            with Qwen4TextTensorStore(path,cfg) as store:
+                b=Qwen4ResearchSim(cfg,store,plan(cfg,head_rows=7,resident_head_tiles=2),device='sim')
+                tr=b._transport
+                head=store['lm_head.weight']
+                with tr.head_pack(head,0) as pack: self.assertTrue(torch.equal(pack['head'],w['lm_head.weight'][:7]))
+                head2=store['lm_head.weight']
+                self.assertIsNot(head,head2)
+                with tr.head_pack(head2,0) as pack: self.assertTrue(torch.equal(pack['head'],head[:7]))
+                with self.assertRaisesRegex(RuntimeError,'source/layout'):
+                    with tr.head_pack(head.clone(),0):pass
+                stat=file.stat()
+                os.utime(file,ns=(stat.st_atime_ns,stat.st_mtime_ns+1000000000))
+                with self.assertRaisesRegex(ValueError,'checkpoint changed'): b.check_contract()
+            with self.assertRaisesRegex(RuntimeError,'closed or replaced'):
+                with tr.head_pack(head,0):pass
+            tr.close()
+
+    def test_failed_binding_releases_reserved_slab_without_model_step(self):
+        from layer_streaming.qwen4_transfer import _Transport
+        cfg,w=fixture(); captured=[]
+        real=_Transport.bind_head
+        def fail(tr,executor,head):
+            real(tr,executor,head);captured.append(tr)
+            raise ValueError('rejected binding')
+        with patch.object(_Transport,'bind_head',fail),self.assertRaisesRegex(ValueError,'rejected binding'):
+            Qwen4ResearchSim(cfg,w,plan(cfg,head_rows=7,resident_head_tiles=1),device='sim')
+        tr,=captured
+        self.assertTrue(tr.closed)
+        self.assertIsNone(tr._head_slab)
+        self.assertEqual(tr.head_snapshot()['init_submitted_bytes'],0)
+    def test_partial_residency_records_fenced_separately_from_unfenced(self):
+        cfg,w=fixture();b=Qwen4ResearchSim(cfg,w,plan(cfg,head_rows=7,resident_head_tiles=3),device='sim')
+        tr=b._transport;head=w['lm_head.weight']
+        class Stream:
+            def synchronize(self): pass
+            def wait_event(self,_): pass
+        class Event:
+            def synchronize(self): pass
+        tr.copy=tr.compute=Stream()
+        with patch('torch.cuda.stream',return_value=nullcontext()),patch.object(tr,'fence',return_value=Event()):
+            with tr.head_pack(head,0):pass
+        with patch('torch.cuda.stream',return_value=nullcontext()),patch.object(tr,'fence',side_effect=RuntimeError('event lost')):
+            with self.assertRaisesRegex(RuntimeError,'event lost'):
+                with tr.head_pack(head,7):pass
+        before=tr.head_snapshot()
+        self.assertEqual((before['init_submitted_bytes'],before['init_completed_bytes'],before['unknown_bytes']),(224,0,224))
+        with self.assertRaisesRegex(RuntimeError,'quarantined'):
+            with tr.head_pack(head,0):pass
+        tr.close()
+        after=tr.head_snapshot()
+        self.assertEqual((after['init_submitted_bytes'],after['init_completed_bytes'],after['unknown_bytes']),(224,112,112))
+        self.assertEqual(after['live_payload_bytes'],0)
+
+    def test_after_issue_error_with_unknown_submission_remains_unknown(self):
+        cfg,w=fixture();b=Qwen4ResearchSim(cfg,w,plan(cfg,head_rows=7,resident_head_tiles=1),device='sim')
+        tr=b._transport;head=w['lm_head.weight'];real=torch.Tensor.copy_
+        base=tr._head_slab.data_ptr()
+        def issue_then_fail(dst,*a,**kw):
+            result=real(dst,*a,**kw)
+            if dst.data_ptr()==base:raise RuntimeError('unknown submission')
+            return result
+        with patch.object(torch.Tensor,'copy_',issue_then_fail):
+            with self.assertRaisesRegex(RuntimeError,'unknown submission'):
+                with tr.head_pack(head,0):pass
+        self.assertEqual(tr.head_snapshot()['unknown_bytes'],112)
+        tr.close()
+        snap=tr.head_snapshot()
+        self.assertEqual((snap['init_submitted_bytes'],snap['init_completed_bytes'],snap['unknown_bytes']),(0,0,112))
