@@ -24,6 +24,11 @@ class LlamaAdapterPlugin:
         return LlamaModelAdapter()
 
 
+def is_core_model_adapter_plugin(plugin):
+    """Recognize only the canonical packaged adapter, registered by core already."""
+    return type(plugin) is LlamaAdapterPlugin and plugin.model_types == LlamaAdapterPlugin().model_types
+
+
 @dataclass(frozen=True)
 class Int8PerChannelQuantizerPlugin:
     name: str = "int8_per_channel"

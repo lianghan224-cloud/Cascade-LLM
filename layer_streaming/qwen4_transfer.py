@@ -85,7 +85,8 @@ class IndexedWeights:
             raise ValueError("missing, duplicate or unexpected physical text keys")
         self.common = {}
         self.experts = {}
-        spec = SimpleNamespace(model_type="qwen4_moe", config=config)
+        from .model_registry import resolve_model
+        spec = resolve_model(config)
         for w in weight_bindings(spec):
             if w.expert is None:
                 if _common(w.source):

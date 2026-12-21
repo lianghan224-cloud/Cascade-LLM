@@ -44,18 +44,24 @@ def _bind(key, shape, dtype, role, alias=None, quantization=None):
     yield WeightBinding(key,target,i,int(expert[1]) if expert else None,tuple(shape),dtype,role,
                         axis_order=tuple(range(len(shape))),alias_of=alias,quantization=quantization)
 
+def _inspection(spec):
+    from .model_inspection_hooks import InspectionHook
+    hook = spec.family.inspection
+    if hook is None:
+        return InspectionHook()
+    if not isinstance(hook, InspectionHook):
+        raise TypeError("invalid registered metadata inspection declaration")
+    return hook
+
 def weight_bindings(spec, policy=None):
-    if spec.model_type=="qwen4_moe":
-        from .qwen4_text_weights import qwen4_text_weight_specs
-        for key,(shape,dtype) in qwen4_text_weight_specs(spec.config).items():
-            role = ("linear" if len(shape)==2 and ("proj" in key or ".gate.weight" in key
-                    or ".shared_expert_gate.weight" in key or "mix_weight_" in key
-                    or "block_inject_weight" in key or key=="lm_head.weight") else "parameter")
-            yield from _bind(key,shape,dtype,role)
-    else:
-        adapter = spec.adapter()
-        for w in adapter.enumerate_weights(spec.config,policy=policy):
-            yield from _bind(w.key,w.logical_shape,w.storage_dtype,w.role,w.alias_of,w.quantization)
+    hook = _inspection(spec)
+    if hook.weight_bindings is not None:
+        yield from hook.weight_bindings(spec, policy)
+        return
+    adapter = spec.adapter()
+    for w in adapter.enumerate_weights(spec.config,policy=policy):
+        yield from _bind(w.key,w.logical_shape,w.storage_dtype,w.role,w.alias_of,w.quantization)
+
 
 def _linear(binding):
     k = binding.source
@@ -134,12 +140,12 @@ def tokenizer_metadata(root,spec):
     status = primary["status"]
     if status == "metadata_present" and issues:
         status = "invalid"
-    if spec.model_type == "qwen4_moe":
-        compat = _tokenizer_form(root,"tokenizer-compat",names+("vocab.json","merges.txt"))
-        forms["tokenizer_compat"] = compat
-        if compat["status"] == "invalid":
+    for form_name, relative_dir, extras in _inspection(spec).extra_tokenizer_forms:
+        form = _tokenizer_form(root, relative_dir, names + extras)
+        forms[form_name] = form
+        if form["status"] == "invalid":
             status = "invalid"
-            issues.extend(compat["errors"])
+            issues.extend(form["errors"])
     return {**primary, "status":status,"errors":issues,"token_ids":ids,"forms":forms,
             "scope":"declared tokenizer metadata only; tokenizer code not executed",
             "selected_form":None,"selection_qualified":False,"token_equivalence":"not_tested"}
@@ -149,7 +155,7 @@ def inspect_checkpoint(checkpoint, *, page_size=16, token_capacity=None):
     root = Path(checkpoint)
     spec = resolve_model(root)
     t = spec.text_config
-    q4 = spec.model_type=="qwen4_moe"
+    hook = _inspection(spec)
     geom = {k:value(t,k) for k in ("hidden_size","num_attention_heads","num_key_value_heads","head_dim",
             "num_hidden_layers","vocab_size","max_position_embeddings","num_experts","num_experts_per_tok")}
     model = {"model_type":spec.model_type,"architectures":list(spec.architectures),
@@ -162,16 +168,16 @@ def inspect_checkpoint(checkpoint, *, page_size=16, token_capacity=None):
               "runtime":{"status":"not_tested"},"numerical":{"status":"not_tested"},"production_admitted":False,
               "qualification":QualificationStatus.DECLARED.value,"content_identity":"not_hashed",
               "tokenizer":tokenizer_metadata(root,spec),"structural":{"status":"config_only"}}
-    if spec.executor_kind in ("moe_research","hybrid_cpu_reference","unsupported"):
+    if spec.family.metadata_only_serve:
         record["runtime"]={"status":"unsupported","scope":"default_streaming_service",
                            "reason":"integrated streaming provider and profile not qualified"}
-    if spec.model_type == "qwen3_moe":
-        record["runtime"]["research_entry"] = "python -m layer_streaming.moe.research --checkpoint TINY_DIR --tokens 1 2 --decode 3 4"
-    if spec.model_type=="qwen4_moe_text" or not (spec.family.factory or q4):
+    if hook.research_entry:
+        record["runtime"]["research_entry"] = hook.research_entry
+    if not (spec.family.factory or hook.weight_bindings):
         record["matrices"]=[]
         record["structural"]["reason"]="no verified checkpoint layout for this config"
         return record
-    if not q4 and spec.executor_kind!="external":
+    if hook.adapter_geometry and spec.executor_kind!="external":
         g=spec.adapter().build_geometry(spec.config)
         geom.update({k:getattr(g,k) for k in tuple(geom) if hasattr(g,k)})
     from .attention.paged.native_flash_sdpa import NATIVE_FLASH_CAPABILITY_PROFILES
@@ -185,49 +191,19 @@ def inspect_checkpoint(checkpoint, *, page_size=16, token_capacity=None):
         "requested_geometry":geometry, "matching_profile_declarations":matches,
         "status":"shape_match_only" if matches else "unsupported_geometry_or_attention_semantics",
         "prefill_bound":False,"device_verified":False,"production_admitted":False}
-    if q4:
-        import torch
-        from .qwen4_state_adapter import qwen4_cpu_persistent_specs
-        from .state_resources import resource_demand
-        try:
-            dtype = {"bfloat16":torch.bfloat16,"float32":torch.float32}.get(model["dtype"])
-            if dtype is None:
-                raise ValueError("unsupported Qwen4 CPU state dtype: " + model["dtype"])
-            state_specs = qwen4_cpu_persistent_specs(spec.config,dtype=dtype,page_size=page_size)
-            record["state_budget"]={
-                "scope":"CPU B1 reference; retained and staged request states only",
-                "page_size":page_size,"token_capacity":token_capacity,"workspace_bytes":None,
-                "resources":[dict(asdict(s),unit="logical_layer_pages" if s.kind=="paged_kv" else "bytes")
-                             for s in state_specs],
-                "at_capacity":None if token_capacity is None else resource_demand(state_specs,token_capacity),
-                "device_fit":"not_proven","peak_rss":"not_measured"}
-
-        except (ValueError, KeyError, TypeError) as err:
-            # Header schema and dimensional coverage do not imply CPU execution eligibility.
-            record["state_budget"]={"scope":"CPU B1 reference","status":"unsupported",
-                                    "device_fit":"not_proven","reason":str(err)}
-    if q4 and model["dtype"] not in ("bfloat16","float32"):
+    if hook.state_budget is not None:
+        record["state_budget"] = hook.state_budget(spec, model["dtype"], page_size, token_capacity)
+    if hook.weight_dtypes and model["dtype"] not in hook.weight_dtypes:
         record["matrices"] = []
-        record["structural"] = {"status":"invalid","reason":"unsupported Qwen4 weight dtype: " + model["dtype"]}
+        record["structural"] = {"status":"invalid","reason":hook.invalid_dtype_prefix + model["dtype"]}
         return record
     record["matrices"] = matrix_specs(spec)
     if not any(root.glob("*.safetensors")) and not (root/"model.safetensors.index.json").exists():
         record["structural"]["reason"]="no checkpoint shards or index"
         return record
     try:
-        if q4:
-            from .qwen4_text_weights import preflight_qwen4_text_checkpoint
-            validation=preflight_qwen4_text_checkpoint(root,spec.config)
-            from .checkpoint import CheckpointManifest, _unique_json_object
-            index_path=root/"model.safetensors.index.json"
-            if index_path.is_file():
-                indexed=json.loads(index_path.read_text(encoding="utf-8"),object_pairs_hook=_unique_json_object)["weight_map"]
-            else:
-                indexed=CheckpointManifest.from_path(root).tensors
-            validation["excluded_keys"]={
-                "vision":sorted(k for k in indexed if k.startswith("model.visual.")),
-                "mtp":sorted(k for k in indexed if k.startswith("mtp."))}
-            valid=True
+        if hook.validate_headers is not None:
+            valid, validation = hook.validate_headers(root, spec)
         else:
             result=spec.adapter().validate_checkpoint(root,spec.config)
             valid=result.ok
