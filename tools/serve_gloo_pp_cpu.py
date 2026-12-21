@@ -702,7 +702,7 @@ def main(argv=None, *, on_listening=None):
                     safety_margin_bytes=safety_bytes,
                     requestwise_linear=requestwise_linear,
                     numerics=numerics,
-                    **({"phased_model": native_model} if explicit_phased else {}),
+                    **({"phased_model": native_model, "backend_plan": decision} if explicit_phased else {}),
                 )
                 resident = engine.resident
                 executor = engine.executor
