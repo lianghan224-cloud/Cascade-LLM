@@ -69,7 +69,7 @@ def _check_returned_path(row, route, phase, provider):
         raise ValueError('unexpected physical decode provider, operator or call count')
 
 
-def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=None):
+def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=None, scheduled_widths=None):
     """Reconcile successful dispatch with independent completed calls, by phase."""
     from collections import Counter
     ledger = stats.get('actual_attention_execution_summary')
@@ -125,6 +125,12 @@ def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=Non
         raise ValueError('route and completed call counts differ per phase')
     if scheduled_calls is not None and dict(routed) != scheduled_calls:
         raise ValueError('ledger differs from independently scheduled layer calls')
+    if scheduled_widths is not None:
+        widths = Counter()
+        for row in ledger['executions']:
+            widths[(row['workload'], row['work_item_width'])] += row['count']
+        if dict(widths) != dict(scheduled_widths):
+            raise ValueError('completed layer-call width distribution differs from schedule')
     return ledger, routing
 
 
@@ -278,10 +284,15 @@ def main(argv=None):
                 stats=kv.profile_stats()
                 receipt['actual_attention_ledger']=stats.get('actual_attention_execution_summary')
                 receipt['actual_provider_routing']=stats.get('provider_routing_summary')
-                planned_calls = {workload: sum(c['phase'] == phase for c in calls) * kv.layer_count
-                                 for phase, workload in (('prefill', 'full_prefill'), ('decode', 'decode'))}
-                receipt['scheduled_attention_calls'] = planned_calls
-                verify_route_ledger(stats, route, require_cuda=True, scheduled_calls=planned_calls)
+                from collections import Counter
+                planned_widths = Counter()
+                for call in calls:
+                    phase = {'prefill': 'full_prefill', 'decode': 'decode'}[call['phase']]
+                    planned_widths[(phase, len(call['request_ids']))] += kv.layer_count
+                receipt['scheduled_attention_by_phase_width'] = [
+                    {'workload': phase, 'work_item_width': width, 'layer_calls': n}
+                    for (phase, width), n in sorted(planned_widths.items())]
+                verify_route_ledger(stats, route, require_cuda=True, scheduled_widths=planned_widths)
                 receipt['kv_pool_allocated_pages']=stats['kv_pool_allocated_pages']
                 receipt['active_requests']=stats['active_requests']
                 if stats['kv_pool_allocated_pages'] or stats['active_requests']:

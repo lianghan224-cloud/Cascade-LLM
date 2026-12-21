@@ -53,6 +53,16 @@ class NativeRouteLedgerTests(unittest.TestCase):
             self.assertEqual((row["actual_attention_provider"], row["attention_operator_calls"]),
                              (leaf, 2))
 
+    def test_equal_phase_totals_cannot_hide_a_different_width_distribution(self):
+        stats = self.run_phases(2)
+        good = {("full_prefill", 1): 2, ("decode", 2): 1}
+        phases = {"full_prefill": 2, "decode": 1}
+        verify_route_ledger(stats, b4.NAME, scheduled_calls=phases, scheduled_widths=good)
+        for width in (1, 4):
+            wrong = {("full_prefill", 1): 2, ("decode", width): 1}
+            with self.subTest(width=width), self.assertRaisesRegex(ValueError, "width distribution"):
+                verify_route_ledger(stats, b4.NAME, scheduled_calls=phases, scheduled_widths=wrong)
+
     def test_lower_width_leaf_and_packed_op_are_not_attributed_to_wrapper(self):
         for width in (1, 2, 4):
             stats = self.run_phases(width)
