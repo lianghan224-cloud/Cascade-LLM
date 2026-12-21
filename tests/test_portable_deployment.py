@@ -100,7 +100,7 @@ class PortableDeploymentTest(unittest.TestCase):
 
     def test_exact_cpu_retirement_profile_has_no_implicit_module_discovery(self):
         config = json.loads((ROOT / "tests/cpu_profiles.json").read_text())
-        self.assertEqual(set(config["method_allowlists"]), {"kv_retirement", "alpha_service", "no_gpu_research"})
+        self.assertEqual(set(config["method_allowlists"]), {"kv_retirement", "alpha_service", "no_gpu_research", "backend_plan"})
         research = config["method_allowlists"]["no_gpu_research"]
         self.assertEqual(set(research), set(config["profiles"]["no_gpu_research"]))
         for methods in research.values():

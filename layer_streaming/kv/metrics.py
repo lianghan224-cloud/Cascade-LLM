@@ -127,9 +127,9 @@ class KVMetrics:
                                    status, fallback_reason=None,
                                    residency_path=None, error=None,
                                    completion_fence=None, route_context=None,
-                                   route_result=None):
+                                   route_result=None, native_phase_binding=None):
         key = (engine, workload, execution_path, status, fallback_reason,
-               residency_path, error)
+               residency_path, error, native_phase_binding)
         if (status == "submitted" and completion_fence is not None
                 and completion_fence.operation_id in self._pending_attention):
             raise ValueError("duplicate attention completion fence")
@@ -192,7 +192,7 @@ class KVMetrics:
                 self._attention_executions[old] -= 1
                 if not self._attention_executions[old]:
                     del self._attention_executions[old]
-                failed = old[:3] + ("failed",) + old[4:6] + (type(error).__name__,)
+                failed = old[:3] + ("failed",) + old[4:6] + (type(error).__name__,) + old[7:]
                 self._attention_executions[failed] = self._attention_executions.get(failed, 0) + 1
                 self._last_attention_execution = failed
                 fence_id = self._last_attention_fence_id
@@ -211,7 +211,7 @@ class KVMetrics:
             if key[3] != "failed":
                 failed = key[:3] + ("failed",) + key[4:6] + (
                     type(fence.error).__name__ if fence.error is not None else None,
-                )
+                ) + key[7:]
                 self._attention_executions[key] -= 1
                 if not self._attention_executions[key]:
                     del self._attention_executions[key]
@@ -283,16 +283,19 @@ class KVMetrics:
         if not self._attention_executions:
             return "unavailable"
         executions = [
-            dict(engine=engine, workload=workload, execution_path=path,
-                 status=status, fallback_reason=reason,
-                 residency_path=residency, error=error, count=count)
-            for (engine, workload, path, status, reason, residency, error), count
+            dict(self._execution_row(key), count=count)
+            for key, count
             in self._attention_executions.items()
         ]
+        configured = sum(item["count"] for item in executions
+                         if item.get("selection_mode") == "configured_prefill")
+        fallback = sum(item["count"] for item in executions if item["fallback_reason"] is not None)
         return {
+            "schema_version": 2,
+            "configured_prefill_calls": configured,
+            "legacy_fallback_calls": fallback + configured,
             "total_calls": sum(item["count"] for item in executions),
-            "fallback_calls": sum(item["count"] for item in executions
-                                  if item["fallback_reason"] is not None),
+            "fallback_calls": fallback,
             "failed_calls": sum(item["count"] for item in executions
                                 if item["status"] == "failed"),
             # A submitted call without a registered Fence is still pending;
@@ -309,12 +312,19 @@ class KVMetrics:
                 for _, fence in self._pending_attention.values()
             ),
             "executions": executions,
-            "last": dict(zip(
-                ("engine", "workload", "execution_path", "status",
-                 "fallback_reason", "residency_path", "error"),
-                self._last_attention_execution,
-            )),
+            "last": self._execution_row(self._last_attention_execution),
         }
+
+    @staticmethod
+    def _execution_row(key):
+        row = dict(zip(("engine", "workload", "execution_path", "status",
+                        "fallback_reason", "residency_path", "error"), key[:7]))
+        if key[7] is not None:
+            row.update(zip(("requested", "selected", "selection_mode", "is_reference",
+                            "completion_source", "returned_provider", "actual_attention_provider",
+                            "returned_phase", "work_item_width", "native_tick", "native_op",
+                            "attention_batch_size", "attention_operator_calls"), key[7]))
+        return row
 
     @property
     def rgkv_selection_ratio(self):

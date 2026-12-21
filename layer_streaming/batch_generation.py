@@ -19,6 +19,12 @@ def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
         raise ValueError("work item request IDs do not match the KV batch")
     if len(token_ids) != len(request_ids) or len(positions) != len(request_ids):
         raise ValueError("work item needs tokens and positions for each request")
+    meta = getattr(base_cache, "work_item_meta", None)
+    if meta is not None:
+        meta.check_live(base_cache.states)
+        meta.check_positions(positions)
+        if request_ids != meta.request_ids or tuple(map(len, token_ids)) != meta.query_lengths:
+            raise ValueError("packed rows disagree with scheduler work item")
     tokens = tuple(
         torch.as_tensor(item, dtype=torch.long, device=runtime.device)
         for item in token_ids

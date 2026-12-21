@@ -25,7 +25,13 @@ def main():
     p.add_argument("--trace",action="store_true")
     p.add_argument("--g3-suite",action="store_true",
                    help="One model load, separately reset 8+2,16+4,32+8 BF16 CPU references; route traces only")
+    p.add_argument("--greedy-steps",type=int,help="independent free generation from --ids prompt; chunks partition prompt")
+    p.add_argument("--eos-ids",default="",help="comma separated greedy stopping IDs")
     a=p.parse_args()
+    eos=list(map(int,a.eos_ids.split(","))) if a.eos_ids else []
+    if (a.greedy_steps is not None and (a.g3_suite or a.greedy_steps<1)) or (eos and not a.greedy_steps):
+        p.error("invalid greedy reference request")
+
     if a.g3_suite:
         if a.ids or a.chunks or a.trace:
             p.error("suite freezes tokens, chunks and route probes")
@@ -93,9 +99,12 @@ def main():
             return mask
         hf.build_attention_mask_from_topk=observe
     for ids,chunks,target in cases:
+        ids=list(ids);chunks=list(chunks);prompt_ids=list(ids);prompt_chunks=len(chunks)
+        generated=[]
         trace=[]; rows=[]; pos=0; cache=None
         with torch.inference_mode():
-            for count in chunks:
+            # Each new input comes only from the independent oracle's previous logits.
+            for step,count in enumerate(chunks):
                 capture.clear()
                 r=model(input_ids=torch.tensor([ids[pos:pos+count]]),use_cache=True,cache=cache)
                 cache=r.cache
@@ -106,6 +115,11 @@ def main():
                             save(f"layer.{i}.recurrent",cache.get_recurrent_state(i,state_idx=0))
                 if a.trace or a.g3_suite:trace.append(dict(capture))
                 pos+=count
+                if a.greedy_steps and step+1>=prompt_chunks:
+                    token=int(r.logits[0,-1].argmax())
+                    generated.append(token)
+                    if len(generated)<a.greedy_steps and token not in eos:
+                        ids.append(token);chunks.append(1)
         cfg=a.checkpoint/"config.json"
         identity=checkpoint_identity(a.checkpoint)
         if identity!=expected_identity:raise ValueError("checkpoint changed during HF reference")
@@ -115,6 +129,9 @@ def main():
               "provenance":{"oracle":"HF eager CPU","transformers":str(transformers.__version__),
                  "torch":str(torch.__version__),"dtype":"bfloat16","seed":431,"tokenizer":"fixed token IDs",
                  "template":None,"rope":json.loads(cfg.read_text())["text_config"]["rope_parameters"]}}
+        if a.greedy_steps:
+            data.update(input_ids=prompt_ids,forced_continuation=[],generated_ids=generated,
+                        sampling="independent_HF_greedy",max_new_tokens=a.greedy_steps,eos_ids=eos)
         with target.open("xb") as f:torch.save(data,f)
         print(json.dumps({"file":str(target),"chunks":chunks,"logits_shape":list(data["logits"].shape),
                           "trace_keys":[len(r) for r in trace],"identity":identity},indent=2))

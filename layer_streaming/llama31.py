@@ -195,6 +195,9 @@ class Llama31DecodeExecutor:
         rotary.original_inv_freq = rotary.inv_freq
         return rotary
 
+    def set_linear_contract(self, callback):
+        self._linear_contract = callback
+
     def set_linear_profiler(self, callback):
         """Install a runtime-owned CUDA event recorder for Transformer GEMMs."""
 
@@ -217,6 +220,13 @@ class Llama31DecodeExecutor:
         if not callable(execute):
             def execute(value):
                 return _linear(value, weight)
+
+        checker = getattr(self, "_linear_contract", None)
+        if checker is not None:
+            perform = execute
+            def execute(value):
+                checker(key, value, weight)
+                return perform(value)
 
         cache = self.kv_cache
         lengths = (cache.query_lengths

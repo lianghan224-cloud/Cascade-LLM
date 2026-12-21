@@ -88,8 +88,8 @@ def serve_qwen3(args, parser, *, safety_margin_mib, on_listening=None):
     max_prefill = profile.max_visible_length
     page_count = args.page_count
     config = load_local_model_config(args.checkpoint)
-    from layer_streaming.entry_binding import decide_entry
-    decision = decide_entry(config, "serve", prefill=PREFILL, decode=profile.name, width=1).require()
+    from layer_streaming.backend_plan import resolve_backend_plan
+    decision = resolve_backend_plan(config, "serve", prefill=PREFILL, decode=profile.name, width=1).require()
     adapter = decision.spec.adapter()
     try:
         geometry = adapter.build_geometry(config)

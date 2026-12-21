@@ -61,6 +61,8 @@ def build_runtime_profile(runtime):
             ),
             "provider_decision": runtime.dispatcher.last_decision,
             "provider_routing_summary": routing,
+            "provider_route_schema_version": routing["schema_version"],
+            "provider_legacy_fallback_count": routing["legacy_fallback_calls"],
             "provider_fallback_count": routing["fallback_calls"],
             "provider_reference_fallback_count": routing[
                 "reference_fallback_calls"

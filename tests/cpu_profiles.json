@@ -78,6 +78,17 @@
       "test_qwen4_streaming_binding",
       "test_qwen4_artifact_gates",
       "test_benchmark_request_lifecycle"
+    ],
+    "backend_plan": [
+      "test_backend_plan",
+      "test_native_route_ledger",
+      "test_native_profile_admission",
+      "test_backend_capability",
+      "test_batch_schedule_contract",
+      "test_moe_backends",
+      "test_phased_qwen",
+      "test_backend_work_item",
+      "test_generation_session"
     ]
   },
   "method_allowlists": {
@@ -237,10 +248,108 @@
         "OracleArtifactTests.test_corrupt_route_and_trace_identity_fail",
         "OracleArtifactTests.test_nan_and_wrong_inputs_fail",
         "OracleArtifactTests.test_identity_prompt_partition_and_joint_omission_fail",
-        "OracleArtifactTests.test_complete_full_capture_can_be_projected_to_declared_routes"
+        "OracleArtifactTests.test_complete_full_capture_can_be_projected_to_declared_routes",
+        "EvidenceBoundaryTests.test_weight_one_ulp_and_nonfinite_rejected",
+        "EvidenceBoundaryTests.test_free_trajectory_not_teacher_forced_or_truncated",
+        "EvidenceBoundaryTests.test_source_and_device_provenance_rejected",
+        "EvidenceStorageTests.test_hash_or_report_substitution_is_rejected",
+        "EvidenceStorageTests.test_old_reference_identity_and_generated_token_are_bound",
+        "EvidenceStorageTests.test_timing_refuses_diagnostic_work",
+        "EvidenceCLITests.test_current_source_and_direct_replay_sampling"
       ],
       "test_benchmark_request_lifecycle": [
         "BenchmarkRequestLifecycleTest.test_synthetic_tokens_run_as_one_session_and_release_request"
+      ]
+    },
+    "backend_plan": {
+      "test_backend_plan": [
+        "BackendPlanTest.test_all_entries_same_model_factory_and_config",
+        "BackendPlanTest.test_linear_qualification_keeps_v1_and_binds_exact_plan",
+        "BackendPlanTest.test_service_route_requires_exact_registry_and_width",
+        "BackendPlanTest.test_unknown_provider_fails_closed",
+        "BackendPlanTest.test_live_ordinal_is_concrete_after_binding",
+        "BackendPlanTest.test_unknown_native_name_and_replaced_executor_are_rejected"
+      ],
+      "test_native_route_ledger": [
+        "NativeRouteLedgerTests.test_configured_gather_and_native_completion_reconcile",
+        "NativeRouteLedgerTests.test_unchanged_names_with_wrong_phase_or_reference_must_reject",
+        "NativeRouteLedgerTests.test_ledger_must_correspond_to_every_returned_phase",
+        "NativeRouteLedgerTests.test_replaced_bound_decode_object_rejected_even_with_same_name",
+        "NativeRouteLedgerTests.test_dense_and_mha_serial_rows_are_two_calls_not_one_varlen",
+        "NativeRouteLedgerTests.test_equal_phase_totals_cannot_hide_a_different_width_distribution",
+        "NativeRouteLedgerTests.test_lower_width_leaf_and_packed_op_are_not_attributed_to_wrapper"
+      ],
+      "test_native_profile_admission": [
+        "NativeProfileAdmissionTests.test_public_registry_distinguishes_exact_phase_layout_and_caps",
+        "NativeProfileAdmissionTests.test_sibling_gqa_policy_cannot_bind_short_profile",
+        "NativeProfileAdmissionTests.test_q1_prefill_and_cached_decode_remain_distinct",
+        "NativeProfileAdmissionTests.test_forged_host_lengths_and_selected_view_reject",
+        "NativeProfileAdmissionTests.test_visible_and_reserved_are_not_interchangeable",
+        "NativeProfileAdmissionTests.test_wrong_sm_geometry_dtype_and_scale_cannot_reach_prefill",
+        "NativeProfileAdmissionTests.test_both_pool_shapes_devices_and_native_hnd_strides",
+        "NativeProfileAdmissionTests.test_both_abis_reject_wrong_k_or_v_dtype_without_device_assert",
+        "NativeProfileAdmissionTests.test_no_alternate_provider_even_if_registered_or_reference_enabled",
+        "NativeProfileAdmissionTests.test_both_explicit_provider_failures_propagate_with_no_retry",
+        "NativeProfileAdmissionTests.test_native_prefill_rejects_duplicate_slots_holes_and_nonterminal_queries",
+        "NativeProfileAdmissionTests.test_native_prefill_snapshots_once_and_explicit_gather_keeps_mask_semantics"
+      ],
+      "test_backend_capability": [
+        "BackendCapabilityTest.test_capability_reports_m_alignment_and_group_failures",
+        "BackendCapabilityTest.test_qualification_rejects_decode_before_execute",
+        "BackendCapabilityTest.test_phase_plan_is_sidecar_and_checks_both_phases",
+        "BackendCapabilityTest.test_unregistered_fused_provider_fails_phase_plan"
+      ],
+      "test_batch_schedule_contract": [
+        "ContractDataTest.test_contract_schema_immutable_and_no_partially_declared_mode",
+        "ContractDataTest.test_frozen_tick_selection_and_no_mixed_or_width_three",
+        "ContractDataTest.test_scheduler_contains_no_model_specific_provider_or_executor_dispatch",
+        "TrustedBootstrapTest.test_unknown_declared_or_cross_runtime_binding_fails_before_alloc",
+        "TrustedBootstrapTest.test_registered_strict_provider_cannot_downgrade_with_false_or_missing_markers",
+        "TrustedBootstrapTest.test_strict_provider_geometry_page_budget_and_configured_limits",
+        "TrustedBootstrapTest.test_registered_duck_adapter_real_pages_strict_ticks_and_serial_route"
+      ],
+      "test_moe_backends": [
+        "ExpertBackendTest.test_naive_matches_hf_expert_output_router_and_ids",
+        "ExpertBackendTest.test_grouped_matches_naive_across_batch_sizes",
+        "ExpertBackendTest.test_adaptive_backend_keeps_tiny_reference_path",
+        "FunctionalModelTest.test_multi_layer_logits_and_greedy_decode_match_hf"
+      ],
+      "test_phased_qwen": [
+        "PublicPhasedQwen.test_public_plan_and_model_specific_refusals",
+        "PublicPhasedQwen.test_public_short_four_is_a_separate_bounded_opt_in",
+        "PublicPhasedQwen.test_rank_constructs_the_real_qwen_executor_without_another_weight_loader",
+        "PublicPhasedQwen.test_rank_receives_same_qualified_backend_and_linear_plan"
+      ],
+      "test_backend_work_item": [
+        "BackendWorkItemTest.test_one_token_prompt_and_decode_widths_share_phase_not_m",
+        "BackendWorkItemTest.test_stale_generation_reordered_rows_and_wrong_positions_refused",
+        "BackendWorkItemTest.test_width_shape_and_packing_are_separately_gated",
+        "BackendWorkItemTest.test_suffix_one_token_does_not_use_decode_and_appends_correctly",
+        "BackendWorkItemTest.test_missing_packed_metadata_refuses_not_shape_inference",
+        "BackendWorkItemTest.test_real_tiny_dense_scheduler_splits_mixed_and_b3_matches_hf_greedy",
+        "BackendWorkItemTest.test_physical_kernel_shape_rejects_wrong_n_k_m_and_dtype",
+        "BackendWorkItemTest.test_registered_provider_swap_and_mutable_map_rejected",
+        "BackendWorkItemTest.test_reject_different_plan_same_weight_names_and_offline_device"
+      ],
+      "test_generation_session": [
+        "GenerationSessionTest.test_custom_finish_step_preserves_single_step_execution",
+        "GenerationSessionTest.test_generate_streams_until_eos_without_duplicate_model_step",
+        "GenerationSessionTest.test_cancel_reset_and_continuation_cleanup",
+        "GenerationSessionTest.test_exception_cancels_and_cleans_request",
+        "GenerationSessionTest.test_cleanup_failure_does_not_mask_model_failure",
+        "GenerationSessionTest.test_sampling_honors_top_k_and_minimum_before_eos",
+        "GenerationSessionTest.test_tokenizer_text_encode_decode_and_inferred_eos",
+        "GenerationSessionTest.test_stop_token_and_cross_token_stop_string",
+        "GenerationSessionTest.test_explicit_stop_token_finishes_without_emitting_token_text",
+        "GenerationSessionTest.test_chat_template_and_suffix_only_continuation",
+        "GenerationSessionTest.test_missing_chat_template_and_prefix_mismatch_are_explicit",
+        "GenerationSessionTest.test_cancel_waits_for_chat_prefix_and_prefill_transaction",
+        "GenerationSessionTest.test_reset_cancel_close_idempotence_and_illegal_transitions",
+        "GenerationSessionTest.test_stream_callback_failure_cancels_and_quiesces",
+        "GenerationSessionTest.test_close_quiesces_pending_work_before_cache_close",
+        "GenerationSessionTest.test_eos_id_normalization_variants",
+        "GenerationSessionTest.test_stop_token_configuration_and_stream_override_variants",
+        "GenerationSessionTest.test_stop_string_is_detected_across_multiple_token_boundaries"
       ]
     }
   },

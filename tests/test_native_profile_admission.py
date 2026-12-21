@@ -88,7 +88,8 @@ class NativeProfileAdmissionTests(unittest.TestCase):
             decode.assert_called_once()
             evidence = d.routing_summary()
             self.assertEqual(evidence["total_calls"], 3)
-            self.assertEqual(evidence["fallback_calls"], 2)  # legacy configured-Prefill metric
+            self.assertEqual(evidence["legacy_fallback_calls"], 2)
+            self.assertEqual(evidence["fallback_calls"], 0)
             self.assertEqual(evidence["reference_fallback_calls"], 0)
 
     def test_forged_host_lengths_and_selected_view_reject(self):

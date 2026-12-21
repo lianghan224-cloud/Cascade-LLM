@@ -37,24 +37,121 @@ def parser():
     return p
 
 
-def verify_route_ledger(stats,route):
-    ledger=stats.get('actual_attention_execution_summary')
-    routing=stats.get('provider_routing_summary')
-    if not isinstance(ledger,dict) or not isinstance(routing,dict):
-        raise ValueError('missing actual provider ledger')
-    if any(ledger.get(k)!=0 for k in ('fallback_calls','failed_calls','pending_calls','unresolved_error_calls')):
+def _check_returned_path(row, route, phase, provider):
+    """Read the implementation's returned metrics, independently of dispatcher intent."""
+    width = row.get('work_item_width')
+    if (row.get('returned_provider') != provider or type(width) is not int or width < 1
+            or row.get('returned_phase') != ('decode' if phase == 'decode' else 'prefill')):
+        raise ValueError('missing or contradictory returned provider, phase or width')
+    leaf = row.get('actual_attention_provider')
+    if phase == 'full_prefill':
+        if leaf != provider or width != 1:
+            raise ValueError('unexpected G1 Prefill implementation or width')
+        return
+    from layer_streaming.attention.paged.native_flash_sdpa import (
+        NATIVE_FLASH_SDPA_DECODE, NATIVE_FLASH_SDPA_DECODE_2K, NATIVE_FLASH_SDPA_MHA_DECODE, OP_NAME)
+    from layer_streaming.attention.paged.native_flash_sdpa_b2 import NAME as B2, VARLEN_OP
+    single = {PROFILES['llama'][1]: NATIVE_FLASH_SDPA_DECODE_2K,
+              PROFILES['qwen3'][1]: NATIVE_FLASH_SDPA_DECODE,
+              PROFILES['olmoe'][1]: NATIVE_FLASH_SDPA_MHA_DECODE}[route]
+    if width == 1:
+        wanted = (single, 'planned_native_singleton', OP_NAME, 1)
+    elif route == PROFILES['qwen3'][1] and width in (2, 4):
+        wanted = (B2 if width == 2 else route, f'native_packed_varlen_b{width}', VARLEN_OP, 1)
+    elif width == 2 and route in (PROFILES['llama'][1], PROFILES['olmoe'][1]):
+        tick = 'native_serial_attention_b2_2k' if route == PROFILES['llama'][1] else 'native_serial_rows_b2'
+        wanted = (single, tick, OP_NAME, 2)
+    else:
+        raise ValueError('unadmitted G1 decode width')
+    if (type(row.get('attention_operator_calls')) is not int
+            or type(row.get('attention_batch_size')) is not int or row['attention_batch_size'] != width
+            or (leaf, row.get('native_tick'), row.get('native_op'), row['attention_operator_calls']) != wanted):
+        raise ValueError('unexpected physical decode provider, operator or call count')
+
+
+def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=None, scheduled_widths=None):
+    """Reconcile successful dispatch with independent completed calls, by phase."""
+    from collections import Counter
+    ledger = stats.get('actual_attention_execution_summary')
+    routing = stats.get('provider_routing_summary')
+    if not all(isinstance(x, dict) and x.get('schema_version') == 2 for x in (ledger, routing)):
+        raise ValueError('missing or legacy actual provider ledger')
+    if route not in {spec[1] for spec in PROFILES.values()}:
+        raise ValueError('not a bound G1 Native replay profile')
+    if any(ledger.get(k) != 0 for k in ('fallback_calls', 'failed_calls', 'pending_calls', 'unresolved_error_calls')):
         raise ValueError('fallback, failure or completion uncertainty in actual attention')
-    if routing.get('fallback_calls')!=0 or routing.get('reference_fallback_calls')!=0:
+    if routing.get('fallback_calls') != 0 or routing.get('reference_fallback_calls') != 0:
         raise ValueError('unexpected provider fallback')
-    decisions=routing.get('decisions',[])
-    expected={'gather_sdpa_prefill',route}
-    actual={d['selected'] for d in decisions if d.get('count',0)>0}
-    if actual!=expected or any(d.get('fallback_reason') is not None for d in decisions):
-        raise ValueError('planned and observed phase providers differ: '+str(actual))
-    if (not ledger.get('total_calls') or not ledger.get('executions') or
-            any(e.get('status')!='completed' for e in ledger['executions'])):
-        raise ValueError('no complete attention execution')
-    return ledger,routing
+
+    # All three G1 replay profiles admit only full Prefill and Decode. Provider
+    # names alone are insufficient: check workload, selected bundle, engine, mode.
+    expected = {'full_prefill': ('gather_sdpa_prefill', 'configured_prefill'),
+                'decode': (route, 'native_decode')}
+    sources = ('cuda_event',) if require_cuda else ('cpu_return', 'cuda_event')
+
+    def phase_counts(summary, rows_key, *, completed):
+        rows = summary.get(rows_key)
+        if not isinstance(rows, list) or not rows:
+            raise ValueError('missing phase evidence: ' + rows_key)
+        totals = Counter()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError('malformed route row')
+            phase = row.get('workload')
+            count = row.get('count')
+            if (phase not in expected or type(count) is not int or count <= 0
+                    or row.get('is_reference') is not False or row.get('requested') != route
+                    or row.get('fallback_reason', 'missing') is not None):
+                raise ValueError('missing, unplanned or reference phase')
+            provider, selection = expected[phase]
+            engine_key = 'engine' if completed else 'attention_backend'
+            if (row.get('selected') != provider or row.get(engine_key) != provider
+                    or row.get('selection_mode') != selection):
+                raise ValueError('planned and observed phase providers differ')
+            if completed:
+                _check_returned_path(row, route, phase, provider)
+            if completed and (row.get('status') != 'completed'
+                    or row.get('execution_path') != 'paged_dispatcher'
+                    or row.get('error', 'missing') is not None
+                    or row.get('completion_source') not in sources):
+                raise ValueError('missing completed phase receipt')
+            totals[phase] += count
+        if set(totals) != set(expected) or sum(totals.values()) != summary.get('total_calls'):
+            raise ValueError('missing phase or inconsistent total')
+        return totals
+
+    routed = phase_counts(routing, 'decisions', completed=False)
+    if routed != phase_counts(ledger, 'executions', completed=True):
+        raise ValueError('route and completed call counts differ per phase')
+    if scheduled_calls is not None and dict(routed) != scheduled_calls:
+        raise ValueError('ledger differs from independently scheduled layer calls')
+    if scheduled_widths is not None:
+        widths = Counter()
+        for row in ledger['executions']:
+            widths[(row['workload'], row['work_item_width'])] += row['count']
+        if dict(widths) != dict(scheduled_widths):
+            raise ValueError('completed layer-call width distribution differs from schedule')
+    return ledger, routing
+
+
+def load_reference(path, *, model, prompts, count, identity, attention, vocab_size):
+    import torch
+    from tools.qwen4_artifact_identity import sha256
+    ref=torch.load(path,map_location='cpu',weights_only=True)
+    if (ref.get('producer')!='transformers.independent_greedy' or ref.get('model')!=model
+            or ref.get('checkpoint_identity')!=identity or ref.get('prompts')!=prompts
+            or ref.get('recorded_steps')!=count or ref.get('dtype')!='bfloat16'
+            or ref.get('attn_implementation')!=attention or ref.get('device') not in ('cpu','cuda:0')
+            or not isinstance(ref.get('torch'),str) or not ref['torch']
+            or not isinstance(ref.get('transformers'),str) or not ref['transformers']
+            or not isinstance(ref.get('reference'),list) or len(ref['reference'])!=len(prompts)):
+        raise ValueError('reference input, checkpoint or producer mismatch')
+    for r in ref['reference']:
+        rows=r['logits']
+        if (rows.dtype!=torch.float32 or rows.shape!=(count,vocab_size) or not rows.isfinite().all()
+                or r['token_ids']!=rows.argmax(-1).tolist()):
+            raise ValueError('reference lacks a complete finite free-greedy trajectory')
+    return ref,sha256(path)
 
 
 def main(argv=None):
@@ -63,6 +160,9 @@ def main(argv=None):
         raise ValueError('--reference-gpu requires --reference-only')
     name,route,cap,pages,widths=PROFILES[a.model]
     checkpoint=a.models_root/name
+    from tools.qwen4_artifact_identity import checkpoint_identity
+    identity=checkpoint_identity(checkpoint)
+    vocab_size=json.loads((checkpoint/'config.json').read_text())['vocab_size']
     if a.samples:
         prompts=json.loads(a.samples.read_text())
         source='user_supplied_frozen_ids'
@@ -84,7 +184,7 @@ def main(argv=None):
             '--host-budget-mib','131072','--port','0']
     common+=['--gpu-memory-budget-mib','22528'] if a.model=='olmoe' else ['--gpu-weight-budget-mib','4096']
     a.output.mkdir(parents=True,exist_ok=False)
-    receipt={'model':a.model,'checkpoint':str(checkpoint),'samples':prompts,
+    receipt={'checkpoint_identity':identity,'model':a.model,'checkpoint':str(checkpoint),'samples':prompts,
              'input_source':source,'generation_tokens':count,'route':route,
              'widths_required':widths,'runtime_argv':common,'GPU':'GPU_NOT_RUN','numeric':'NOT_RUN'}
     def save():
@@ -99,6 +199,7 @@ def main(argv=None):
     import torch
     if a.reference_only:
         # Independent Transformers CPU, never imports Cascade model math.
+        import transformers
         from transformers import AutoModelForCausalLM
         ref_device='cuda:0' if a.reference_gpu else 'cpu'
         hf=AutoModelForCausalLM.from_pretrained(checkpoint,local_files_only=True,
@@ -117,14 +218,22 @@ def main(argv=None):
                     tokens.append(token)
                     seq=torch.tensor([[token]],dtype=torch.long,device=ref_device)
                 refs.append({'token_ids':tokens,'logits':torch.stack(rows)})
-        torch.save({'prompts':prompts,'reference':refs,'device':ref_device,
-                    'attn_implementation':a.reference_attn,'torch':torch.__version__},a.output/'hf_reference.pt')
+        if checkpoint_identity(checkpoint)!=identity:
+            raise ValueError('checkpoint changed during reference generation')
+        torch.save({'producer':'transformers.independent_greedy','model':a.model,'checkpoint_identity':identity,
+                    'recorded_steps':count,'dtype':'bfloat16','transformers':str(transformers.__version__),'prompts':prompts,'reference':refs,'device':ref_device,
+                    'attn_implementation':a.reference_attn,'torch':str(torch.__version__)},a.output/'hf_reference.pt')
         receipt['numeric']='HF_INDEPENDENT_REFERENCE_ONLY'
         receipt['reference_device']=ref_device
         receipt['reference_attn']=a.reference_attn
         receipt['GPU']='REFERENCE_EXECUTED' if a.reference_gpu else 'GPU_NOT_RUN'
         save()
         return 0
+    hf=None
+    if a.reference:
+        hf,receipt['reference_sha256']=load_reference(a.reference,model=a.model,prompts=prompts,count=count,
+                            identity=identity,attention=a.reference_attn,vocab_size=vocab_size)
+        receipt['reference_provenance']={k:hf[k] for k in ('producer','torch','transformers','device','attn_implementation','dtype')}
     from tools.serve_gloo_pp_cpu import main as serve
     from tools.replay_validation_service import replay_one
     from layer_streaming import batch_scheduler
@@ -133,13 +242,16 @@ def main(argv=None):
     def observer(logits):
         current.append(logits.detach().float().cpu().clone())
     def wrapped(executor,runtime,request_ids,token_ids,positions):
+        meta = getattr(executor.kv_cache, 'work_item_meta', None)
+        if meta is None or meta.phase not in ('prefill', 'decode'):
+            raise RuntimeError('missing scheduler phase at replay entry')
         current.clear()
         result=original(executor,runtime,request_ids,token_ids,positions)
         if len(current)!=1 or current[0].shape[0]!=1 or current[0].shape[1]!=len(request_ids):
             raise RuntimeError('unmapped raw selected-logits rows')
         for i,rid in enumerate(request_ids):
             rows.setdefault(rid,[]).append(current[0][0,i])
-        calls.append({'request_ids':list(request_ids),'lengths':[len(t) for t in token_ids],
+        calls.append({'phase':meta.phase,'request_ids':list(request_ids),'lengths':[len(t) for t in token_ids],
                       'positions':[list(p) for p in positions]})
         return result
     def listening(server,service):
@@ -172,7 +284,15 @@ def main(argv=None):
                 stats=kv.profile_stats()
                 receipt['actual_attention_ledger']=stats.get('actual_attention_execution_summary')
                 receipt['actual_provider_routing']=stats.get('provider_routing_summary')
-                verify_route_ledger(stats,route)
+                from collections import Counter
+                planned_widths = Counter()
+                for call in calls:
+                    phase = {'prefill': 'full_prefill', 'decode': 'decode'}[call['phase']]
+                    planned_widths[(phase, len(call['request_ids']))] += kv.layer_count
+                receipt['scheduled_attention_by_phase_width'] = [
+                    {'workload': phase, 'work_item_width': width, 'layer_calls': n}
+                    for (phase, width), n in sorted(planned_widths.items())]
+                verify_route_ledger(stats, route, require_cuda=True, scheduled_widths=planned_widths)
                 receipt['kv_pool_allocated_pages']=stats['kv_pool_allocated_pages']
                 receipt['active_requests']=stats['active_requests']
                 if stats['kv_pool_allocated_pages'] or stats['active_requests']:
@@ -185,12 +305,11 @@ def main(argv=None):
         for t in thread:t.join()
     finally:
         batch_scheduler.run_batch_work_item=original
-        torch.save({'responses':responses,'raw_rows':rows,'calls':calls},a.output/'raw_replay.pt')
+        torch.save({'checkpoint_identity':identity,'model':a.model,'prompts':prompts,'responses':responses,'raw_rows':rows,'calls':calls},a.output/'raw_replay.pt')
         receipt['GPU']='EXECUTED_UNQUALIFIED'
         receipt['errors']=failures
         receipt['actual_decode_widths']=sorted(set(len(c['request_ids']) for c in calls
-                                                   if all(n==1 for n in c['lengths']) and
-                                                   all(p[0]>0 for p in c['positions'])))
+                                                   if c['phase'] == 'decode'))
         save()
     if failures or not responses or any(r['status']!='finished' or len(r['token_ids'])!=count for r in responses.values()):
         raise RuntimeError('incomplete real replay')
@@ -207,7 +326,8 @@ def main(argv=None):
         if not torch.equal(x,serial[i]):mismatches.append(rid)
     receipt['B1_bitwise_mismatched_requests']=mismatches
     if a.reference:
-        hf=torch.load(a.reference,map_location='cpu',weights_only=True)
+        if checkpoint_identity(checkpoint)!=identity:
+            raise ValueError('checkpoint changed during Cascade execution')
         if hf['prompts']!=prompts or len(hf['reference'])!=len(prompts):
             raise ValueError('reference input mismatch')
         bad=[]

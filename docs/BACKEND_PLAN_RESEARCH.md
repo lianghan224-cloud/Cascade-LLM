@@ -1,0 +1,15 @@
+# Compute backend plan (PR1-PR4 research candidate)
+
+This is a CPU-developed research candidate, not a GPU or production qualification. Existing defaults, execution-plan v1 serialization, model math, Generic CUDA and Native kernel implementations remain unchanged. No provider is promoted. The old Native GPU evidence refers to the historical qualified source; the new source requires the explicit G0-G3 runs in [the acceptance manual](N0_N6_RESEARCH_ACCEPTANCE.md).
+
+The runtime-only BackendPlan composes the existing model entry, registered phased service, and Linear phase sidecar. It does not replace storage planning or device, model, and budget admission. Offline planning never establishes hardware capability. The same bound plan is used for construction; incompatible model identity, registered object, device, storage plan, or supported shape fails closed. Existing non-phased legacy routes are not activated into a new phase plan.
+
+For explicit separated work, WorkItemMeta captures intent and exact ordered request lengths and positions, including a one-token prefill or suffix. Decode widths are not the same as the physical GEMM M: requestwise execution is still serial by row. Unsupported widths are scheduled as admissible smaller batches. Dynamic intermediate Prefill shapes are checked for actual provider, weight and workspace before execution. The real Linear calls record their physical M/N/K and count separately from logical width.
+
+The Attention statistics schema v2 distinguishes planned Gather Prefill from an actual unplanned fallback. The legacy count remains available; never compare v1 fallback numbers as though they were v2. G1 requires actual provider and completion evidence with consistent workload, selection mode, returned physical provider/operator and count. CPU returns are not CUDA completion receipts. No provider is allowed to retry another implementation after failure.
+
+Qwen4 remains B1 research only. The independent oracle distinguishes teacher-forced and free-generated token trajectories, exact routing IDs and BF16 routing weights, input partitions, runtime/source provenance and trace digests. Compare current-source results by default; any historical source hash must be explicitly pinned. The clean timing mode does not emit raw logits or trace artifacts; it measures one greedy request after initialization and proves cleanup. One sample is insufficient for a performance conclusion. Compare the generated token IDs to the accepted diagnostic run before using timing data.
+
+## Remaining experiments
+
+PR5 (weight residency, expert-cache trace analysis, index transfer consolidation) and PR6 (Native vs direct paged Flash2, possible FlashInfer provider) are not part of PR1-PR4. No speedup, physical PCIe traffic or peak GPU VRAM claim is made. Generic strict HF numerical failures remain open. Qwen4 long context and B2, Qwen3-MoE 30B with real weights, and all real GPU correctness/performance are outside CPU qualification. Preserve failure artifacts and use the frozen numerical thresholds of the acceptance manual.

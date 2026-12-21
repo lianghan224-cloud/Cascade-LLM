@@ -154,7 +154,8 @@ class DenseRankStreamingEngine:
                  pinned_budget_bytes, host_budget_bytes=None,
                  gpu_free_bytes=None,
                  safety_margin_bytes=0, requestwise_linear=False,
-                 profile=False, logits_observer=None, numerics="native", phased_model=None):
+                 profile=False, logits_observer=None, numerics="native", phased_model=None,
+                 backend_plan=None):
         self.local_plan, self.budget = plan_dense_rank_budget(
             plan, rank, config, slots=slots, page_count=page_count,
             page_size=page_size, max_batch_tokens=max_batch_tokens,
@@ -176,6 +177,26 @@ class DenseRankStreamingEngine:
             executor_type = phased_model.dense_numerics.executor_type
         if self.device.type != "cuda":
             raise ValueError("DenseRankStreamingEngine requires CUDA")
+        # Only the explicitly selected phased service installs this sidecar.
+        # The qualified model receipt and actual rank-local storage are unchanged.
+        self.backend_plan = backend_plan
+        linear_phase_plan = None
+        if backend_plan is not None:
+            from .backend_capability import BackendSelection
+            if phased_model is None or backend_plan.service is not phased_model._service:
+                raise ValueError("rank received a different backend service plan")
+            names = {tensor.backend for unit in self.local_plan.units for tensor in unit.tensors if tensor.backend}
+            if len(names) != 1:
+                raise ValueError("phased service requires one explicit Linear provider")
+            name = next(iter(names))
+            cap = backend_plan.service.capability
+            self.backend_plan = backend_plan.with_linear(
+                self.local_plan, BackendSelection(name, name), device=self.device,
+                prefill_m_values=tuple(sorted({1, cap.full_prefill_tokens})),
+                prefill_m_limit=cap.full_prefill_tokens,
+                decode_widths=cap.decode_widths, requestwise_linear=requestwise_linear,
+            )
+            linear_phase_plan = self.backend_plan.linear_for(self.local_plan, device=self.device)
         self.stack = ExitStack()
         self.closed = False
         self.timings_seconds = {}
@@ -192,6 +213,7 @@ class DenseRankStreamingEngine:
                 slots=slots, prefetch_depth=prefetch_depth,
                 embedding_staging_rows=max_batch_tokens,
                 transformer_placement=placement, allow_extra=phased_model is None, profile=profile,
+                **({"backend_phase_plan": linear_phase_plan} if linear_phase_plan is not None else {}),
             )
             self.store = opened.store
             self.resident = opened.resident

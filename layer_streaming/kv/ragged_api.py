@@ -17,11 +17,16 @@ class RaggedBatchKVCache:
             raise ValueError("ragged batch requires distinct requests")
         self.query_lengths = None
         self._phase = None
+        self.work_item_meta = None
 
     def set_work_item(self, query_lengths):
         lengths = snapshot_host_lengths(query_lengths)
         if len(lengths) != len(self.states) or any(length <= 0 for length in lengths):
             raise ValueError("ragged query lengths must be positive per request")
+        if self.work_item_meta is not None:
+            self.work_item_meta.check_live(self.states)
+            if self.work_item_meta.query_lengths != lengths:
+                raise ValueError("packed lengths differ from scheduled work item")
         self.query_lengths = lengths
         return self
 
@@ -43,11 +48,17 @@ class RaggedBatchKVCache:
             if state.pending_append is not None else state.sequence_length
             for state in self.states
         )
-        self._phase = (
-            "prefill"
-            if any(start == 0 or length > 1 for start, length in zip(starts, self.query_lengths))
-            else "decode"
-        )
+        if self.work_item_meta is not None:
+            self.work_item_meta.check_owners(self.states)
+            if starts != self.work_item_meta.starts or self.query_lengths != self.work_item_meta.query_lengths:
+                raise ValueError("scheduled request lengths differ before KV append")
+            self._phase = self.work_item_meta.phase
+        else:
+            self._phase = (
+                "prefill"
+                if any(start == 0 or length > 1 for start, length in zip(starts, self.query_lengths))
+                else "decode"
+            )
         return self.runtime.append(
             self.states, layer_index,
             self._flatten(key, self.runtime.num_kv_heads),

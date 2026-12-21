@@ -29,7 +29,6 @@ from layer_streaming import (  # noqa: E402
     SamplingConfig,
     WeightFormat,
     adapter_for_config,
-    build_backend_phase_plan,
     build_compatibility_report,
     build_inference_report,
     kv_page_pool_bytes,
@@ -489,8 +488,8 @@ def main():
     if args.vocab_chunk_mib is not None and args.vocab_chunk_mib <= 0:
         raise SystemExit("--vocab-chunk-mib must be positive")
     config = load_local_model_config(args.checkpoint)
-    from layer_streaming.entry_binding import decide_entry
-    decision = decide_entry(config, "run", device=args.device, prefill=args.kv_prefill_backend,
+    from layer_streaming.backend_plan import resolve_backend_plan
+    decision = resolve_backend_plan(config, "run", device=args.device, prefill=args.kv_prefill_backend,
                             decode=args.kv_attention_backend, width=1,
                             aligned=args.kv_attention_backend == "flash2_paged_bf16")
     try:
@@ -923,17 +922,13 @@ def main():
                     phase, name, "; ".join(decision.reasons)
                 )
             )
-    backend_phase_plan = (
-        build_backend_phase_plan(
-            plan,
-            phase_selection,
-            device=device,
-            prefill_m_values=(int(encoded.input_ids.numel()),),
-            decode_m_values=(1,),
+    if phase_selection is not None:
+        decision = decision.with_linear(
+            plan, phase_selection, device=device,
+            prefill_m_values=(int(encoded.input_ids.numel()),), decode_m_values=(1,),
         )
-        if phase_selection is not None
-        else None
-    )
+    backend_phase_plan = (decision.linear_for(plan, device=device)
+                          if phase_selection is not None else None)
     aligned = args.kv_attention_backend == "flash2_paged_bf16"
     if aligned:
         from layer_streaming.aligned_bf16 import check_plan

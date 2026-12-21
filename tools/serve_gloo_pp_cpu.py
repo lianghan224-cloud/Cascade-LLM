@@ -337,8 +337,13 @@ def main(argv=None, *, on_listening=None):
         parser.error("{} requires {} process(es)".format(args.mode, world_size))
     from layer_streaming.model_registry import inspect_checkpoint, resolve_model
     spec = resolve_model(args.checkpoint)
-    from layer_streaming.entry_binding import decide_entry
-    decision = decide_entry(spec, "serve", device=args.device, plan_only=args.plan_only,
+    from layer_streaming.backend_plan import resolve_backend_plan
+    phased_config = (load_local_model_config(args.checkpoint)
+                     if (args.native_phased_decode or args.native_b2 or args.native_b4_short
+                         or args.native_b2_2k or args.native_b2_2k_serial_attention)
+                     and spec.executor_kind in ("dense_llama", "dense_qwen3", "moe_olmoe", "external")
+                     else None)
+    decision = resolve_backend_plan(phased_config if phased_config is not None else spec, "serve", device=args.device, plan_only=args.plan_only,
                             phased=args.native_phased_decode, prefill=args.kv_prefill_backend,
                             decode=args.native_phased_decode or args.kv_attention_backend, width=args.max_batch_size)
     metadata = spec.config
@@ -389,14 +394,14 @@ def main(argv=None, *, on_listening=None):
         from layer_streaming.attention.paged.native_flash_sdpa_b2_2k import NAME as NATIVE_B2_2K
         from layer_streaming.attention.paged.native_flash_sdpa_b2_2k_serial import NAME as NATIVE_B2_2K_SERIAL
         from layer_streaming.attention.paged.native_flash_sdpa_b4_short import NAME as NATIVE_B4_SHORT
-        from layer_streaming.batch_service_plan import resolve_phased_batch_service
 
         provider = (args.native_phased_decode if explicit_phased else NATIVE_B2_2K_SERIAL if args.native_b2_2k_serial_attention else
                     NATIVE_B2_2K if native_long else NATIVE_B4_SHORT if args.native_b4_short else NATIVE_B2)
         try:
-            native_batch = resolve_phased_batch_service(
+            decision = decision.with_phased_service(
                 default_paged_registry(), decode=provider, prefill="gather_sdpa_prefill",
             )
+            native_batch = decision.service
         except ValueError as error:
             parser.error(str(error))
         capability = native_batch.capability
@@ -446,10 +451,10 @@ def main(argv=None, *, on_listening=None):
     ):
         parser.error("--requestwise-numerics requires single CUDA Llama")
     if decision.route == "olmoe":
-        config = load_local_model_config(args.checkpoint)
+        config = phased_config if phased_config is not None else load_local_model_config(args.checkpoint)
         if explicit_phased:
             try:
-                native_batch.qualify_model(config, device="cuda:0")
+                decision.qualify_service_model(config, device="cuda:0")
             except (TypeError, ValueError, NotImplementedError) as error:
                 parser.error(str(error))
         return serve_olmoe(args, config, parser, safety_margin_mib,
@@ -460,12 +465,13 @@ def main(argv=None, *, on_listening=None):
         parser.error("CPU Gloo PP requires a Llama checkpoint")
     if args.gpu_weight_budget_mib is None:
         args.gpu_weight_budget_mib = 3072 if native_batch else 1024
-    config = (load_local_model_config(args.checkpoint) if explicit_phased
-              else LlamaConfig.from_pretrained(args.checkpoint, local_files_only=True))
+    config = (phased_config if phased_config is not None else
+              load_local_model_config(args.checkpoint) if explicit_phased else
+              LlamaConfig.from_pretrained(args.checkpoint, local_files_only=True))
     native_model = None
     if native_batch:
         try:
-            native_model = native_batch.qualify_model(
+            native_model = decision.qualify_service_model(
                 config, device=devices[0] if devices else "cuda:0",
                 expected_adapter_type=None if explicit_phased else LlamaModelAdapter,
             )
@@ -696,7 +702,7 @@ def main(argv=None, *, on_listening=None):
                     safety_margin_bytes=safety_bytes,
                     requestwise_linear=requestwise_linear,
                     numerics=numerics,
-                    **({"phased_model": native_model} if explicit_phased else {}),
+                    **({"phased_model": native_model, "backend_plan": decision} if explicit_phased else {}),
                 )
                 resident = engine.resident
                 executor = engine.executor

@@ -1,0 +1,173 @@
+"""Runtime-only backend plan. Existing storage ABI and provider gates remain authoritative."""
+from dataclasses import dataclass, field, replace
+from collections.abc import Mapping
+
+from .entry_binding import ExecutionBinding
+from .model_registry import resolve_model
+from .timing import config_fingerprint
+
+
+def _fingerprint(config):
+    serialize = getattr(config, "to_dict", None)
+    return config_fingerprint(dict(config) if isinstance(config, Mapping)
+                              else serialize() if callable(serialize) else vars(config))
+
+
+@dataclass(frozen=True)
+class BackendPlan:
+    binding: ExecutionBinding
+    config_sha256: str
+    device: str | None = None
+    plan_only: bool = False
+    linear: object = field(default=None, repr=False, compare=False)
+    service: object = field(default=None, repr=False, compare=False)
+    _execution_plan: object = field(default=None, repr=False, compare=False)
+    _storage_fingerprint: str | None = field(default=None, repr=False)
+    _factory_descriptor: object = field(default=None, repr=False)
+    _executor_factory: object = field(default=None, repr=False, compare=False)
+
+    @property
+    def spec(self):
+        return self.binding.spec
+
+    @property
+    def route(self):
+        return self.binding.route
+
+    @property
+    def executor(self):
+        return self.binding.executor
+
+    @property
+    def prefill(self):
+        return self.binding.prefill if self.service is None else self.service.prefill
+
+    @property
+    def decode(self):
+        return self.binding.decode if self.service is None else self.service.decode
+
+    @property
+    def width(self):
+        return self.binding.width
+
+    def require(self):
+        self.binding.require()
+        if (_fingerprint(self.spec.config) != self.config_sha256
+                or resolve_model(self.spec.config).family is not self.spec.family):
+            raise ValueError("backend plan model config or registration changed")
+        if self.service is not None:
+            self.service.check_registered_route()
+        return self
+
+    def factory(self):
+        self.require()
+        from .entry_binding import _FACTORIES
+        if _FACTORIES.get(self.executor) != self._factory_descriptor:
+            raise ValueError("registered executor changed after backend resolution")
+        factory = self.binding.factory()
+        if self._executor_factory is not None and factory is not self._executor_factory:
+            raise ValueError("registered executor object changed after backend resolution")
+        return factory
+
+    def policy(self, config, **options):
+        self.require()
+        if (resolve_model(config).family is not self.spec.family
+                or _fingerprint(config) != self.config_sha256):
+            raise ValueError("backend plan does not describe this model config")
+        return self.binding.policy(config, **options)
+
+    def with_linear(self, execution_plan, selection, *, device,
+                    prefill_m_values, decode_m_values=(1,), **phase_constraints):
+        """Validate the existing sidecar on the exact plan and selected device."""
+        self.require()
+        if self.plan_only:
+            raise ValueError("offline backend plan cannot qualify a live device")
+        actual_device = _concrete_device(device)
+        self._check_device(actual_device)
+        from .backend_capability import build_backend_phase_plan
+        phase = build_backend_phase_plan(
+            execution_plan, selection, device=actual_device,
+            prefill_m_values=prefill_m_values, decode_m_values=decode_m_values,
+            **phase_constraints,
+        )
+        return replace(self, device=actual_device, linear=phase, _execution_plan=execution_plan,
+                       _storage_fingerprint=config_fingerprint(execution_plan.as_dict()))
+
+    def _check_device(self, device):
+        if self.device is not None:
+            requested, actual = self.device, str(device)
+            if requested != actual and not (requested == "cuda" and actual.startswith("cuda:")):
+                raise ValueError("backend plan device differs from execution device")
+
+    def linear_for(self, execution_plan, *, device):
+        self.require()
+        self._check_device(_concrete_device(device))
+        if (self.linear is None or execution_plan is not self._execution_plan
+                or config_fingerprint(execution_plan.as_dict()) != self._storage_fingerprint):
+            raise ValueError("backend plan storage plan changed after qualification")
+        return self.linear
+
+    def with_phased_service(self, registry, *, prefill, decode):
+        """Reuse the existing exact registry/provider and model qualification."""
+        self.require()
+        if self.binding.task != "serve":
+            raise ValueError("phased service requires a serve binding")
+        if ((self.binding.prefill is not None and self.binding.prefill != prefill)
+                or (self.binding.decode is not None and self.binding.decode != decode)):
+            raise ValueError("phased service differs from requested routes")
+        from .batch_service_plan import resolve_phased_batch_service
+        service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill)
+        if self.width is not None and self.width not in service.capability.decode_widths:
+            raise ValueError("backend plan width is not supported by the phased service")
+        return replace(self, service=service)
+
+    def qualify_service_model(self, config, *, device, expected_adapter_type=None):
+        self.require()
+        self._check_device(device)
+        if (self.service is None or resolve_model(config).family is not self.spec.family
+                or _fingerprint(config) != self.config_sha256):
+            raise ValueError("backend plan does not describe this phased service model")
+        return self.service.qualify_model(config, device=device,
+                                          expected_adapter_type=expected_adapter_type)
+
+    def as_dict(self):
+        """A diagnostic summary only, never an admission credential."""
+        b = self.binding
+        return {"task": b.task, "model_type": b.spec.model_type,
+                "executor": b.executor, "route": b.route,
+                "prefill": self.prefill, "decode": self.decode, "width": b.width,
+                "device": self.device, "config_sha256": self.config_sha256,
+                "constraints": list(b.constraints), "reason": b.reason,
+                "hardware_status": "UNVERIFIED", "plan_only": self.plan_only,
+                "linear": None if self.linear is None else self.linear.as_dict(),
+                "attention_workspace_bytes": None if self.service is None else
+                    self.service.decode_workspace_bytes + self.service.prefill_workspace_bytes}
+
+
+def _concrete_device(device):
+    if str(device) != "cuda":
+        return str(device)
+    # Only live linear qualification resolves the current ordinal.
+    import torch
+    return "cuda:{}".format(torch.cuda.current_device())
+
+
+def resolve_backend_plan(model, task, *, device=None, plan_only=False, **options):
+    """Resolve common entry without allocation or device probing."""
+    from .entry_binding import decide_entry, _FACTORIES
+    binding = decide_entry(model, task, device=device, plan_only=plan_only, **options)
+    if (not binding.reason and task in ("run", "serve") and not options.get("phased")
+            and binding.route not in ("metadata", "cpu_reference")
+            and (binding.prefill is not None or binding.decode is not None)):
+        from .attention.paged import default_paged_registry
+        registered = default_paged_registry().list()
+        unknown = [name for name in (binding.prefill, binding.decode)
+                   if name is not None and name not in registered]
+        if unknown:
+            binding = replace(binding, reason="unknown explicit Attention provider: {}".format(unknown))
+    descriptor = _FACTORIES.get(binding.executor)
+    factory = (binding.factory() if descriptor is not None and not binding.reason
+               and not plan_only else None)
+    return BackendPlan(binding, _fingerprint(binding.spec.config),
+                       None if device is None else str(device), plan_only,
+                       _factory_descriptor=descriptor, _executor_factory=factory)
