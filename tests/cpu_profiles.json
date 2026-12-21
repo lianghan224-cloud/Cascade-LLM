@@ -78,6 +78,15 @@
       "test_qwen4_streaming_binding",
       "test_qwen4_artifact_gates",
       "test_benchmark_request_lifecycle"
+    ],
+    "backend_plan": [
+      "test_backend_plan",
+      "test_native_route_ledger",
+      "test_native_profile_admission",
+      "test_backend_capability",
+      "test_batch_schedule_contract",
+      "test_moe_backends",
+      "test_phased_qwen"
     ]
   },
   "method_allowlists": {
@@ -241,6 +250,60 @@
       ],
       "test_benchmark_request_lifecycle": [
         "BenchmarkRequestLifecycleTest.test_synthetic_tokens_run_as_one_session_and_release_request"
+      ]
+    },
+    "backend_plan": {
+      "test_backend_plan": [
+        "BackendPlanTest.test_all_entries_same_model_factory_and_config",
+        "BackendPlanTest.test_linear_qualification_keeps_v1_and_binds_exact_plan",
+        "BackendPlanTest.test_service_route_requires_exact_registry_and_width",
+        "BackendPlanTest.test_unknown_provider_fails_closed"
+      ],
+      "test_native_route_ledger": [
+        "NativeRouteLedgerTests.test_configured_gather_and_native_completion_reconcile",
+        "NativeRouteLedgerTests.test_unchanged_names_with_wrong_phase_or_reference_must_reject",
+        "NativeRouteLedgerTests.test_ledger_must_correspond_to_every_returned_phase",
+        "NativeRouteLedgerTests.test_replaced_bound_decode_object_rejected_even_with_same_name"
+      ],
+      "test_native_profile_admission": [
+        "NativeProfileAdmissionTests.test_public_registry_distinguishes_exact_phase_layout_and_caps",
+        "NativeProfileAdmissionTests.test_sibling_gqa_policy_cannot_bind_short_profile",
+        "NativeProfileAdmissionTests.test_q1_prefill_and_cached_decode_remain_distinct",
+        "NativeProfileAdmissionTests.test_forged_host_lengths_and_selected_view_reject",
+        "NativeProfileAdmissionTests.test_visible_and_reserved_are_not_interchangeable",
+        "NativeProfileAdmissionTests.test_wrong_sm_geometry_dtype_and_scale_cannot_reach_prefill",
+        "NativeProfileAdmissionTests.test_both_pool_shapes_devices_and_native_hnd_strides",
+        "NativeProfileAdmissionTests.test_both_abis_reject_wrong_k_or_v_dtype_without_device_assert",
+        "NativeProfileAdmissionTests.test_no_alternate_provider_even_if_registered_or_reference_enabled",
+        "NativeProfileAdmissionTests.test_both_explicit_provider_failures_propagate_with_no_retry",
+        "NativeProfileAdmissionTests.test_native_prefill_rejects_duplicate_slots_holes_and_nonterminal_queries",
+        "NativeProfileAdmissionTests.test_native_prefill_snapshots_once_and_explicit_gather_keeps_mask_semantics"
+      ],
+      "test_backend_capability": [
+        "BackendCapabilityTest.test_capability_reports_m_alignment_and_group_failures",
+        "BackendCapabilityTest.test_qualification_rejects_decode_before_execute",
+        "BackendCapabilityTest.test_phase_plan_is_sidecar_and_checks_both_phases",
+        "BackendCapabilityTest.test_unregistered_fused_provider_fails_phase_plan"
+      ],
+      "test_batch_schedule_contract": [
+        "ContractDataTest.test_contract_schema_immutable_and_no_partially_declared_mode",
+        "ContractDataTest.test_frozen_tick_selection_and_no_mixed_or_width_three",
+        "ContractDataTest.test_scheduler_contains_no_model_specific_provider_or_executor_dispatch",
+        "TrustedBootstrapTest.test_unknown_declared_or_cross_runtime_binding_fails_before_alloc",
+        "TrustedBootstrapTest.test_registered_strict_provider_cannot_downgrade_with_false_or_missing_markers",
+        "TrustedBootstrapTest.test_strict_provider_geometry_page_budget_and_configured_limits",
+        "TrustedBootstrapTest.test_registered_duck_adapter_real_pages_strict_ticks_and_serial_route"
+      ],
+      "test_moe_backends": [
+        "ExpertBackendTest.test_naive_matches_hf_expert_output_router_and_ids",
+        "ExpertBackendTest.test_grouped_matches_naive_across_batch_sizes",
+        "ExpertBackendTest.test_adaptive_backend_keeps_tiny_reference_path",
+        "FunctionalModelTest.test_multi_layer_logits_and_greedy_decode_match_hf"
+      ],
+      "test_phased_qwen": [
+        "PublicPhasedQwen.test_public_plan_and_model_specific_refusals",
+        "PublicPhasedQwen.test_public_short_four_is_a_separate_bounded_opt_in",
+        "PublicPhasedQwen.test_rank_constructs_the_real_qwen_executor_without_another_weight_loader"
       ]
     }
   },
