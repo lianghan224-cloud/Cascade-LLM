@@ -28,6 +28,8 @@ class QSAPagePool:
         self._slab=torch.empty((pages,len(self.layers),2,page_size,kv_heads,head_dim),device=device,dtype=dtype)
         self.generation=[0]*pages
         self._owner=[None]*pages
+        self._logical=[None]*pages
+        self._sealed={}
         self._free=list(range(pages-1,-1,-1))
         self._live,self._pending,self._quarantine={},{},{}
         self._retired=WeakSet()
@@ -42,6 +44,9 @@ class QSAPagePool:
 
     def snapshot(self):
         with self._lock:
+            free={i for i,owner in enumerate(self._owner) if owner is None}
+            if len(self._free)!=len(free) or set(self._free)!=free:
+                raise RuntimeError("physical free-list ownership mismatch")
             return {"capacity_pages":len(self._owner),"allocated_pages":len(self._owner)-len(self._free),
                     "slab_bytes":0 if self._slab is None else self._slab.numel()*self._slab.element_size(),"owners":len(self._live),
                     "pending":len(self._pending),"quarantined":{k:v[0] for k,v in self._quarantine.items()}}
@@ -69,22 +74,27 @@ class QSAPagePool:
                 slot=self._free.pop()
                 self.generation[slot]+=1
                 self._owner[slot]=lease
+                self._logical[slot]=len(refs)+len(new)
                 new.append(PageRef(slot,self.generation[slot]))
             tx=PageTransaction(self,step,refs+tuple(new),len(refs))
             self._live[key]=lease,pos,refs
             self._pending[key]=tx
+            self._sealed[tx]=(step,tx.refs,len(refs))
             return tx
 
-    def _check(self,ref,lease):
+    def _check(self,ref,lease,logical=None):
         if (type(ref) is not PageRef or not 0<=ref.slot<len(self._owner)
-                or self._owner[ref.slot] is not lease or self.generation[ref.slot]!=ref.generation):
+                or self._owner[ref.slot] is not lease or self.generation[ref.slot]!=ref.generation
+                or (logical is not None and self._logical[ref.slot]!=logical)):
             raise ValueError("foreign or stale physical page generation")
 
-    def _free_refs(self,refs,lease):
+    def _free_refs(self,refs,lease,first=0):
+        if len(set(r.slot for r in refs))!=len(refs):
+            raise ValueError('duplicate physical page in release')
+        for i,ref in enumerate(refs,first):
+            self._check(ref,lease,i)
         for ref in refs:
-            self._check(ref,lease)
-        for ref in refs:
-            self._owner[ref.slot]=None
+            self._owner[ref.slot]=self._logical[ref.slot]=None
             self._free.append(ref.slot)
 
     def release(self,lease):
@@ -117,8 +127,8 @@ class QSAPagePool:
             if e is not None:
                 if e[0] is not lease:
                     raise ValueError("foreign page lease")
-                for ref in e[2]:
-                    self._check(ref,lease)
+                for i,ref in enumerate(e[2]):
+                    self._check(ref,lease,i)
 
     def close(self):
         with self._lock:
@@ -129,17 +139,28 @@ class QSAPagePool:
 
 class PageTransaction:
     def __init__(self,pool,step,refs,old_pages):
-        self.pool,self.step,self.refs=pool,step,refs
+        self.pool,self._step,self._refs=pool,step,refs
         self._old_pages=old_pages
         self._phase,self._written="prepared",set()
         self._retained=()
+
+    @property
+    def refs(self):
+        return self._refs
+
+    @property
+    def step(self):
+        return self._step
 
     def _expect(self,*phase):
         p,s=self.pool,self.step
         if p._pending.get(s.lease.request_id) is not self or self._phase not in phase:
             raise RuntimeError("stale, quarantined or invalid page transaction phase")
-        for r in self.refs:
-            p._check(r,s.lease)
+        sealed=p._sealed.get(self)
+        if sealed is None or sealed[0] is not s or sealed[1] is not self._refs or sealed[2]!=self._old_pages:
+            raise ValueError("physical page plan identity changed")
+        for i,r in enumerate(self.refs):
+            p._check(r,s.lease,i)
 
     def mark_submitted(self):
         with self.pool._lock:
@@ -188,7 +209,8 @@ class PageTransaction:
     def abort(self):
         with self.pool._lock:
             self._expect("prepared")
-            self.pool._free_refs(self.refs[self._old_pages:],self.step.lease)
+            self.pool._free_refs(self.refs[self._old_pages:],self.step.lease,self._old_pages)
+            del self.pool._sealed[self]
             del self.pool._pending[self.step.lease.request_id]
             self._phase="aborted"
 
@@ -223,4 +245,5 @@ class PageTransaction:
             self._expect("waiting")
             p._live[s.lease.request_id]=(s.lease,s.stop,self.refs)
             del p._pending[s.lease.request_id]
+            del p._sealed[self]
             self._phase="committed"
