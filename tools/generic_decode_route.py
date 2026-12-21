@@ -19,6 +19,22 @@ from layer_streaming.providers.generic_cuda.cuda_source import PAGED_ATTENTION_C
 from layer_streaming.providers.generic_cuda.nvrtc import CUDAKernelModule
 from layer_streaming.providers.generic_cuda.paged_attention import GenericCUDAPagedAttentionBackend
 
+from collections import Counter
+from torch.utils._python_dispatch import TorchDispatchMode
+
+
+class _LeafOps(TorchDispatchMode):
+    """Counts ATen ops reached by original Prefill, not inferred GPU instructions."""
+    def __init__(self):
+        super().__init__()
+        self.counts = Counter()
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        self.counts[str(func)] += 1
+        return out
+
+
 PREFILLS = {"gather_sdpa_prefill": GatherSDPAPrefillBackend, "reference_paged_exact": ReferencePagedExactBackend}
 SOURCE_SHA256 = hashlib.sha256(PAGED_ATTENTION_CUDA_SOURCE.encode()).hexdigest()
 _PROCESS_HOOK = threading.Lock()
@@ -82,7 +98,7 @@ def inspect_request(req, *, phase, query_len, sequence_len):
     _check(len(slots) == full and len(set(slots)) == full and min(slots) >= 0 and max(slots) < shape[0],
            "invalid executable physical slot")
     if device_view:
-        _check(s.selection_count == full and bool(torch.all(s.valid_mask)) and not bool(torch.any(s.error_state_tensor))
+        _check(s.selection_count == full and bool(torch.all(s.valid_mask)) and bool(torch.all(s.location_flags == 1)) and not bool(torch.any(s.error_state_tensor))
                and torch.equal(s.expected_generations, s.current_generations)
                and torch.equal(s.expected_epochs, s.current_epochs), "stale or invalid device-selected pages")
     return dict(layer=b.layer, view="device" if device_view else "host_v1",
@@ -147,7 +163,11 @@ class GenericDecodeWitness:
                     _check(self.call is not None and type(instance) is PREFILLS[self.prefill_provider]
                            and self.call["req"] is req and self.active["phase"] == "prefill", "unexpected Prefill leaf")
                     self.call["prefill_calls"] += 1
-                    return _orig(instance, req)
+                    with _LeafOps() as ops:
+                        result = _orig(instance, req)
+                    self.call["leaf_ops"] = dict(sorted(ops.counts.items()))
+                    self.call["prefill_output"] = result
+                    return result
                 stack.enter_context(patch.object(provider, "prefill", prefill))
             return self
         except BaseException:
@@ -207,10 +227,10 @@ class GenericDecodeWitness:
                        and pm.get("selected_view") == meta["view"], "missing original dispatch output/launch")
                 physical = call["launch"]
             else:
-                _check(call["launch"] is None and call["prefill_calls"] == 1, "missing original Prefill or unexpected decode")
+                _check(call["launch"] is None and call["prefill_calls"] == 1 and call.get("prefill_output") is result and call.get("leaf_ops"), "missing original Prefill or unexpected decode")
                 physical = {"kind": "prefill_provider_call",
                             "provider_class": PREFILLS[self.prefill_provider].__name__,
-                            "compiled_kernel": "NOT_ATTRIBUTED_FOR_PREFILL"}
+                            "aten_operator_counts": call["leaf_ops"], "compiled_kernel": "NOT_ATTRIBUTED_FOR_PREFILL"}
             _check(torch.cuda.current_stream(req.query.device).cuda_stream == call["stream"], "caller stream changed")
             ev = torch.cuda.Event(enable_timing=False)
             ev.record(launch_stream)
@@ -326,6 +346,9 @@ def validate_witness_receipt(receipt, *, prefill_provider, layer_count, steps):
                 _check(r.get("selected")==r.get("returned")==prefill_provider and r.get("selection_mode")=="fallback"
                        and r.get("fallback_reason")==f"generic_cuda has no full_prefill kernel; using {wording} {prefill_provider}"
                        and phys.get("kind")=="prefill_provider_call" and phys.get("provider_class")==PREFILLS[prefill_provider].__name__
+                       and isinstance(phys.get("aten_operator_counts"),dict) and bool(phys["aten_operator_counts"])
+                       and all(isinstance(op,str) and op.startswith("aten.") and type(count) is int and count > 0
+                               for op,count in phys["aten_operator_counts"].items())
                        and phys.get("compiled_kernel")=="NOT_ATTRIBUTED_FOR_PREFILL", "wrong Prefill leaf")
         prev_stop = stop
     _check(receipt.get("steps") == expected_steps and receipt.get("observed_decode_launches")==observed
