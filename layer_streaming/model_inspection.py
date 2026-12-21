@@ -156,13 +156,14 @@ def inspect_checkpoint(checkpoint, *, page_size=16, token_capacity=None):
     spec = resolve_model(root)
     t = spec.text_config
     hook = _inspection(spec)
+    layers = spec.layers
     geom = {k:value(t,k) for k in ("hidden_size","num_attention_heads","num_key_value_heads","head_dim",
             "num_hidden_layers","vocab_size","max_position_embeddings","num_experts","num_experts_per_tok")}
     model = {"model_type":spec.model_type,"architectures":list(spec.architectures),
              "text_model_type":value(t,"model_type"),"task":spec.task,"origin":spec.origin,
              "dtype":str(value(t,"dtype",value(t,"torch_dtype",value(spec.config,"dtype",value(spec.config,"torch_dtype","unspecified"))))),
              "transformers_version":value(spec.config,"transformers_version"),"executor_kind":spec.executor_kind}
-    record = {"model":model,"geometry":geom,"layers":[asdict(layer) for layer in spec.layers],
+    record = {"model":model,"geometry":geom,"layers":[asdict(layer) for layer in layers],
               "position_encoding":{k:value(t,k) for k in ("rope_theta","rope_scaling","rope_parameters","partial_rotary_factor","sliding_window")},
               "missing_runtime_capabilities":list(spec.missing),"operators":{"status":"not_tested"},
               "runtime":{"status":"not_tested"},"numerical":{"status":"not_tested"},"production_admitted":False,
@@ -182,7 +183,17 @@ def inspect_checkpoint(checkpoint, *, page_size=16, token_capacity=None):
         geom.update({k:getattr(g,k) for k in tuple(geom) if hasattr(g,k)})
     from .attention.paged.native_flash_sdpa import NATIVE_FLASH_CAPABILITY_PROFILES
     geometry = tuple(geom[k] for k in ("num_attention_heads","num_key_value_heads","head_dim"))
-    dense_attention = all(layer.attention in ("mha","gqa") for layer in spec.layers)
+    # A zero-layer or partially declared model cannot prove a geometry match.
+    # Check actual per-layer declarations, not just the top-level config.
+    def compatible_layer(layer):
+        heads = layer.heads
+        return (layer.attention in ("mha", "gqa")
+                and (heads.query_heads, heads.key_value_heads, heads.head_dim) == geometry
+                and heads.value_heads in (None, heads.key_value_heads)
+                and heads.value_dim in (None, heads.head_dim)
+                and heads.index_heads is None and heads.index_kv_heads is None
+                and heads.index_dim is None)
+    dense_attention = bool(layers) and all(compatible_layer(layer) for layer in layers)
     # Compare only the static signature; matching shapes do not authorize this
     # provider, workload, or model. Full phase/ABI/device binding is unchanged.
     matches = [asdict(profile) for profile in NATIVE_FLASH_CAPABILITY_PROFILES.values()
