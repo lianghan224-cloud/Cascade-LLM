@@ -1131,6 +1131,12 @@
     "tests/test_generation_timing.py": {
       "executable": false
     },
+    "tests/test_generic_decode_entry.py": {
+      "executable": false
+    },
+    "tests/test_generic_decode_route.py": {
+      "executable": false
+    },
     "tests/test_gloo_batch_service.py": {
       "executable": false
     },
@@ -1704,6 +1710,12 @@
     "tools/generate_tiny_checkpoint.py": {
       "executable": false
     },
+    "tools/generic_decode_route.py": {
+      "executable": false
+    },
+    "tools/generic_decode_trace.py": {
+      "executable": false
+    },
     "tools/inspect_hardware.py": {
       "executable": false
     },
@@ -1723,6 +1735,9 @@
       "executable": false
     },
     "tools/pr6a_capture_manifest.json": {
+      "executable": false
+    },
+    "tools/pr6a_checkpoint_hashes.txt": {
       "executable": false
     },
     "tools/pr6a_qwen_rope_witness_cpu.py": {
@@ -1750,6 +1765,9 @@
       "executable": false
     },
     "tools/qualify_gather_sdpa_prefill.py": {
+      "executable": false
+    },
+    "tools/qualify_generic_decode.py": {
       "executable": false
     },
     "tools/qualify_hardware.py": {
