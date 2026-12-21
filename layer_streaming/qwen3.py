@@ -102,6 +102,8 @@ class Qwen3ModelAdapter(LlamaModelAdapter):
 class Qwen3DecodeExecutor(Llama31DecodeExecutor):
     """Apply per-head Q/K RMSNorm before the shared paged attention path."""
 
+    _independent_attention_width = True
+
     def __init__(self, config, resident, **kwargs):
         if getattr(config, "model_type", None) != "qwen3":
             raise ValueError("Qwen3 executor requires qwen3 config")

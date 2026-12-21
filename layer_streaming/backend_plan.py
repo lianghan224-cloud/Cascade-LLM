@@ -110,7 +110,8 @@ class BackendPlan:
     def with_phased_service(self, registry, *, prefill, decode):
         """Reuse the existing exact registry/provider and model qualification."""
         self.require()
-        if self.binding.task != "serve":
+        if (self.binding.task != "serve" or not self.spec.family.phased_route
+                or self.binding.route == "metadata"):
             raise ValueError("phased service requires a serve binding")
         if ((self.binding.prefill is not None and self.binding.prefill != prefill)
                 or (self.binding.decode is not None and self.binding.decode != decode)):

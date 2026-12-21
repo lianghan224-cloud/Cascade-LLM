@@ -173,6 +173,8 @@ def plan_olmoe_streaming(config, policy, **budgets):
 class OlmoeAttentionExecutor(Llama31DecodeExecutor):
     """Reuse the Dense attention/KV kernel with OLMoE's Q/K norms and clip."""
 
+    _host_llama3_rope = False
+
     def _execute_matrix(self, layer_index, operation, weight, state):
         state = super()._execute_matrix(layer_index, operation, weight, state)
         if operation in {"q_proj", "k_proj", "v_proj"}:
