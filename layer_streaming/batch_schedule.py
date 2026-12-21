@@ -94,3 +94,59 @@ class BatchSchedule:
     def control_limits(self):
         return (self.max_queued, self.max_active, self.max_batch_size, self.prefill_chunk_tokens,
                 self.max_context_tokens, self.max_work_item_tokens, self.max_work_item_requests)
+
+
+@dataclass(frozen=True)
+class WorkItemMeta:
+    """Host snapshot for one homogeneous local step; not a capability or a KV lease."""
+    phase: str
+    request_ids: tuple
+    starts: tuple
+    query_lengths: tuple
+    # Bind the live allocation; the KV ABI still checks physical page generations.
+    generations: tuple
+
+    @classmethod
+    def capture(cls, phase, states, lengths, positions=None):
+        states, lengths = tuple(states), tuple(lengths)
+        starts = tuple(s.sequence_length for s in states)
+        ids = tuple(s.request_id for s in states)
+        if (phase not in ("prefill", "decode") or not states or len(lengths) != len(states)
+                or len(set(ids)) != len(ids) or any(type(n) is not int or n < 1 for n in lengths)
+                or any(type(n) is not int or n < 0 for n in starts)
+                or any(getattr(s, "pending_append", None) is not None for s in states)):
+            raise ValueError("invalid phase, pending append, request order or query lengths")
+        if phase == "decode" and (any(n != 1 for n in lengths) or not all(starts)):
+            raise ValueError("Decode requires one query and nonempty history per request")
+        meta = cls(phase, ids, starts, lengths,
+                   tuple((getattr(s, "_generation", id(s)), getattr(s, "version", None)) for s in states))
+        if positions is not None:
+            meta.check_positions(positions)
+        return meta
+
+    def check_positions(self, rows):
+        if len(rows) != len(self.starts):
+            raise ValueError("absolute position row count changed before dispatch")
+        for row, start, length in zip(rows, self.starts, self.query_lengths):
+            if len(row) != length or any(type(v) is not int or v != start + i for i, v in enumerate(row)):
+                raise ValueError("absolute positions disagree with request progress")
+
+    def check_owners(self, states):
+        if (tuple(s.request_id for s in states) != self.request_ids
+                or tuple(getattr(s, "_generation", id(s)) for s in states) != tuple(g[0] for g in self.generations)):
+            raise ValueError("work item request ownership changed during execution")
+
+    def check_live(self, states):
+        if type(self).capture(self.phase, states, self.query_lengths) != self:
+            raise ValueError("stale work item: request order, generation or length changed")
+
+    @property
+    def width(self):
+        return len(self.request_ids)
+
+    @property
+    def sequence_lengths(self):
+        return tuple(s + q for s, q in zip(self.starts, self.query_lengths))
+
+    def physical_rows(self, requestwise):
+        return self.query_lengths if requestwise and self.width > 1 else (sum(self.query_lengths),)

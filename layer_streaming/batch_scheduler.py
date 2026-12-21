@@ -7,6 +7,7 @@ import threading
 import torch
 
 from .batch_generation import run_batch_work_item
+from .batch_schedule import WorkItemMeta
 from .batch_schedule_compat import prepare_batch_schedule
 from .chat import SamplingConfig, select_next_token
 from .kv.allocator import decide_admission, pages_for_tokens
@@ -67,6 +68,17 @@ class ContinuousBatchScheduler:
         if self._hybrid_permit is not None:
             widths = self._schedule.capability.decode_widths or tuple(range(1, self.max_batch_size + 1))
             self._hybrid_permit.check(context=self.max_context_tokens, prefill=self.prefill_chunk_tokens, widths=widths)
+        self._linear_plan = getattr(model_runtime, "backend_phase_plan", None)
+        if self._linear_plan is not None:
+            if hybrid_binding is not None or getattr(model_runtime, "run_batch_work_item", None) is not None:
+                raise ValueError("explicit Linear phase sidecar requires a local Dense execution path")
+            if self._schedule.capability.phase_separated:
+                admitted = tuple(w for w in self._schedule.capability.decode_widths if w <= self.max_batch_size)
+                if any(w not in self._linear_plan.decode_widths for w in admitted):
+                    raise ValueError("Linear phase plan does not cover scheduled Decode widths")
+            cols = bool(getattr(executor, "requestwise_linear", False))
+            if self.max_batch_size > 1 and self._linear_plan.requestwise_linear != cols:
+                raise ValueError("qualified Linear packing does not match executor")
         self._prefill_streak = 0
         self.queued = deque()
         self.active = deque()
@@ -80,6 +92,8 @@ class ContinuousBatchScheduler:
         self._cancelling = {}
 
     def _check_schedule_limits(self):
+        if getattr(self.model_runtime, "backend_phase_plan", None) is not self._linear_plan:
+            raise ValueError("Linear phase plan changed after scheduler admission")
         if self._hybrid is not None:
             self._hybrid.check_contract()
         # Preserve legacy controls; strict schedules cannot be modified after
@@ -371,10 +385,18 @@ class ContinuousBatchScheduler:
                 count = min(count, self.max_work_item_requests)
             if self.max_work_item_tokens is not None:
                 count = min(count, self.max_work_item_tokens)
-            chosen_indices, self._prefill_streak = self._schedule.capability.choose(
-                tuple(item.prefill_cursor < len(item.prompt) for item in active),
-                count, self._prefill_streak,
-            )
+            needs_prefill = tuple(item.prefill_cursor < len(item.prompt) for item in active)
+            if self._linear_plan is not None and not self._schedule.capability.phase_separated:
+                # Keep the round-robin head; rotate only winners so neither phase starves.
+                same = tuple(i for i, needed in enumerate(needs_prefill) if needed == needs_prefill[0])
+                width = min(count, len(same))
+                if not needs_prefill[0]:
+                    width = max(w for w in self._linear_plan.decode_widths if w <= width)
+                chosen_indices = same[:width]
+            else:
+                chosen_indices, self._prefill_streak = self._schedule.capability.choose(
+                    needs_prefill, count, self._prefill_streak,
+                )
             chosen = [active[index] for index in chosen_indices]
             if self._hybrid_permit is not None and chosen:
                 self._hybrid_permit.check(context=max(r.capacity_tokens for r in chosen),
@@ -399,11 +421,20 @@ class ContinuousBatchScheduler:
                     positions.append((item.state.sequence_length,))
                 if remaining is not None:
                     remaining -= len(tokens[-1])
-            if self._hybrid is None:
-                cache = RaggedBatchKVCache(self.kv_runtime, [item.state for item in chosen])
-                old_cache = self.executor.kv_cache
-                self.executor.kv_cache = cache
+            old_cache = self.executor.kv_cache if self._hybrid is None else None
             try:
+                if self._hybrid is None:
+                    cache = RaggedBatchKVCache(self.kv_runtime, [item.state for item in chosen])
+                    if self._linear_plan is not None or self._schedule.capability.phase_separated:
+                        intents = {needs_prefill[index] for index in chosen_indices}
+                        if len(intents) != 1:
+                            raise ValueError("mixed phase selected for separated execution")
+                        meta = WorkItemMeta.capture("prefill" if intents.pop() else "decode", cache.states,
+                                                    tuple(map(len, tokens)), positions)
+                        if self._linear_plan is not None:
+                            self._linear_plan.check_item(meta, bool(getattr(self.executor, "requestwise_linear", False)))
+                        cache.work_item_meta = meta
+                    self.executor.kv_cache = cache
                 distributed_work = getattr(self.model_runtime, "run_batch_work_item", None)
                 if self._hybrid is not None:
                     outputs = self._hybrid.run_hybrid_work_item(chosen, tokens, positions)

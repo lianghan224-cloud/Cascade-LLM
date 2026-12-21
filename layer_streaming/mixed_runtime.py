@@ -133,11 +133,13 @@ class _BackendWeightViews:
         workspace,
         backend_names,
         dequant_events=None,
+        phase_plan=None,
     ):
         self.plan = plan
         self.raw_views = raw_views
         self.workspace = workspace
         self.backend_names = backend_names
+        self.phase_plan = phase_plan
         self.dequant_events = dequant_events or {}
         self.used_backends = []
         self.used_providers = []
@@ -147,7 +149,8 @@ class _BackendWeightViews:
         spec = self.plan.weights[name]
         raw = self.raw_views[name]
         backend = backend_for_weight(
-            spec, backend_name=self.backend_names.get(name)
+            spec, backend_name=self.backend_names.get(name),
+            registry=(self.phase_plan._registry if self.phase_plan is not None and name in self.backend_names else None),
         )
         self.used_backends.append(backend.name)
         self.used_providers.append(
@@ -158,7 +161,7 @@ class _BackendWeightViews:
         scale = self.raw_views[name + "_scale"]
         compute_dtype = _TORCH_DTYPES[spec.compute_dtype]
         workspace = self.workspace[
-            : backend.workspace_bytes(spec, batch_tokens=1)
+            : (self.phase_plan.workspace_bytes if self.phase_plan is not None else backend.workspace_bytes(spec, batch_tokens=1))
         ].view(compute_dtype)
         quant_views = {"scale": scale, "weight_spec": spec}
         if backend.is_fallback:
@@ -196,6 +199,29 @@ class _ExecutableBackendWeight:
             self.quant_views,
             self.workspace,
         )
+
+
+def _physical_linear_guard(plan, backends, phase, physical, shapes):
+    """Validate the actual individual GEMM; keep measured shapes separate from batch width."""
+    from math import prod
+    def check_linear(name, activation, weight):
+        if name not in backends:
+            raise ValueError(f"unbound Linear weight {name}")
+        spec = plan.weights[name]
+        n, k = spec.logical_shape
+        m = prod(activation.shape[:-1])
+        raw = getattr(weight, "weight_view", None)
+        actual = raw if raw is not None else weight
+        expected = spec.storage_shape if raw is not None else (n, k)
+        if (m not in physical or activation.shape[-1] != k
+                or tuple(actual.shape) != tuple(expected)
+                or activation.device != actual.device
+                or activation.dtype != _TORCH_DTYPES[spec.compute_dtype]
+                or actual.dtype != _TORCH_DTYPES[spec.storage_dtype if raw is not None else spec.compute_dtype]):
+            raise ValueError(f"unexpected {phase} GEMM shape for {name}: expected M={physical}, N={n}, K={k}")
+        shape = (int(m), int(n), int(k))
+        shapes[shape] = shapes.get(shape, 0) + 1
+    return check_linear
 
 
 class MixedDtypeRuntime:
@@ -466,20 +492,38 @@ class MixedDtypeRuntime:
                         sorted(actual - expected),
                     )
                 )
+        phase_plan.check_registration()
         self.backend_phase_plan = phase_plan
         return self
 
     @staticmethod
-    def _phase_for_state(state):
+    def _work_for_state(compute_unit, state):
+        from .batch_schedule import WorkItemMeta
+        from .kv.api import RequestKVCacheV1
+        from .kv.ragged_api import RaggedBatchKVCache
+        cache = getattr(compute_unit, "kv_cache", None)
+        meta = getattr(cache, "work_item_meta", None)
         hidden = getattr(state, "hidden_states", None)
-        if hidden is None or hidden.ndim < 2:
-            raise ValueError(
-                "explicit phase dispatch requires state.hidden_states"
-            )
-        tokens = 1
-        for dimension in hidden.shape[:-1]:
-            tokens *= int(dimension)
-        return "decode" if tokens == 1 else "prefill"
+        if hidden is None or hidden.ndim != 3:
+            raise ValueError("explicit phase dispatch requires [batch,tokens,H] activations")
+        if isinstance(cache, RequestKVCacheV1) and hidden.shape[0] == 1:
+            states = (cache.state,)
+            if meta is None:
+                # Legacy direct begin/run: use the actual single request history,
+                # never packed activation row count. Sessions explicitly mark suffixes.
+                q = int(hidden.shape[1])
+                phase = "decode" if q == 1 and cache.state.sequence_length else "prefill"
+                meta = WorkItemMeta.capture(phase, states, (q,))
+        elif isinstance(cache, RaggedBatchKVCache):
+            states = cache.states
+            if meta is None or meta.query_lengths != cache.query_lengths:
+                raise ValueError("phased ragged Linear execution needs a scheduled work item")
+        else:
+            raise ValueError("explicit Linear phase needs authoritative local request progress")
+        meta.check_live(states)
+        if tuple(hidden.shape[:2]) != (1, sum(meta.query_lengths)):
+            raise ValueError("packed activations disagree with scheduled request lengths")
+        return meta
 
     def resource_stats(self):
         timing_event_count = 0
@@ -593,7 +637,7 @@ class MixedDtypeRuntime:
                     self._raw_views(unit, self.transfer_slots[slot_index]),
                     self.workspace_slots[slot_index],
                     self.backend_names,
-                    dequant_events=self._dequant_events,
+                    dequant_events=self._dequant_events, phase_plan=self.backend_phase_plan,
                 )
                 state = compute_unit(unit, views, state)
                 self.used_backends.update(views.used_backends)
@@ -617,7 +661,7 @@ class MixedDtypeRuntime:
             self.resident.raw_views(unit),
             self.workspace_slots[0],
             self.backend_names,
-            dequant_events=self._dequant_events,
+            dequant_events=self._dequant_events, phase_plan=self.backend_phase_plan,
         )
         state = compute_unit(unit, views, state)
         self.used_backends.update(views.used_backends)
@@ -651,15 +695,18 @@ class MixedDtypeRuntime:
             return state
         self.used_backends = set()
         self.used_providers = set()
-        self._active_phase = (
-            self._phase_for_state(state)
-            if self.backend_phase_plan is not None
-            else None
-        )
+        self._active_phase = None
+        shapes = {}
         if self.backend_phase_plan is not None:
-            self.backend_names = self.backend_phase_plan.backends_for_phase(
-                self._active_phase
-            )
+            sidecar = self.backend_phase_plan
+            sidecar.check_registration()
+            meta = self._work_for_state(compute_unit, state)
+            physical = sidecar.check_item(meta, bool(getattr(compute_unit, "requestwise_linear", False)))
+            self._active_phase = meta.phase
+            self.backend_names = sidecar.backends_for_phase(meta.phase)
+            if not callable(getattr(compute_unit, "set_linear_contract", None)):
+                raise ValueError("phased executor cannot validate physical GEMM shapes")
+            check_linear = _physical_linear_guard(self.plan, self.backend_names, meta.phase, physical, shapes)
         started = time.perf_counter()
         if self.profile and hasattr(compute_unit, "set_linear_profiler"):
             def record_linear(phase, name):
@@ -691,6 +738,8 @@ class MixedDtypeRuntime:
         self._used_linear_event_keys = set()
         self._used_stage_event_keys = set()
         resident_done = None
+        if self.backend_phase_plan is not None:
+            compute_unit.set_linear_contract(check_linear)
         try:
             if resident_units:
                 with torch.cuda.stream(self.compute_stream):
@@ -730,6 +779,8 @@ class MixedDtypeRuntime:
                     "transfer_slot_reuse_counts": [0] * self.slot_count,
                 }
         finally:
+            if self.backend_phase_plan is not None:
+                compute_unit.set_linear_contract(None)
             if self.profile and hasattr(compute_unit, "set_linear_profiler"):
                 compute_unit.set_linear_profiler(None)
             if self.profile and hasattr(compute_unit, "set_stage_profiler"):
@@ -783,6 +834,9 @@ class MixedDtypeRuntime:
         if self.backend_phase_plan is not None:
             result.update(self.backend_phase_plan.selection.as_dict())
             result["backend_phase"] = self._active_phase
+            result["logical_batch_width"] = meta.width
+            result["physical_linear_shapes"] = [dict(m=m, n=n, k=k, calls=c)
+                                                  for (m, n, k), c in sorted(shapes.items())]
             result["phase_backend"] = (
                 self.backend_phase_plan.selection.prefill
                 if self._active_phase == "prefill"

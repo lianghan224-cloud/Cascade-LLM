@@ -13,6 +13,7 @@ class RequestKVCacheV1:
         self.state = state
         self.manager = runtime
         self._pending_phase = None
+        self.work_item_meta = None
 
     @property
     def max_length(self):
@@ -33,7 +34,13 @@ class RequestKVCacheV1:
         token_count = int(key.shape[2])
         pending = self.state.pending_append
         past = self.state.sequence_length if pending is None else pending.start
-        self._pending_phase = "prefill" if past == 0 or token_count > 1 else "decode"
+        if self.work_item_meta is not None:
+            self.work_item_meta.check_owners((self.state,))
+            if self.work_item_meta.starts != (past,) or self.work_item_meta.query_lengths != (token_count,):
+                raise ValueError("single request changed before phased KV append")
+            self._pending_phase = self.work_item_meta.phase
+        else:
+            self._pending_phase = "prefill" if past == 0 or token_count > 1 else "decode"
         return self.runtime.append(
             (self.state,),
             layer_index,

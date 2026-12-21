@@ -6,7 +6,8 @@ this module validates a user-selected runtime provider before any kernel is
 launched.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 import torch
@@ -201,6 +202,47 @@ class BackendPhasePlan:
     workspace_bytes: int
     device_sm: Optional[int]
 
+    prefill_m_values: tuple
+    decode_m_values: tuple
+    decode_widths: tuple
+    requestwise_linear: bool
+    _registry: Mapping = field(compare=False, repr=False)
+    _weights: Mapping = field(compare=False, repr=False)
+    prefill_m_limit: Optional[int] = None
+
+    def check_registration(self):
+        current = default_backend_registry()
+        for name, provider in self._registry.items():
+            other = current.get(name)
+            # Extension registrations are mutable; builtins are fresh stateless
+            # instances on every lookup. Execution always uses the original object.
+            if (other is None or (other is not provider if name.startswith("fused_")
+                                  else type(other) is not type(provider))):
+                raise ValueError(f"registered Linear provider changed: {name}")
+
+    def check_item(self, meta, requestwise):
+        if meta.width > 1 and requestwise != self.requestwise_linear:
+            raise ValueError("actual per-request Linear packing differs from plan")
+        if meta.phase == "decode" and meta.width not in self.decode_widths:
+            raise ValueError(f"unqualified logical Decode width {meta.width}")
+        rows = meta.physical_rows(requestwise)
+        allowed = self.prefill_m_values if meta.phase == "prefill" else self.decode_m_values
+        for m in set(rows).difference(allowed):
+            if meta.phase != "prefill" or self.prefill_m_limit is None or m > self.prefill_m_limit:
+                raise ValueError(f"unqualified {meta.phase} Linear M {rows}; admitted {allowed}")
+            # Endpoint qualification does not prove intermediate shapes. Verify
+            # each exact weight and workspace at this actual M before embedding.
+            for weight in self._weights.values():
+                provider = self._registry[self.selection.prefill]
+                reason = capability_for_backend(provider).unsupported_reason(weight, m, sm=self.device_sm)
+                custom = getattr(provider, "unsupported_reason", None)
+                if reason is None and callable(custom):
+                    reason = custom(weight, m, sm=self.device_sm)
+                needed = int(provider.workspace_bytes(weight, batch_tokens=m)) if not reason else 0
+                if reason or needed < 0 or needed > self.workspace_bytes:
+                    raise ValueError(f"unqualified Prefill M={m} weight={weight.name}: {reason or 'workspace'}")
+        return rows
+
     def backends_for_phase(self, phase):
         if phase == "prefill":
             return dict(self.prefill_backends)
@@ -275,7 +317,10 @@ def capability_for_backend(backend):
     return capability
 
 
-def qualify_backend(weight, backend_name, m, device=None, registry=None):
+_UNKNOWN_SM = object()
+
+
+def qualify_backend(weight, backend_name, m, device=None, registry=None, *, _device_sm=_UNKNOWN_SM):
     """Qualify one backend/shape without launching a kernel."""
 
     registry = registry or default_backend_registry()
@@ -284,7 +329,7 @@ def qualify_backend(weight, backend_name, m, device=None, registry=None):
             weight, registry=registry, backend_name=backend_name
         )
         capability = capability_for_backend(backend)
-        sm = _sm_for_device(device)
+        sm = _sm_for_device(device) if _device_sm is _UNKNOWN_SM else _device_sm
         reason = capability.unsupported_reason(weight, m, sm=sm)
         provider_check = getattr(backend, "unsupported_reason", None)
         if reason is None and callable(provider_check):
@@ -327,13 +372,33 @@ def build_backend_phase_plan(
     plan,
     selection,
     device=None,
-    prefill_m_values=(2, 8, 32, 128, 512),
-    decode_m_values=(1,),
+    prefill_m_values=(1, 2, 8, 32, 128, 512),
+    decode_m_values=(1,), *, decode_widths=None, requestwise_linear=False, prefill_m_limit=None,
 ):
     """Validate both phases and create a runtime-only dispatch sidecar."""
 
     if not isinstance(selection, BackendSelection):
         selection = BackendSelection(**dict(selection))
+    def positive(values, field_name):
+        values = tuple(values)
+        if not values or any(type(n) is not int or n < 1 for n in values):
+            raise ValueError(f"{field_name} must contain positive host integers")
+        return tuple(sorted(set(values)))
+
+    prefill_m_values = positive(prefill_m_values, "prefill_m_values")
+    decode_m_values = positive(decode_m_values, "decode_m_values")
+    if type(requestwise_linear) is not bool:
+        raise ValueError("requestwise_linear must be boolean")
+    widths = positive(decode_widths if decode_widths is not None else decode_m_values, "decode_widths")
+    if 1 not in widths:
+        raise ValueError("a Decode width 1 baseline is required")
+    if decode_widths is not None or requestwise_linear:
+        decode_m_values = (1,) if requestwise_linear else widths
+    if prefill_m_limit is not None and (type(prefill_m_limit) is not int or prefill_m_limit < 1
+                                       or min(prefill_m_values) != 1 or max(prefill_m_values) != prefill_m_limit):
+        raise ValueError("dynamic Prefill validation requires the actual 1 and limit endpoints")
+    registry = default_backend_registry()
+    device_sm = _sm_for_device(device)
     weights = {
         tensor.weight_name: plan.weights[tensor.weight_name]
         for unit in plan.units
@@ -352,7 +417,7 @@ def build_backend_phase_plan(
             mapping[name] = backend_name
             for m in m_values:
                 result = qualify_backend(
-                    weight, backend_name, m, device=device
+                    weight, backend_name, m, device=device, registry=registry, _device_sm=device_sm
                 )
                 if not result.supported:
                     errors.append(
@@ -382,8 +447,12 @@ def build_backend_phase_plan(
         )
     return BackendPhasePlan(
         selection=selection,
-        prefill_backends=phase_backends["prefill"],
-        decode_backends=phase_backends["decode"],
+        prefill_backends=MappingProxyType(phase_backends["prefill"]),
+        decode_backends=MappingProxyType(phase_backends["decode"]),
         workspace_bytes=workspace_bytes,
-        device_sm=_sm_for_device(device),
+        device_sm=device_sm,
+        prefill_m_values=prefill_m_values, decode_m_values=decode_m_values, decode_widths=widths,
+        requestwise_linear=requestwise_linear,
+        _weights=MappingProxyType(weights), prefill_m_limit=prefill_m_limit,
+        _registry=MappingProxyType({name: registry[name] for name in (selection.prefill, selection.decode)}),
     )

@@ -133,11 +133,24 @@ class GenerationSession:
         if self._stream_active:
             raise RuntimeError(f"cannot {operation} while stream is active")
 
-    def _run(self, input_ids):
-        with torch.inference_mode():
-            state = self.executor.begin(input_ids)
-            state = self.model_runtime.run(self.executor, state)
-            return self._finish_step(state)
+    def _run(self, input_ids, phase):
+        from .batch_schedule import WorkItemMeta
+        from .kv.api import RequestKVCacheV1
+        cache = self.kv_cache
+        plan = getattr(self.model_runtime, "backend_phase_plan", None)
+        scoped = plan is not None and isinstance(cache, RequestKVCacheV1)
+        if scoped:
+            meta = WorkItemMeta.capture(phase, (cache.state,), (int(input_ids.numel()),))
+            plan.check_item(meta, False)
+            cache.work_item_meta = meta
+        try:
+            with torch.inference_mode():
+                state = self.executor.begin(input_ids)
+                state = self.model_runtime.run(self.executor, state)
+                return self._finish_step(state)
+        finally:
+            if scoped:
+                cache.work_item_meta = None
 
     @staticmethod
     def _attach_cleanup_error(original_error, cleanup_error):
@@ -231,7 +244,7 @@ class GenerationSession:
                 (self.pending_token.to(prepared.device), prepared), dim=-1
             )
         try:
-            self.model_state = self._run(submitted)
+            self.model_state = self._run(submitted, "prefill")
         except BaseException as original_error:
             self._cancel_after_error(original_error)
             raise
@@ -328,7 +341,7 @@ class GenerationSession:
             raise RuntimeError("decode_one requires a completed prefill")
         try:
             if self.pending_token is not None:
-                self.model_state = self._run(self.pending_token)
+                self.model_state = self._run(self.pending_token, "decode")
             token = self._sample()
         except BaseException as original_error:
             self._cancel_after_error(original_error)
