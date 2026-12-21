@@ -34,8 +34,6 @@ from layer_streaming import (  # noqa: E402
     ExecutionPolicy,
     GenerationSession,
     PagedKVRuntime,
-    Llama31DecodeExecutor,
-    Qwen3DecodeExecutor,
     MemoryPlanner,
     adapter_for_config,
     build_backend_phase_plan,
@@ -56,7 +54,6 @@ from layer_streaming.model_config import (  # noqa: E402
 )
 from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
-    resolve_execution_policy,
 )
 from layer_streaming.kv.api import RequestKVCacheV1
 
@@ -264,10 +261,8 @@ def execute_request(
     vocab_profiles = []
     decode_latencies = []
     try:
-        executor_type = (
-            Qwen3DecodeExecutor if getattr(config, "model_type", None) == "qwen3"
-            else Llama31DecodeExecutor
-        )
+        from layer_streaming.entry_binding import decide_entry
+        executor_type = decide_entry(config, "benchmark", width=1).factory()
         executor = executor_type(
             config, resident, vocab_runtime=vocab, kv_cache=cache,
             top_k=min(10, config.vocab_size), return_full_logits=False,
@@ -456,7 +451,8 @@ def make_metrics(
 
 
 def benchmark_case(case, config, adapter, args):
-    policy = resolve_execution_policy(
+    from layer_streaming.entry_binding import decide_entry
+    policy = decide_entry(config, "benchmark", width=1).policy(
         config,
         granularity=case.granularity,
         weight_store=case.weight_store,
@@ -792,10 +788,10 @@ def main():
         raise SystemExit("warmup must be non-negative and chunk size positive")
     if args.baseline_factor and args.baseline is None:
         raise SystemExit("--baseline-factor requires --baseline")
-    from layer_streaming.model_registry import require_entry, resolve_model
+    from layer_streaming.entry_binding import decide_entry
     for checkpoint in args.checkpoint:
         try:
-            require_entry(resolve_model(checkpoint), "benchmark")
+            decide_entry(checkpoint, "benchmark").require()
         except ValueError as error:
             raise SystemExit(str(error)) from error
     if not torch.cuda.is_available():

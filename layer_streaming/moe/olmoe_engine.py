@@ -223,6 +223,10 @@ class SparseMoEStreamingEngine:
     attention_executor_type = None
     research_reference = False
 
+    def _bounded_attention_plan(self, config, policy, context, prefill_tokens, decode, prefill):
+        # Existing production providers already own their fixed shape/profile contract.
+        return self._attention_plan(config, policy, context, decode, prefill)
+
     def __init__(self, checkpoint, config, policy, device, *,
                  max_batch_tokens, max_context_tokens, top_k,
                  expert_cache_bytes, gpu_budget_bytes, pinned_budget_bytes,
@@ -231,8 +235,8 @@ class SparseMoEStreamingEngine:
                  kv_attention_backend=None, kv_prefill_backend=None, phased_service=None):
         adapter = self.adapter_type()
         geometry = adapter.build_geometry(config)
-        kv_policy, attention_workspace = self._attention_plan(
-            config, policy, max_context_tokens, kv_attention_backend, kv_prefill_backend,
+        kv_policy, attention_workspace = self._bounded_attention_plan(
+            config, policy, max_context_tokens, max_batch_tokens, kv_attention_backend, kv_prefill_backend,
         )
         if logits_observer is not None and not callable(logits_observer):
             raise TypeError("logits_observer must be callable")

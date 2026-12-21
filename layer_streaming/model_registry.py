@@ -218,7 +218,7 @@ def require_entry(spec, command):
              "chat":("dense_llama",), "reference_compare":("dense_llama",)}
     if spec.executor_kind not in modes[command]:
         if spec.model_type in ("qwen4_moe","qwen4_moe_text"):
-            raise ValueError("Qwen4 fused/streaming runtime is not qualified for {}; missing integrated GPU operators/state: {}".format(command, ", ".join(spec.missing)))
+            raise ValueError("Qwen4 fused/streaming runtime is not qualified for {}; explicit research only, no production profile".format(command))
         raise ValueError("{} does not support model_type {!r}; executor={}{}".format(
             command, spec.model_type, spec.executor_kind, "; requires "+", ".join(spec.missing) if spec.missing else ""))
 

@@ -25,8 +25,6 @@ from layer_streaming import (  # noqa: E402
     GenerationSession,
     HardwareDetector,
     KVPolicy,
-    Llama31DecodeExecutor,
-    Qwen3DecodeExecutor,
     MemoryPlanner,
     SamplingConfig,
     WeightFormat,
@@ -40,7 +38,6 @@ from layer_streaming import (  # noqa: E402
 )
 from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
-    resolve_execution_policy,
 )
 from layer_streaming.attention.paged.native_flash_sdpa import (  # noqa: E402
     NATIVE_FLASH_SDPA_MHA_DECODE,
@@ -50,7 +47,7 @@ from layer_streaming.config_cli import (  # noqa: E402
 )
 from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.model_config import (  # noqa: E402
-    load_local_model_config, require_dense_executor, require_qualified_streaming_model,
+    load_local_model_config, require_dense_executor,
 )
 from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 
@@ -492,7 +489,14 @@ def main():
     if args.vocab_chunk_mib is not None and args.vocab_chunk_mib <= 0:
         raise SystemExit("--vocab-chunk-mib must be positive")
     config = load_local_model_config(args.checkpoint)
-    require_qualified_streaming_model(config)
+    from layer_streaming.entry_binding import decide_entry
+    decision = decide_entry(config, "run", device=args.device, prefill=args.kv_prefill_backend,
+                            decode=args.kv_attention_backend, width=1,
+                            aligned=args.kv_attention_backend == "flash2_paged_bf16")
+    try:
+        decision.require()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     def reject_unconnected(allowed, label):
         ignored = sorted(name for name, source in args._option_sources.items()
                          if source in {"cli", "config"} and name not in allowed)
@@ -501,12 +505,12 @@ def main():
                 label, ", ".join(ignored)))
 
     if args.expert_cache_mib != 0 and (args.device == "cpu"
-                                       or getattr(config, "model_type", None) != "olmoe"):
+                                       or decision.route != "olmoe"):
         raise SystemExit("--expert-cache-mib applies only to OLMoE CUDA streaming")
-    if args.device == "cpu":
+    if decision.route == "cpu_reference":
         reject_unconnected({"checkpoint", "prompt", "max_new_tokens", "top_k",
                             "device", "output"}, "CPU reference")
-        from layer_streaming.cpu_reference import run_cpu_reference
+        run_cpu_reference = decision.factory()
 
         tokenizer = AutoTokenizer.from_pretrained(args.checkpoint, local_files_only=True)
         result = run_cpu_reference(
@@ -519,7 +523,7 @@ def main():
             args.output.write_text(rendered + "\n", encoding="utf-8")
         print(rendered)
         return
-    if getattr(config, "model_type", None) == "olmoe":
+    if decision.route == "olmoe":
         reject_unconnected({"checkpoint", "prompt", "max_new_tokens", "top_k",
                             "device", "output", "granularity", "weight_store",
                             "slots", "prefetch_depth", "vocab_mode",
@@ -531,7 +535,7 @@ def main():
                             "kv_prefill_backend"}, "OLMoE streaming")
         from layer_streaming.kv.errors import KVUnsupportedError
         from layer_streaming.moe.olmoe_engine import (
-            OlmoeStreamingEngine, olmoe_native_attention_plan,
+            olmoe_native_attention_plan,
         )
 
         explicit_kv = {
@@ -556,7 +560,7 @@ def main():
         if encoded.input_ids.numel() < 1:
             raise SystemExit("tokenizer produced an empty prompt")
         context = int(encoded.input_ids.shape[1]) + args.max_new_tokens
-        policy = resolve_execution_policy(
+        policy = decision.policy(
             config, granularity=args.granularity, weight_store=args.weight_store,
             slots=args.slots, prefetch_depth=args.prefetch_depth,
             vocab_mode=args.vocab_mode, embedding_mode=args.embedding_mode,
@@ -585,7 +589,7 @@ def main():
                               else min(free_bytes, args.gpu_memory_budget_mib * 1024 ** 2)),
             max_context_tokens=context, topology={"pp": 1, "ep": 1, "tp": 1}),
             synchronize=lambda: torch.cuda.synchronize(device))
-        with OlmoeStreamingEngine(
+        with decision.factory()(
             args.checkpoint, config, policy, device,
             max_batch_tokens=int(encoded.input_ids.numel()),
             max_context_tokens=context, top_k=args.top_k,
@@ -714,7 +718,7 @@ def main():
                 prefill=plan_backend,
                 decode=plan_backend,
             )
-    policy = resolve_execution_policy(
+    policy = decision.policy(
         config,
         granularity=args.granularity,
         weight_store=args.weight_store,
@@ -932,7 +936,7 @@ def main():
     )
     aligned = args.kv_attention_backend == "flash2_paged_bf16"
     if aligned:
-        from layer_streaming.aligned_bf16 import AlignedLlamaBF16, check_plan
+        from layer_streaming.aligned_bf16 import check_plan
         from layer_streaming.attention.paged.flash2_bf16 import Flash2PagedBF16
         if (not args.allow_kv_reference or args.kv_selection not in {"none", "dense"}
                 or args.kv_storage != "gpu" or kv_dtype_name != "bf16"
@@ -1000,12 +1004,7 @@ def main():
         load_seconds = opened.timings_seconds["checkpoint_fill"]
         resident_load_seconds = opened.timings_seconds["resident_load"]
         executor_started = time.perf_counter()
-        executor_type = (
-            Qwen3DecodeExecutor if getattr(config, "model_type", None) == "qwen3"
-            else Llama31DecodeExecutor
-        )
-        if aligned:
-            executor_type = AlignedLlamaBF16
+        executor_type = decision.factory()
         executor = resources.enter_context(executor_type(
             config,
             resident,

@@ -12,7 +12,6 @@ from layer_streaming import (
     ExecutionPolicy,
     MemoryPlanner,
     PlacementMode,
-    Qwen3DecodeExecutor,
     adapter_for_config,
 )
 from layer_streaming.attention.paged.native_flash_sdpa import (
@@ -89,10 +88,12 @@ def serve_qwen3(args, parser, *, safety_margin_mib, on_listening=None):
     max_prefill = profile.max_visible_length
     page_count = args.page_count
     config = load_local_model_config(args.checkpoint)
-    adapter = adapter_for_config(config)
+    from layer_streaming.entry_binding import decide_entry
+    decision = decide_entry(config, "serve", prefill=PREFILL, decode=profile.name, width=1).require()
+    adapter = decision.spec.adapter()
     try:
         geometry = adapter.build_geometry(config)
-        if (geometry.model_type != "qwen3" or normalize_dtype(config.torch_dtype) != "bfloat16"
+        if (decision.route != "qwen3" or normalize_dtype(config.torch_dtype) != "bfloat16"
                 or geometry.tie_word_embeddings or geometry.hidden_size != 4096
                 or (geometry.num_attention_heads, geometry.num_key_value_heads, geometry.head_dim) != GEOMETRY
                 or geometry.max_position_embeddings < capacity or args.top_k > geometry.vocab_size):
@@ -163,7 +164,7 @@ def serve_qwen3(args, parser, *, safety_margin_mib, on_listening=None):
             page_count=page_count, page_size=PAGE_SIZE, dtype=torch.bfloat16,
             device=device, policy=kv_policy, prefill_backend=PREFILL, allow_reference=False,
         ))
-        executor = resources.enter_context(Qwen3DecodeExecutor(
+        executor = resources.enter_context(decision.factory()(
             config, opened.resident, kv_cache=manager, vocab_runtime=opened.vocab_runtime,
             top_k=args.top_k, return_full_logits=False,
         ))
