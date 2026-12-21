@@ -210,6 +210,9 @@
     "layer_streaming/backend_capability.py": {
       "executable": false
     },
+    "layer_streaming/backend_plan.py": {
+      "executable": false
+    },
     "layer_streaming/backends.py": {
       "executable": false
     },
@@ -939,6 +942,12 @@
     "tests/test_backend_capability.py": {
       "executable": false
     },
+    "tests/test_backend_plan.py": {
+      "executable": false
+    },
+    "tests/test_backend_work_item.py": {
+      "executable": false
+    },
     "tests/test_batch_schedule_contract.py": {
       "executable": false
     },
@@ -1237,6 +1246,9 @@
       "executable": false
     },
     "tests/test_native_profile_admission.py": {
+      "executable": false
+    },
+    "tests/test_native_route_ledger.py": {
       "executable": false
     },
     "tests/test_no_gpu_entry_binding.py": {
