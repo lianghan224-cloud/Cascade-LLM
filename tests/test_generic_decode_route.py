@@ -13,7 +13,7 @@ from layer_streaming.kv.batch_state import PagedBatchView
 from layer_streaming.kv.page_view import SelectedPageView, DeviceSelectedPageView
 from layer_streaming.kv.slot_mapping import SlotMapping
 from tools.generic_decode_route import (GenericDecodeWitness, SOURCE_SHA256, inspect_request,
-                                        validate_witness_receipt, _route_ok)
+                                        validate_witness_receipt, _route_ok, _visible_layer0_inputs)
 
 
 def _req(n, q, h=4, k=2, dev=False):
@@ -122,6 +122,31 @@ class GenericRouteCPU(unittest.TestCase):
                         out[j,head]=torch.softmax(score,0) @ V[:upto,kh].double()
                 self.assertTrue(torch.isfinite(got).all())
                 torch.testing.assert_close(got.float(),out.float(),atol=.008,rtol=.008)
+
+    def test_post_rope_snapshots_use_only_live_kv_and_executable_slots(self):
+        for device in (False, True):
+            for n, q, h, k in ((17, 1, 4, 2), (33, 33, 4, 4)):
+                req, expected_k, expected_v = _req(n, q, h=h, k=k, dev=device)
+                # Change the selected view enumeration order without changing the table.
+                s = req.selected_pages
+                rev = {"flat_page_ids": s.flat_page_ids.flip((0,)),
+                       "logical_block_ids": s.logical_block_ids.flip((0,)),
+                       "page_valid_tokens": s.page_valid_tokens.flip((0,))}
+                if device:
+                    rev["gpu_physical_slots"] = s.physical_slot_tensor.flip((0,))
+                req = replace(req, selected_pages=replace(s, **rev))
+                meta = _inspect(req)
+                x, y, z = _visible_layer0_inputs(req, meta)
+                self.assertTrue(torch.equal(x, req.query.transpose(0, 1).unsqueeze(0)))
+                self.assertTrue(torch.equal(y, expected_k.transpose(0, 1).unsqueeze(0)))
+                self.assertTrue(torch.equal(z, expected_v.transpose(0, 1).unsqueeze(0)))
+                self.assertEqual(y.size(1), k)  # no repeat_kv
+                self.assertTrue(torch.isfinite(y).all() and torch.isfinite(z).all())
+                x.fill_(float("nan")); y.zero_(); z.zero_()
+                self.assertTrue(torch.isfinite(req.query).all())
+                self.assertFalse(torch.equal(y, _visible_layer0_inputs(req, meta)[1]))
+                with self.assertRaisesRegex(ValueError, "layer 0"):
+                    _visible_layer0_inputs(req, dict(meta, layer=1))
 
     def test_only_declared_prefill_is_allowed(self):
         base=dict(requested="generic_cuda",selected="reference_paged_exact",attention_backend="reference_paged_exact",architecture="sm86",

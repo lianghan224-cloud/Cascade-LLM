@@ -107,6 +107,29 @@ def inspect_request(req, *, phase, query_len, sequence_len):
                 logical_blocks=logical, page_ids=physical_ids, physical_slots=slots, valid_tokens=valid)
 
 
+
+def _visible_layer0_inputs(req, meta):
+    """Snapshot only live tokens, never materialize padded/repeated heads on device.
+
+    meta must come from inspect_request for this very request. The provider sees
+    packed Q, and physical KV slots not necessarily equal to descriptor page IDs.
+    Sort by logical block for comparison with chronological HF cache contents.
+    Returned independent CPU tensors cannot influence later execution.
+    """
+    _check(meta["layer"] == 0, "post-RoPE diagnostic is scope-limited to layer 0")
+    blocks = sorted(zip(meta["logical_blocks"], meta["physical_slots"], meta["valid_tokens"]))
+    def host(x):
+        return x.detach().to(device="cpu", copy=True).contiguous()
+    q = host(req.query.transpose(0, 1)).unsqueeze(0)
+    def gather(pool):
+        chunks = [host(pool[slot, :, :valid, :]) for _, slot, valid in blocks]
+        return torch.cat(chunks, dim=1).unsqueeze(0)
+    k, v = gather(req.key_pool_view), gather(req.value_pool_view)
+    _check(tuple(k.shape) == tuple(v.shape) ==
+           (1, req.num_kv_heads, meta["sequence_len"], req.head_dim), "visible K/V snapshot shape")
+    return q, k, v
+
+
 def _route_ok(decision, metrics, phase, prefill_provider):
     provider = prefill_provider if phase == "prefill" else "generic_cuda"
     workload = "full_prefill" if phase == "prefill" else "decode"
@@ -129,7 +152,9 @@ def _route_ok(decision, metrics, phase, prefill_provider):
 
 class GenericDecodeWitness:
     """For a fresh, single-threaded qualification process, never live serving."""
-    def __init__(self, *, prefill_provider, layer_count):
+    def __init__(self, *, prefill_provider, layer_count, layer0_inputs=None):
+        _check(layer0_inputs is None or callable(layer0_inputs), "layer0_inputs must be callable or absent")
+        self.layer0_inputs = layer0_inputs
         _check(prefill_provider in PREFILLS and type(layer_count) is int and layer_count > 0, "unknown profile")
         self.prefill_provider = prefill_provider
         self.layers = layer_count
@@ -217,6 +242,8 @@ class GenericDecodeWitness:
         launch_stream = torch.cuda.current_stream(req.query.device)
         call = self.call = dict(req=req, launch=None, prefill_calls=0, stream=launch_stream.cuda_stream)
         try:
+            if self.layer0_inputs is not None and meta["layer"] == 0:
+                self.layer0_inputs(st["step_index"], st["phase"], *_visible_layer0_inputs(req, meta))
             result = original(dispatcher, req, *args, **kwargs)
             d, pm = dict(dispatcher.last_decision or {}), result.provider_metrics
             _route_ok(d, pm, st["phase"], self.prefill_provider)
