@@ -310,13 +310,16 @@ class AlphaBenchmarkTest(unittest.TestCase):
         ), patch.object(benchmark, "effective_policy_report",
                         return_value={"values": {"vocab_chunk_bytes": 4 << 20}}), patch.object(
             benchmark, "resource_config", return_value={},
-        ), patch.object(benchmark, "resolve_execution_policy",
-                        return_value=SimpleNamespace(vocab_chunk_bytes=4 << 20)), patch.object(
+        ), patch("layer_streaming.policy_resolution.resolve_execution_policy",
+                 return_value=SimpleNamespace(vocab_chunk_bytes=4 << 20)) as resolve_policy, patch.object(
             benchmark.torch.cuda, "synchronize",
         ), patch.object(benchmark.torch.cuda, "reset_peak_memory_stats"):
             benchmark.build_backend_phase_plan.return_value.as_dict.return_value = {"decode": "bf16_linear"}
             benchmark.build_static_transformer_placement.return_value.as_dict.return_value = {"budget_bytes": 0}
             result = benchmark.benchmark_case(self.case, config, adapter, args)
+        resolve_policy.assert_called_once()
+        self.assertIs(resolve_policy.call_args.args[0], config)
+        self.assertEqual(resolve_policy.call_args.kwargs["vocab_chunk_bytes"], 4 << 20)
         self.assertEqual(result.status, "ok", result.skip_reason)
         self.assertEqual(result.comparison_identity["attention_execution"], observed)
         self.assertEqual(result.comparison_identity["kv_block_size"], 16)
