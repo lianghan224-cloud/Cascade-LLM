@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "relative_archive": "reports/validation-2026-12-04",
+  "source": "immutable archived capture, indexed by original per-file SHA-256",
+  "archive_index_sha256": "ad6a0e0db359291c2b7d72ca0f81d5e0449fd251129be5561f339ec9277c2061",
+  "files": {
+    "llama-layer0-attention-replay.json": {
+      "sha256": "51158207ad6be7d1f3e33788c47a4bcf863bfdf7008cefe2753e1c796df2fba9",
+      "bytes": 6455
+    },
+    "llama-layer0-attention-capture.safetensors": {
+      "sha256": "d37e1150f4e6e69cd09cc6ebbfc70d1a9a5dd44a3e5d05d133a846f2ec767944",
+      "bytes": 196648
+    },
+    "llama8b-reference-isolation.json": {
+      "sha256": "d6f49fe66c17d4fff37116a04c1b9e3629e1c158940f898af4dad7b8e925dbc5",
+      "bytes": 98193
+    },
+    "olmoe-decode-attention-full.json": {
+      "sha256": "3693a80f971c398fa7c94a2ee2cd51d2378279b1235814d41e9de98059cf95c4",
+      "bytes": 238800
+    },
+    "olmoe-decode-attention-full.safetensors": {
+      "sha256": "ddf00d65882f6f25b12a61e387b984270867e167b146a886330b288c6eb8b493",
+      "bytes": 356512
+    },
+    "olmoe-two-step-final-logits.safetensors": {
+      "sha256": "81b7d97ed5b6029452b211850dfa530487ba1ae9de87dab0888495a2409a7cf4",
+      "bytes": 620832
+    },
+    "olmoe-two-step-after-ordered-final.json": {
+      "sha256": "e3427b4ee700536333adca2cdb52fa4930e6fc63c9e82f7fc57705c9351de65d",
+      "bytes": 196986
+    },
+    "olmoe-attention-patching-final.json": {
+      "sha256": "db49d86c8e6a20f3ddab205d18c126a97832154a640c8b29a56afcadc9ec97b2",
+      "bytes": 15625
+    }
+  },
+  "llama": {
+    "checkpoint": "Llama-3.1-8B-Instruct",
+    "prompt": [
+      128000,
+      9906
+    ],
+    "forced": [
+      11
+    ]
+  },
+  "olmoe": {
+    "checkpoint": "OLMoE-1B-7B-0924",
+    "prompt": [
+      12092
+    ],
+    "forced": [
+      13
+    ]
+  },
+  "qwen3": {
+    "checkpoint": "Qwen3-8B",
+    "raw_capture": "BLOCKED_FIXTURE"
+  }
+}
