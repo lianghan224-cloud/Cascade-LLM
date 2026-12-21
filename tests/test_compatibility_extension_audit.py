@@ -194,3 +194,24 @@ class IndependentCompatibility(unittest.TestCase):
             ModelGeometry(model_type="llama", **values)
         with self.assertRaises(ValueError):
             resolve_backend_plan({"model_type": NAME, "architectures": [ARCH]}, "run").require()
+    def test_bound_rank_rejects_offline_mode_device_and_registered_factory_drift(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        import layer_streaming.llama31 as llama
+        c = {"model_type": "llama"}
+        def rank(plan, device="cuda:0"):
+            return plan.legacy_rank_factory(c, device=device, numerics="native")
+        offline = resolve_backend_plan(c, "serve", plan_only=True, device="cuda:0")
+        live = resolve_backend_plan(c, "serve", device="cuda:0")
+        self.assertIs(rank(live), llama.Llama31DecodeExecutor)
+        for name, candidate, dev in [
+            ("offline", offline, "cuda:0"),
+            ("offline-to-live copy", replace(offline, plan_only=False), "cuda:0"),
+            ("ordinal changed", replace(live, device="cuda:1"), "cuda:1"),
+            ("ordinal removed", replace(live, device=None), "cuda:1")]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                rank(candidate, dev)
+        with patch.object(llama, "Llama31DecodeExecutor", NoLiveExecutor):
+            for candidate in (live, replace(live, _executor_factory=None)):
+                with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+                    rank(candidate)
