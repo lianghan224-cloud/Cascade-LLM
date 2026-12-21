@@ -381,4 +381,3 @@ def validate_witness_receipt(receipt, *, prefill_provider, layer_count, steps):
     _check(receipt.get("steps") == expected_steps and receipt.get("observed_decode_launches")==observed
            and len(geometry)==len(device)==len(ptx)==1, "inconsistent schedule, geometry, device or PTX")
     return True
-

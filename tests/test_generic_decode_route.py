@@ -236,4 +236,3 @@ class GenericRouteCPU(unittest.TestCase):
         self.assertTrue(any(op.startswith("aten.exp.") for op in ops.counts))
         self.assertTrue(any(op.startswith(("aten.mv.","aten.mm.","aten.dot.")) for op in ops.counts))
         self.assertTrue(all(v>0 for v in ops.counts.values()))
-
