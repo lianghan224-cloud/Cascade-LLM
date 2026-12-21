@@ -38,10 +38,21 @@ class TransferPlan:
     route_no_hits_one_token: int
     resident_head_tiles: int = 0
     resident_head_bytes: int = 0
+    dispatch_buffer_bytes: int = 0
+
+    @property
+    def pack_dispatch_indices(self):
+        return self.dispatch_buffer_bytes != 0
+
+    @property
+    def dispatch_host_scratch_estimate(self):
+        # CPython bounded O(Q*K) temporary lists, dicts, offsets and raw array.
+        # Conservative planning allowance, not measured RSS.
+        return (4096+1024*(self.dispatch_buffer_bytes//16)) if self.pack_dispatch_indices else 0
 
     @property
     def pinned_bytes(self):
-        return self.slots * self.slot_bytes
+        return self.slots * self.slot_bytes + self.dispatch_buffer_bytes
 
     @property
     def device_slot_bytes(self):
@@ -52,15 +63,19 @@ class TransferPlan:
         return self.expert_cache_entries * self.expert_bytes
 
     def as_dict(self):
-        data=asdict(self)
+        fields=asdict(self)
         if not self.resident_head_tiles:
-            del data["resident_head_tiles"],data["resident_head_bytes"]
-        return dict(data, pinned_bytes=self.pinned_bytes,
+            del fields["resident_head_tiles"],fields["resident_head_bytes"]
+        if not self.pack_dispatch_indices:
+            fields.pop('dispatch_buffer_bytes')  # retain existing disabled serialization
+        else:
+            fields.update(pack_dispatch_indices=True,dispatch_host_scratch_estimate=self.dispatch_host_scratch_estimate)
+        return dict(fields, pinned_bytes=self.pinned_bytes,
                     device_slot_bytes=self.device_slot_bytes, cache_bytes=self.cache_bytes)
 
 def plan_transfer(config, *, slots=2, head_rows=4096, max_prefill_tokens=32,
-                  expert_cache_entries=0, prefetch=True,resident_head_tiles=0):
-    if (type(slots) is not int or slots not in (1,2) or type(prefetch) is not bool or
+                  expert_cache_entries=0, prefetch=True,resident_head_tiles=0,pack_dispatch_indices=False):
+    if (type(pack_dispatch_indices) is not bool or type(slots) is not int or slots not in (1,2) or type(prefetch) is not bool or
             type(expert_cache_entries) is not int or expert_cache_entries < 0 or
             any(type(x) is not int or x < 1 for x in (head_rows, max_prefill_tokens))):
         raise ValueError("invalid bounded Qwen4 transfer controls")
@@ -82,7 +97,8 @@ def plan_transfer(config, *, slots=2, head_rows=4096, max_prefill_tokens=32,
                b*max_prefill_tokens*max(c["hidden_size"],c["ple_embed_dim"]))
     return TransferPlan(slots,size,ebytes,head_rows,max_prefill_tokens,expert_cache_entries,
                         prefetch,tuple(sorted(common.items())),
-                        len(c["layer_types"])*c["num_experts_per_tok"]*ebytes,resident_head_tiles,resident)
+                        len(c["layer_types"])*c["num_experts_per_tok"]*ebytes,resident_head_tiles,resident,
+                        16*max_prefill_tokens*c["num_experts_per_tok"] if pack_dispatch_indices else 0)
 
 class IndexedWeights:
     """Order of axes is checked *before* selecting a single physical expert."""
@@ -180,6 +196,17 @@ class _Transport:
         real=self.mode=="cuda"
         self.compute=torch.cuda.Stream(device=self.device) if real else None
         self.copy=torch.cuda.Stream(device=self.device) if real else None
+        self._dispatch_busy=False
+        self._dispatch=None
+        if plan.pack_dispatch_indices:
+            nidx=plan.dispatch_buffer_bytes//8
+            host=torch.empty(nidx,device='cpu',dtype=torch.int64,pin_memory=real)
+            dev=torch.empty(nidx,device=self.device,dtype=torch.int64)
+            if real and not host.is_pinned():
+                raise RuntimeError('dispatch host storage is not pinned')
+            if dev.device!=self.device or (not real and host.data_ptr()==dev.data_ptr()):
+                raise RuntimeError('incorrect dispatch buffer allocation')
+            self._dispatch=(host,dev)
         for _ in range(plan.slots):
             self._slots.append(SimpleNamespace(
                 host=torch.empty(n,dtype=torch.uint8,device='cpu',pin_memory=real),
@@ -241,7 +268,7 @@ class _Transport:
     def close(self):
         with self._lock:
             if self.closed: return
-            if self._head_readers or any(s.consuming or (s.busy and not self.quarantined) for s in self._slots):
+            if self._dispatch_busy or self._head_readers or any(s.consuming or (s.busy and not self.quarantined) for s in self._slots):
                 raise RuntimeError('cannot close while transfer tickets are active')
             self.synchronize()   # no release if either stream has unknown completion
             self.closed=True
@@ -249,7 +276,7 @@ class _Transport:
             if self.quarantined:
                 self._head_unknown_on_release=sum(n for status,n in self._head_states.values()
                                                    if status in ('attempted','unfenced','submitted'))
-            self._head_states.clear(); self._head_slab=None; self._head_bound=None
+            self._head_states.clear(); self._head_slab=None; self._head_bound=None; self._dispatch=None
 
     def _ensure(self):
         if self.closed or self.quarantined:
@@ -261,6 +288,40 @@ class _Transport:
         rec=self.ledger.op(group,direction,tensor.numel()*tensor.element_size(),'compute',
                            cpu_alias=cpu_alias,expert=expert)
         return self.ledger.copy(rec,call,blocking=blocking)
+
+    @contextmanager
+    def packed_routing(self, idx, *, num_experts, top_k):
+        """Consume only inside scope, on our compute stream.
+
+        Existing blocking router D2H proves prior same-stream consumers and H2D
+        finished before CPU overwrites pinned source. No new event or host wait.
+        """
+        from .qwen4_dispatch import pack_dispatch_indices, PackedDispatchIndices
+        with self._lock:
+            self._ensure()
+            if self._dispatch is None or self._dispatch_busy:
+                raise RuntimeError("packed dispatch not enabled or already in use")
+            self._dispatch_busy=True
+        try:
+            if (type(idx) is not torch.Tensor or idx.device!=self.device or
+                self.compute is not None and torch.cuda.current_stream(self.device)!=self.compute):
+                raise RuntimeError("router must use bound compute stream/device")
+            host_idx=self.data_copy("router_ids","D2H",idx,
+                lambda:idx.detach().to("cpu",non_blocking=False),cpu_alias=True,blocking=True)
+            host,dev=self._dispatch
+            plan=pack_dispatch_indices(host_idx,num_experts=num_experts,top_k=top_k,
+                                       max_query_tokens=self.plan.max_prefill_tokens,out=host)
+            v=dev[:plan.payload.numel()]
+            self.data_copy("dispatch_indices_packed","H2D",plan.payload,
+                           lambda:v.copy_(plan.payload,non_blocking=self.compute is not None))
+            self.counters["dispatch_indices_packed_copies"]+=1
+            self.counters["dispatch_index_h2d_bytes"]+=plan.payload.numel()*8
+            yield PackedDispatchIndices(plan.expert_ids,plan.offsets,plan.query_tokens,plan.top_k,v)
+        except BaseException:
+            self.quarantined=True
+            raise
+        finally:
+            with self._lock: self._dispatch_busy=False
 
     def submit(self, items, group, *, prefetch=False, expert=None):
         return self._submit(items,group,prefetch=prefetch,expert=expert)

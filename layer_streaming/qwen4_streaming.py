@@ -7,6 +7,7 @@ transport/events only. Step output is not published until its fence is waited.
 from copy import deepcopy
 from collections import Counter
 from .benchmarking import comparison_fingerprint
+from contextlib import nullcontext
 import torch
 import torch.nn.functional as F
 
@@ -33,7 +34,7 @@ class Qwen4StreamingExecutor:
         p=transport.plan
         if plan_transfer(config,slots=p.slots,head_rows=head_rows,max_prefill_tokens=p.max_prefill_tokens,
                          expert_cache_entries=p.expert_cache_entries,prefetch=p.prefetch,
-                         resident_head_tiles=p.resident_head_tiles)!=p:
+                         resident_head_tiles=p.resident_head_tiles,pack_dispatch_indices=p.pack_dispatch_indices)!=p:
             raise ValueError("Qwen4 transfer plan mismatch")
         if getattr(torch,self.index.specs["lm_head.weight"][1])!=dtype:
             raise ValueError("streaming run must use native checkpoint dtype")
@@ -178,30 +179,39 @@ class Qwen4StreamingExecutor:
                         shared=shared*F.linear(src,mw("shared_expert_gate.weight")).sigmoid()
                     # This explicit D2H synchronization chooses only the experts
                     # needed by this step. No weight or hidden state is computed on CPU.
-                    host_idx=tr.data_copy("router_ids","D2H",idx,lambda:idx.detach().to("cpu"),
-                                          cpu_alias=True,blocking=True)
-                    eids=sorted(set(host_idx.flatten().tolist()))
-                    tr.counters["route_ids_host_waits"]+=int(tr.mode=="cuda")
-                    tr.counters["route_ids_host_bytes"]+=idx.numel()*idx.element_size()
-                    counts=host_idx.numel()
-                    layer_stats["logical_routed_expert_bytes"]+=counts*tr.plan.expert_bytes
-                    tr.counters["routed_expert_logical_bytes"]+=counts*tr.plan.expert_bytes
-                    total=torch.zeros_like(src)
-                    for eid,z in tr.expert_groups(w,i,eids,logical_count=counts):
-                        # bounded group contains gate/up selected on axis 0, then
-                        # split by rows. Compute with fused view if physically adjacent.
-                        gate,up,down=z["gate"],z["up"],z["down"]
-                        all_rows=gate.as_strided((gate.size(0)+up.size(0),gate.size(1)),
-                                                  gate.stride(),gate.storage_offset())
-                        # Host-selected positions, copied explicitly, avoid
-                        # torch.where CUDA nonzero shape readback per expert.
-                        slot,token=torch.where(host_idx.T==eid)
-                        tr.counters["dispatch_index_h2d_bytes"]+=(slot.numel()+token.numel())*8
-                        slot=tr.data_copy("dispatch_indices","H2D",slot,lambda:slot.to(self.device),cpu_alias=True,expert=eid)
-                        token=tr.data_copy("dispatch_indices","H2D",token,lambda:token.to(self.device),cpu_alias=True,expert=eid)
-                        a,b=F.linear(src[token],all_rows).chunk(2,-1)
-                        y=F.linear(F.silu(a)*b,down)
-                        total.index_add_(0,token,y*prob[token,slot,None])
+                    with (tr.packed_routing(idx,num_experts=c["num_experts"],top_k=c["num_experts_per_tok"])
+                          if tr.plan.pack_dispatch_indices else nullcontext(None)) as packed:
+                        if packed is not None:
+                            eids=packed.expert_ids
+                        else:
+                            host_idx=tr.data_copy("router_ids","D2H",idx,lambda:idx.detach().to("cpu"),
+                                                  cpu_alias=True,blocking=True)
+                            eids=sorted(set(host_idx.flatten().tolist()))
+                        tr.counters["route_ids_host_waits"]+=int(tr.mode=="cuda")
+                        tr.counters["route_ids_host_bytes"]+=idx.numel()*idx.element_size()
+                        counts=idx.numel()
+                        layer_stats["logical_routed_expert_bytes"]+=counts*tr.plan.expert_bytes
+                        tr.counters["routed_expert_logical_bytes"]+=counts*tr.plan.expert_bytes
+                        total=torch.zeros_like(src)
+                        for ordinal,(eid,z) in enumerate(tr.expert_groups(w,i,eids,logical_count=counts)):
+                            # bounded group contains gate/up selected on axis 0, then
+                            # split by rows. Compute with fused view if physically adjacent.
+                            gate,up,down=z["gate"],z["up"],z["down"]
+                            all_rows=gate.as_strided((gate.size(0)+up.size(0),gate.size(1)),
+                                                      gate.stride(),gate.storage_offset())
+                            # Host-selected positions, copied explicitly, avoid
+                            # torch.where CUDA nonzero shape readback per expert.
+                            if packed is not None:
+                                if eid!=packed.expert_ids[ordinal]: raise RuntimeError("expert order differs")
+                                slot,token=packed.group(ordinal)
+                            else:
+                                slot,token=torch.where(host_idx.T==eid)
+                                tr.counters["dispatch_index_h2d_bytes"]+=(slot.numel()+token.numel())*8
+                                slot=tr.data_copy("dispatch_indices","H2D",slot,lambda:slot.to(self.device),cpu_alias=True,expert=eid)
+                                token=tr.data_copy("dispatch_indices","H2D",token,lambda:token.to(self.device),cpu_alias=True,expert=eid)
+                            a,b=F.linear(src[token],all_rows).chunk(2,-1)
+                            y=F.linear(F.silu(a)*b,down)
+                            total.index_add_(0,token,y*prob[token,slot,None])
                     y=(total+shared).reshape_as(x)
                     self._record(f"layer.{i}.moe_out",y)
                     h=h+(y.unsqueeze(-2)*gain).flatten(-2)

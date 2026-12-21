@@ -26,6 +26,7 @@ def parser():
     p.add_argument('--prefill-chunk',type=int,default=32)
     p.add_argument('--page-size',type=int,default=16)
     p.add_argument('--slots',choices=(1,2),type=int,default=2)
+    p.add_argument('--pack-dispatch-indices',action='store_true',help='one bounded research index copy per MoE layer')
     p.add_argument('--no-prefetch',action='store_true')
     p.add_argument('--head-rows',type=int,default=4096)
     p.add_argument('--resident-head-tiles',type=int,default=0,
@@ -89,7 +90,7 @@ def main(argv=None):
         raise ValueError('one slot requires --no-prefetch')
     budget=plan_streaming(cfg,max_context=a.context,page_size=a.page_size,max_prefill=a.prefill_chunk,
                  head_rows=a.head_rows,slots=a.slots,expert_cache_entries=a.expert_cache_entries,resident_head_tiles=a.resident_head_tiles,
-                 prefetch=not a.no_prefetch,host_budget=a.host_budget_mib*MIB,
+                 prefetch=not a.no_prefetch,pack_dispatch_indices=a.pack_dispatch_indices,host_budget=a.host_budget_mib*MIB,
                  pinned_budget=a.pinned_budget_mib*MIB,device_budget=a.device_budget_mib*MIB,
                  workspace_bytes=a.workspace_mib*MIB,safety_bytes=a.safety_mib*MIB)
     meta=preflight_qwen4_text_checkpoint(root,cfg)

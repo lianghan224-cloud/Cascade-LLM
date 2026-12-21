@@ -129,6 +129,9 @@ def load_snapshot(raw,checkpoint,expected_sha,producer,*,source_root=None,export
             variants=[source_files]
             ledger="layer_streaming/qwen4_transfer_ledger.py"
             if (Path(source_root)/ledger).is_file():variants.append(source_files+[ledger])
+            dispatch="layer_streaming/qwen4_dispatch.py"
+            if (Path(source_root)/ledger).is_file() and (Path(source_root)/dispatch).is_file():
+                variants=[source_files+[ledger,dispatch]]
             computed={source_fingerprint(Path(source_root),v) for v in variants}
             if producer not in computed:raise ValueError("source files differ from actual receipt")
             actual_source=producer

@@ -74,7 +74,7 @@ class StreamingBudget:
 
 
 def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
-                   head_rows=4096, slots=2, expert_cache_entries=0, prefetch=True,resident_head_tiles=0,
+                   head_rows=4096, slots=2, expert_cache_entries=0, prefetch=True,resident_head_tiles=0,pack_dispatch_indices=False,
                    host_budget=128*1024**3, pinned_budget=512*MIB,
                    device_budget=24*1024**3, workspace_bytes=1024*MIB,
                    safety_bytes=1024*MIB):
@@ -92,7 +92,8 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
         raise ValueError('invalid prefill/page limits')
     transfer = plan_transfer(config, slots=slots, head_rows=head_rows,
                              max_prefill_tokens=max_prefill,
-                             expert_cache_entries=expert_cache_entries, prefetch=prefetch,resident_head_tiles=resident_head_tiles)
+                             expert_cache_entries=expert_cache_entries, prefetch=prefetch,resident_head_tiles=resident_head_tiles,
+                             pack_dispatch_indices=pack_dispatch_indices)
     weights = qwen4_text_weight_specs(config)
     sizes = {'bfloat16': 2, 'float32': 4, 'int64': 8}
     weight_bytes = sum(prod(shape)*sizes[dtype] for shape,dtype in weights.values())
@@ -127,8 +128,8 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
     # Trace spool keeps at most a single step, including recurrent state and layer outputs.
     trace_step = persistent+max_prefill*c['hc_count']*c['hidden_size']*len(c['layer_types'])*16
     host_required = (weight_bytes+transfer.pinned_bytes+workspace_bytes+safety_bytes+
-                     raw_diagnostic+trace_step)
-    device_required = (transfer.device_slot_bytes+transfer.cache_bytes+transfer.resident_head_bytes+physical+
+                     raw_diagnostic+trace_step+transfer.dispatch_host_scratch_estimate)
+    device_required = (transfer.device_slot_bytes+transfer.dispatch_buffer_bytes+transfer.cache_bytes+transfer.resident_head_bytes+physical+
                        persistent+workspace_bytes+safety_bytes)
     if host_required > host_budget:
         raise ValueError('aggregate host budget insufficient')
@@ -166,6 +167,7 @@ class _StreamingBinding:
         expected=plan_streaming(config,max_context=budget.max_context,page_size=budget.page_size,
                      max_prefill=budget.max_prefill,head_rows=budget.head_rows,slots=t.slots,
                      expert_cache_entries=t.expert_cache_entries,prefetch=t.prefetch,resident_head_tiles=t.resident_head_tiles,
+                     pack_dispatch_indices=t.pack_dispatch_indices,
                      host_budget=budget.host_budget,pinned_budget=budget.pinned_budget,
                      device_budget=budget.device_budget,workspace_bytes=budget.workspace_bytes,
                      safety_bytes=budget.safety_bytes)
