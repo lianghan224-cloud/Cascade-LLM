@@ -1443,6 +1443,9 @@
     "tests/test_qwen4_cache_replay.py": {
       "executable": false
     },
+    "tests/test_qwen4_fixed_head.py": {
+      "executable": false
+    },
     "tests/test_qwen4_physical_state.py": {
       "executable": false
     },
