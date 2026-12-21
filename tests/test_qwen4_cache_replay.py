@@ -71,3 +71,108 @@ class CacheReplayTests(unittest.TestCase):
         self.assertEqual(t["steps"][0]["layers"][0]["ids"][1],[5,4,3,2,1,0,9,8])
         self.assertEqual(r["by_step"][0]["demands"],400);self.assertEqual(r["by_step"][0]["logical"],640)
 
+    def test_route_tensor_contract_and_source_receipt(self):
+        import torch
+        from tools.qwen4_cache_replay import make_trace
+        t=repeat();g=t["geometry"];table={}
+        for j in range(40):
+            table[f"layer.{j}.router_ids"]=torch.tensor([[1,0,2,3,4,6,7,5]])
+            table[f"layer.{j}.router_weights"]=torch.tensor([[0.125]*8],dtype=torch.bfloat16)
+        d=dict(chunks=[1],identity={},positions=[0],input_ids=[3],forced_continuation=[])
+        receipt=make_trace(d,[table],g,{"kind":"synthetic"})
+        self.assertEqual(receipt["steps"][0]["layers"][0]["ids"][0],[1,0,2,3,4,6,7,5])
+        pairs=list(table.items())+[(next(iter(table)),next(iter(table.values())))]
+        with self.assertRaises(ValueError):make_trace(d,[pairs],g,{})
+        wrong=table.copy();wrong["layer.0.router_ids"]=wrong["layer.0.router_ids"].float()
+        with self.assertRaises(ValueError):make_trace(d,[wrong],g,{})
+        wrong=table.copy();wrong["layer.0.router_weights"]=torch.tensor([[float('nan')]*8])
+        with self.assertRaises(ValueError):make_trace(d,[wrong],g,{})
+
+    def test_holdout_prompt_leak_is_rejected(self):
+        from tools.analyze_qwen4_cache_corpus import corpus_analysis
+        import tempfile
+        from pathlib import Path
+        fake=[dict(name=str(i),split=split,domain="en",trace=repeat()) for i,split in enumerate(("train","holdout"))]
+        with tempfile.TemporaryDirectory() as d,self.assertRaisesRegex(ValueError,"prompt leak"):
+            corpus_analysis(fake,Path(d)/"res")
+
+    def test_snapshot_fails_before_trusting_claimed_source_or_checkpoint(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import torch
+        from tools.qwen4_cache_replay import load_snapshot
+        from tools.qwen4_artifact_identity import sha256
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);raw=root/"ref.pt";exporter=root/"export.py";exporter.write_text("test")
+            torch.save(dict(identity={"config.json":"hash"},provenance=dict(oracle="HF eager CPU",
+                torch="2.8.0+cpu",dtype="bfloat16",transformers="5.27.0")),raw)
+            with self.assertRaisesRegex(ValueError,"snapshot digest"):
+                load_snapshot(raw,root,"wrong","x")
+            with patch("tools.qwen4_artifact_identity.checkpoint_identity",return_value={}):
+                with self.assertRaisesRegex(ValueError,"checkpoint receipt"):
+                    load_snapshot(raw,root,sha256(raw),"x")
+            with patch("tools.qwen4_artifact_identity.checkpoint_identity",return_value={"config.json":"hash"}):
+                with self.assertRaisesRegex(ValueError,"historical raw"):
+                    load_snapshot(raw,root,sha256(raw),sha256(exporter),exporter_file=exporter)
+
+    def test_sim_source_root_preserves_observed_file_digests(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import torch
+        from tools.qwen4_cache_replay import load_snapshot
+        from tools.qwen4_artifact_identity import sha256
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);raw=root/"raw.pt";step=root/"trace_step_0000.pt";h="0"*64
+            torch.save({},step)
+            info=dict(producer="cascade.qwen4",mode="cpu_simulation",device="sim",source_sha256=h,
+                      runner="tools/qwen4_streaming_research.py")
+            torch.save(dict(identity={},chunks=[1],provenance=info,trace_digests={step.name:sha256(step)},
+                            trace_layer_types=["linear_attention"],trace_scope="full",sampling="teacher_forced_direct_same_binding"),raw)
+            (root/"config.json").write_text('{"text_config":{"layer_types":["linear_attention"]}}')
+            import json
+            report=root/"report.json";report.write_text(json.dumps(dict(raw_sha256=sha256(raw),identity={},provenance=info,
+                                                                     budget=dict(transfer=dict(head_rows=7)))))
+            with patch("tools.qwen4_artifact_identity.checkpoint_identity",return_value={}), \
+                    patch("tools.qwen4_artifact_identity.source_fingerprint",return_value=h), \
+                    patch("tools.qwen4_cache_replay.geometry",return_value={}), \
+                    patch("tools.qwen4_cache_replay.make_trace",side_effect=lambda a,b,c,p:p):
+                prov=load_snapshot(raw,root,sha256(raw),h,source_root=root,report_sha=sha256(report))
+                self.assertEqual(prov["files"],{raw.name:sha256(raw),step.name:sha256(step),report.name:sha256(report)})
+
+    def test_partial_head_tile_and_single_step_break_even(self):
+        t=repeat();t["geometry"].update(head_bytes=350,tile_bytes=100)
+        t["steps"]=t["steps"][:1];t.update(chunks=[1],forced=[],positions=[0])
+        t["sha256"]=digest({k:v for k,v in t.items() if k!="sha256"})
+        r=replay(t,4,"fixed_head_tiles")
+        self.assertEqual(r["fixed_groups_selected"],4);self.assertEqual(r["init_fixed_bytes"],350)
+        self.assertEqual(r["saved_h2d_bytes"],0);self.assertIsNone(r["fixed_positive_saving_step"])
+        self.assertEqual(r["planned_pack_submissions"],320+41+4)
+        self.assertEqual(replay(t,3,"fixed_head_tiles")["init_fixed_bytes"],300)
+
+    def test_ledger_rejects_reordered_access_or_wrong_bytes(self):
+        from tools.verify_qwen4_cache_ledger import compare
+        t=repeat();receipt=[];replay(t,0,"off",group_sink=receipt)
+        for row in receipt:row.update(kind="route_group",run_id="tiny",request_id=11,
+            expert_bytes=100,logical_expert_bytes=800,unique_expert_bytes=800,hit_bytes=0,miss_bytes=800)
+        self.assertEqual(compare(t,receipt,0)["groups"],80)
+        receipt[0]["miss_expert_ids"].reverse()
+        with self.assertRaises(ValueError):compare(t,receipt,0)
+        receipt[0]["miss_expert_ids"].reverse();receipt[0]["miss_bytes"]-=1
+        with self.assertRaises(ValueError):compare(t,receipt,0)
+    def test_incomplete_or_repartitioned_corpus_no_ranking(self):
+        from tools.analyze_qwen4_cache_corpus import check_complete
+        cases=[dict(split=s,domain=d) for s in ("train","holdout") for d in ("zh","en","code") for _ in range(2)]
+        check_complete(cases)
+        for x in (cases[:-1],cases[6:]+cases[:6],[dict(split="train",domain="zh")]*12):
+            with self.assertRaises(ValueError):check_complete(x)
+
+    def test_multitoken_forced_direct_not_greedy_scheduler(self):
+        t=repeat();t["chunks"]=[1,2];t["positions"]=[0,1,2];t["forced"]=[4,6]
+        for layer in t["steps"][1]["layers"]:layer["ids"].append(list(range(8)))
+        def reseal():
+            t["sha256"]=digest({k:v for k,v in t.items() if k!="sha256"})
+        reseal();self.assertEqual(replay(t,320,"global_lru")["by_phase"]["decode"]["logical"],640)
+        t.update(forced=[],generated=[4,6,7],trajectory="natural_greedy");reseal()
+        with self.assertRaises(ValueError):validate(t)
