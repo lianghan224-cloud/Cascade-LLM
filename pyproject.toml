@@ -42,3 +42,4 @@ exclude = ["layer_streaming.experimental*"]
 
 [tool.setuptools.package-data]
 layer_streaming = ["py.typed"]
+tools = ["pr6a_capture_manifest.json"]

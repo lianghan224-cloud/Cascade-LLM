@@ -26,8 +26,11 @@ def parser():
     p.add_argument('--prefill-chunk',type=int,default=32)
     p.add_argument('--page-size',type=int,default=16)
     p.add_argument('--slots',choices=(1,2),type=int,default=2)
+    p.add_argument('--pack-dispatch-indices',action='store_true',help='one bounded research index copy per MoE layer')
     p.add_argument('--no-prefetch',action='store_true')
     p.add_argument('--head-rows',type=int,default=4096)
+    p.add_argument('--resident-head-tiles',type=int,default=0,
+                   help='opt in to a fixed prefix of existing LM head tiles; zero disables')
     p.add_argument('--expert-cache-entries',type=int,default=0)
     p.add_argument('--host-budget-mib',type=int,default=131072)
     p.add_argument('--pinned-budget-mib',type=int,default=512)
@@ -35,6 +38,7 @@ def parser():
     p.add_argument('--workspace-mib',type=int,default=1024)
     p.add_argument('--safety-mib',type=int,default=1024)
     p.add_argument('--trace',action='store_true',help='capture layer diagnostics, not performance mode')
+    p.add_argument('--transfer-ledger', action='store_true', help='attribute transfer payloads; timing retains aggregates only')
     p.add_argument('--timing', action='store_true', help='clean greedy scheduler timing; no raw logits or trace')
     return p
 
@@ -51,6 +55,8 @@ def main(argv=None):
     a=parser().parse_args(argv)
     if a.timing and (a.plan_only or a.trace or a.forced_continuation is not None or a.chunks):
         raise ValueError('--timing requires untraced free-running generation')
+    if a.transfer_ledger and a.plan_only:
+        raise ValueError('--transfer-ledger requires an executed request')
     process_start=time.perf_counter()
     import torch
     from layer_streaming.qwen4_text_weights import Qwen4TextTensorStore,preflight_qwen4_text_checkpoint
@@ -83,8 +89,8 @@ def main(argv=None):
     if a.slots==1 and not a.no_prefetch:
         raise ValueError('one slot requires --no-prefetch')
     budget=plan_streaming(cfg,max_context=a.context,page_size=a.page_size,max_prefill=a.prefill_chunk,
-                 head_rows=a.head_rows,slots=a.slots,expert_cache_entries=a.expert_cache_entries,
-                 prefetch=not a.no_prefetch,host_budget=a.host_budget_mib*MIB,
+                 head_rows=a.head_rows,slots=a.slots,expert_cache_entries=a.expert_cache_entries,resident_head_tiles=a.resident_head_tiles,
+                 prefetch=not a.no_prefetch,pack_dispatch_indices=a.pack_dispatch_indices,host_budget=a.host_budget_mib*MIB,
                  pinned_budget=a.pinned_budget_mib*MIB,device_budget=a.device_budget_mib*MIB,
                  workspace_bytes=a.workspace_mib*MIB,safety_bytes=a.safety_mib*MIB)
     meta=preflight_qwen4_text_checkpoint(root,cfg)
@@ -110,8 +116,7 @@ def main(argv=None):
     available=next(int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines()
                    if line.startswith('MemAvailable:'))
     report['host_memavailable_bytes']=available
-    if available<budget.host_required:
-        raise ValueError('available host memory below conservative declared budget')
+    report['admitted_host_required_bytes']=budget.check_host_capacity(simulate=a.simulate, available=available)
     # No device inquiry in the plan or simulation branch.
     if a.cuda:
         require_cuda_research_build()
@@ -162,6 +167,10 @@ def main(argv=None):
         with Qwen4TextTensorStore(root,cfg) as store:
             binding=binding_cls(cfg,store,budget,device=device,top_k=min(10,c['vocab_size']),
                                trace=trace if a.trace else None,logits_sink=None if a.timing else record)
+            if a.transfer_ledger:
+                from layer_streaming.qwen4_transfer_ledger import TransferLedger
+                binding._transport.ledger=TransferLedger(binding._transport.mode,output=a.output,
+                                                         detail=not a.timing)
             if a.forced_continuation is not None:
                 # Same executor, page transactions and completion proofs as scheduler.
                 # Teacher forcing alone bypasses scheduler sampling, reported explicitly.
@@ -177,6 +186,8 @@ def main(argv=None):
                     sequence.extend([t] for t in suffix)
                 for span in sequence:
                     start=st.sequence_length
+                    item.transfer_phase=('prefill' if start+len(span)<=len(ids) else
+                                         'decode' if start>=len(ids) else 'mixed')
                     binding.run_hybrid_work_item([item],[span],[tuple(range(start,start+len(span)))])
                 binding.release(st)
                 binding.close()
@@ -210,8 +221,17 @@ def main(argv=None):
                 report['sampling']='greedy_scheduler_B1'
             report['resources']=binding.coordinator.snapshot()
             report['physical_pages']=binding.pool.snapshot()
+            if binding._transport.ledger is not None:
+                report['transfer_ledger']=binding._transport.ledger.summary()
             report['transfer_counters']=dict(binding._transport.counters)
             report['transfer_by_layer']={str(k):dict(v) for k,v in binding._transport.by_layer.items()}
+        if budget.transfer.resident_head_tiles:
+            report['head_residency']=binding._transport.head_snapshot()
+        if binding._transport.ledger is not None:
+            binding._transport.ledger.require_valid()
+            if not a.timing:
+                report["transfer_artifacts_sha256"]={name:sha256(a.output/name)
+                    for name in ("transfers.jsonl","bytes_by_step.csv")}
         if checkpoint_identity(root)!=identity:
             raise RuntimeError('checkpoint identity changed during execution')
         if a.timing:
@@ -258,6 +278,11 @@ def main(argv=None):
     except BaseException as exc:
         report['error']=repr(exc)
         if binding is not None:
+            if budget.transfer.resident_head_tiles:
+                report['head_residency']=binding._transport.head_snapshot()
+            if binding._transport.ledger is not None:
+                report['transfer_ledger']=binding._transport.ledger.summary()
+            report['transfer_counters']=dict(binding._transport.counters)
             report['resources']=binding.coordinator.snapshot()
             report['physical_pages']=binding.pool.snapshot()
         _write_json(a.output/'failed.json',report)

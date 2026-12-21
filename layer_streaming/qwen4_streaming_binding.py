@@ -50,6 +50,20 @@ class StreamingBudget:
     safety_bytes: int
     config_identity: str
 
+    @property
+    def simulation_host_required(self):
+        # Host staging and pack scratch are already counted in host_required.
+        # In simulation only, both optional device slabs allocate separate host storage.
+        return self.host_required+self.transfer.resident_head_bytes+self.transfer.dispatch_buffer_bytes
+
+    def check_host_capacity(self, *, simulate, available=None):
+        required=self.simulation_host_required if simulate else self.host_required
+        limit=self.host_budget if available is None else min(self.host_budget,available)
+        if required>limit:
+            label='simulation resident host budget' if simulate else 'host budget'
+            raise ValueError(f'{label} insufficient: required {required}, available {limit}')
+        return required
+
     def as_dict(self):
         return {
             'status': 'GPU_NOT_RUN',
@@ -63,6 +77,8 @@ class StreamingBudget:
             'workspace_allowance_bytes': self.workspace_bytes,
             'workspace_is_measured': False,
             'host_budget_bytes': self.host_budget, 'host_required_bytes': self.host_required,
+            **({'simulation_host_required_bytes':self.simulation_host_required}
+               if self.transfer.pack_dispatch_indices or self.transfer.resident_head_bytes else {}),
             'raw_diagnostic_host_allowance_bytes':self.raw_diagnostic_bytes,
             'trace_step_host_allowance_bytes':self.trace_step_bytes,
             'pinned_budget_bytes': self.pinned_budget,
@@ -74,7 +90,7 @@ class StreamingBudget:
 
 
 def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
-                   head_rows=4096, slots=2, expert_cache_entries=0, prefetch=True,
+                   head_rows=4096, slots=2, expert_cache_entries=0, prefetch=True,resident_head_tiles=0,pack_dispatch_indices=False,
                    host_budget=128*1024**3, pinned_budget=512*MIB,
                    device_budget=24*1024**3, workspace_bytes=1024*MIB,
                    safety_bytes=1024*MIB):
@@ -92,7 +108,8 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
         raise ValueError('invalid prefill/page limits')
     transfer = plan_transfer(config, slots=slots, head_rows=head_rows,
                              max_prefill_tokens=max_prefill,
-                             expert_cache_entries=expert_cache_entries, prefetch=prefetch)
+                             expert_cache_entries=expert_cache_entries, prefetch=prefetch,resident_head_tiles=resident_head_tiles,
+                             pack_dispatch_indices=pack_dispatch_indices)
     weights = qwen4_text_weight_specs(config)
     sizes = {'bfloat16': 2, 'float32': 4, 'int64': 8}
     weight_bytes = sum(prod(shape)*sizes[dtype] for shape,dtype in weights.values())
@@ -127,13 +144,13 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
     # Trace spool keeps at most a single step, including recurrent state and layer outputs.
     trace_step = persistent+max_prefill*c['hc_count']*c['hidden_size']*len(c['layer_types'])*16
     host_required = (weight_bytes+transfer.pinned_bytes+workspace_bytes+safety_bytes+
-                     raw_diagnostic+trace_step)
-    device_required = (transfer.device_slot_bytes+transfer.cache_bytes+physical+
+                     raw_diagnostic+trace_step+transfer.dispatch_host_scratch_estimate)
+    device_required = (transfer.device_slot_bytes+transfer.dispatch_buffer_bytes+transfer.cache_bytes+transfer.resident_head_bytes+physical+
                        persistent+workspace_bytes+safety_bytes)
     if host_required > host_budget:
         raise ValueError('aggregate host budget insufficient')
     if device_required > device_budget:
-        raise ValueError('aggregate device budget insufficient')
+        raise ValueError(f'aggregate device budget insufficient: required {device_required}, available {device_budget}')
     return StreamingBudget(max_context,page_size,pages,max_prefill,head_rows,weight_bytes,
                            physical,specs,tuple(sorted(state.items())),transfer,
                            workspace_min,workspace_bytes,host_budget,pinned_budget,device_budget,
@@ -165,12 +182,14 @@ class _StreamingBinding:
         t=budget.transfer
         expected=plan_streaming(config,max_context=budget.max_context,page_size=budget.page_size,
                      max_prefill=budget.max_prefill,head_rows=budget.head_rows,slots=t.slots,
-                     expert_cache_entries=t.expert_cache_entries,prefetch=t.prefetch,
+                     expert_cache_entries=t.expert_cache_entries,prefetch=t.prefetch,resident_head_tiles=t.resident_head_tiles,
+                     pack_dispatch_indices=t.pack_dispatch_indices,
                      host_budget=budget.host_budget,pinned_budget=budget.pinned_budget,
                      device_budget=budget.device_budget,workspace_bytes=budget.workspace_bytes,
                      safety_bytes=budget.safety_bytes)
         if expected != budget:
             raise ValueError('research budget does not match recomputed geometry')
+        budget.check_host_capacity(simulate=self._mode=='sim')
         if not 1 <= top_k <= c['vocab_size'] or type(top_k) is not int:
             raise ValueError('invalid research sampling top_k')
         if self._mode == 'cuda':
@@ -293,6 +312,8 @@ class _StreamingBinding:
             self.coordinator.abort_staged(step)
             raise
         submitted=False
+        tracked=False
+        ledger=self._transport.ledger
         logits=payload=done=None
         result=[]
         def finish():
@@ -306,16 +327,28 @@ class _StreamingBinding:
             self._executor.synchronize()
         try:
             # From this point even a failed enqueue may have submitted operations.
+            if ledger is not None:
+                if hasattr(item,'prefill_cursor') and hasattr(item,'prompt'):
+                    phase='prefill' if item.prefill_cursor<len(item.prompt) else 'decode'
+                else:
+                    phase=getattr(item,'transfer_phase','unspecified')
+                ledger.begin(item.request_id,phase,pos,len(tokens[0]))
+                tracked=True
             self.coordinator.mark_submitted(step)
             submitted=True
             txn.mark_submitted()
             logits,payload,done=self._executor.step(ids,position=pos,previous_state=old or {},pages=txn)
             self.coordinator.publish(step,payload,wait=lambda:txn.commit(wait=finish))
         except BaseException as error:
+            if tracked:
+                try: ledger.finish(False)
+                except Exception as ledger_error:
+                    if hasattr(error,'add_note'): error.add_note('transfer evidence: '+str(ledger_error))
             if not submitted:
                 txn.abort()
                 self.coordinator.abort_staged(step)
             else:
+                if self.budget.transfer.resident_head_tiles: self._transport.quarantined=True
                 refs=(txn,logits,payload,done,self._executor)
                 self._quarantined.append(refs)
                 try:
@@ -325,6 +358,7 @@ class _StreamingBinding:
                 if not self.coordinator.snapshot()['quarantined']:
                     self.coordinator.quarantine(step,error,*refs)
             raise
+        if tracked: ledger.finish(True)
         return {item.request_id:result[0]}
 
     def close(self):

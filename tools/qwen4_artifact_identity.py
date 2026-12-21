@@ -45,6 +45,7 @@ def qwen4_source_fingerprint(runner):
     root = Path(__file__).resolve().parents[1]
     files = [runner, "tools/qwen4_artifact_identity.py",
              "layer_streaming/qwen4_streaming.py", "layer_streaming/qwen4_transfer.py",
+             "layer_streaming/qwen4_transfer_ledger.py", "layer_streaming/qwen4_dispatch.py",
              "layer_streaming/qwen4_text_weights.py", "layer_streaming/qwen4_text_cpu.py",
              "layer_streaming/qwen4_paged_state.py", "layer_streaming/state_resources.py",
              "layer_streaming/qwen4_streaming_binding.py", "layer_streaming/entry_binding.py", "layer_streaming/backend_plan.py",

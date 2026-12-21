@@ -33,7 +33,7 @@ From sealed source with installed project dependencies (no downloads):
 export CUDA_VISIBLE_DEVICES=-1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1
 out=$(mktemp -d "$HOME/cascade-results/n0n6.XXXXXXXX")
-for p in basic paged_correctness dense_fake lifecycle deployment alpha_service kv_retirement no_gpu_research backend_plan; do
+for p in basic paged_correctness dense_fake lifecycle deployment alpha_service kv_retirement no_gpu_research backend_plan model_compat backend_optimization; do
   python tools/run_cpu_profile.py --profile "$p" --output "$out/$p"
 done
 python deployment/docker/source_integrity.py verify --root .
@@ -97,7 +97,7 @@ treat CPU and GPU reference arithmetic as interchangeable.
 for model in llama qwen3 olmoe; do
   CUDA_VISIBLE_DEVICES=-1 $OLD_PY -m tools.research_old_model_replay --model "$model" --models-root "$MODELS" --plan-only --output "$OUT/g1-plan-$model"
   $OLD_PY -m tools.research_old_model_replay --model "$model" --models-root "$MODELS" --reference-only --reference-gpu --reference-attn sdpa --output "$OUT/g1-hf-$model"
-  $OLD_PY -m tools.research_old_model_replay --model "$model" --models-root "$MODELS" --cuda-execute --reference "$OUT/g1-hf-$model/hf_reference.pt" --output "$OUT/g1-$model"
+  $OLD_PY -m tools.research_old_model_replay --model "$model" --models-root "$MODELS" --cuda-execute --reference-attn sdpa --reference "$OUT/g1-hf-$model/hf_reference.pt" --output "$OUT/g1-$model"
 done
 ```
 Llama requires actual width 2 long, Qwen3 widths 2 and 4, OLMoE width 2.

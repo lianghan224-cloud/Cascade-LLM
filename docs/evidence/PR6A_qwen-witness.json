@@ -1,0 +1,48 @@
+{
+  "scope": "REAL_CONFIG_SYNTHETIC_PROJECTIONS",
+  "historical_raw": "BLOCKED_FIXTURE",
+  "config_sha256": "f7c4eadfbbf522470667b797a3c89be2524832d2d599797248dc304fff447c30",
+  "torch": "2.4.1+cu121",
+  "seed": 202,
+  "origin": "synthetic single-ULP at index 18",
+  "original_bits": "0x3ca8398b",
+  "perturbed_bits": "0x3ca8398a",
+  "changed_coefficient_positions": [
+    459,
+    850,
+    918,
+    1451,
+    1652,
+    1836,
+    1911
+  ],
+  "activations": {
+    "q": {
+      "shape": [
+        4,
+        2048,
+        128
+      ],
+      "unequal": 8,
+      "first_diff": [
+        0,
+        918,
+        82
+      ]
+    },
+    "k": {
+      "shape": [
+        2,
+        2048,
+        128
+      ],
+      "unequal": 4,
+      "first_diff": [
+        0,
+        850,
+        18
+      ]
+    }
+  },
+  "gpu": "NOT_RUN"
+}
