@@ -94,3 +94,39 @@ class EntryMatrix(unittest.TestCase):
         self.assertTrue(e.closed)
         self.assertNotIn(e,e._quarantined)
         fence.assert_called_once()
+
+
+    def test_bitwise_gate_rejects_actual_packed_ulp_under_hf_gate(self):
+        # A self-generated reference here is deliberate: this is a targeted gate
+        # negative test, NOT the independent HF qualification run.
+        import contextlib, io, torch
+        from safetensors.torch import save_file
+        from layer_streaming.moe.research import TinyQwen3MoeReference
+        from tests.qwen3_moe_oracle import PROMPTS, CONT, verify
+        with TemporaryDirectory() as d:
+            root=Path(d); fixture(root); reference={}
+            for r,prompt in enumerate(PROMPTS):
+                def obs(l,k,x):
+                    reference[f"{r}.{t}.{l}.{k}"]=x.detach().reshape(-1,x.shape[-1]).contiguous().clone()
+                with TinyQwen3MoeReference(root,observer=obs) as model:
+                    for t,ids in enumerate([prompt]+[[v] for v in CONT[r]]):
+                        reference[f"{r}.{t}.logits"]=model.step({r:ids})[r].float().clone()
+            save_file(reference,str(root/"oracle.safetensors"))
+            original=TinyQwen3MoeReference.step
+            def changed(self,rows):
+                out=original(self,rows)
+                if len(rows)>1:
+                    key=next(iter(rows)); row=out[key][0]; ix=int(row.argmin())
+                    out[key]=out[key].clone()
+                    new=torch.nextafter(row[ix],torch.full_like(row[ix], -float("inf")))
+                    selftest.assertNotEqual(float(row[ix]),float(new))
+                    out[key][0,ix]=new
+                return out
+            selftest=self; transcript=io.StringIO()
+            with patch.object(TinyQwen3MoeReference,"step",changed), contextlib.redirect_stdout(transcript):
+                with self.assertRaisesRegex(ValueError,"strict CPU reference"): verify(root,"tiny_cpu_eager_bf16_reference")
+            import json
+            stats=json.loads(transcript.getvalue())["results"]
+            self.assertEqual(stats["b2.logits"]["violations"],0)
+            self.assertEqual(stats["b2.logits"]["top10_order_mismatches"],0)
+            self.assertGreater(stats["b2_vs_b1"]["bit_mismatches"],0)
