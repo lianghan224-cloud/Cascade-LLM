@@ -54,6 +54,16 @@ class EntryMatrix(unittest.TestCase):
             self.assertIs(b.factory(),Qwen3MoeResearchStreamingEngine)
             self.assertEqual(rep["gpu_acceptance"],"GPU_NOT_RUN")
             self.assertEqual(rep["max_requests"],1)
+            from layer_streaming.moe.research_b1 import verify_dispatch
+            rec=dict(engine=REFERENCE,status="completed",fallback_reason=None,count=4)
+            data=dict(provider_fallback_count=0,actual_attention_execution_summary=dict(
+                total_calls=4,failed_calls=0,fallback_calls=0,pending_calls=0,unresolved_error_calls=0,
+                executions=[rec]))
+            self.assertEqual(verify_dispatch(data,4)["total_calls"],4)
+            for changes in ({"engine":"different"},{"status":"submitted"},{"fallback_reason":"not configured"},{"count":3}):
+                wrong=dict(data,actual_attention_execution_summary=dict(data["actual_attention_execution_summary"],
+                           executions=[dict(rec,**changes)]))
+                with self.assertRaises(ValueError): verify_dispatch(wrong,4)
             self.assertGreater(rep["budget"]["gpu_attention_workspace_bytes"],
                                build(replace(lim,prefill=3))[-1]["budget"]["gpu_attention_workspace_bytes"])
             for ch in (dict(prefill=2),dict(context=3),dict(host_bytes=4),dict(pinned_bytes=1),dict(gpu_bytes=4)):

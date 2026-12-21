@@ -52,7 +52,7 @@ def prepare(checkpoint, tokens, continuation, limits, prefill_backend, decode_ba
     shape = {k: list(s) for k,_,s in adapter._attention_shapes(g)}
     report = dict(family=binding.spec.model_type, executor=binding.executor, max_requests=1,
                   inputs={"prompt":list(tokens),"forced":list(continuation)},
-                  device="cuda:0", precision="BF16", fallback=False,
+                  device="cuda:0", precision="BF16", allow_fallback=False,
                   prefill=prefill_backend, decode=decode_backend, geometry=shape,
                   heads=[g.num_attention_heads,g.num_key_value_heads,g.head_dim],
                   experts=sidecar.moe_config.num_experts, top_k=sidecar.moe_config.experts_per_token,
@@ -60,6 +60,22 @@ def prepare(checkpoint, tokens, continuation, limits, prefill_backend, decode_ba
                   limits=asdict(limits), budget=budget.as_dict(), weight_bytes=plan.host_arena_bytes,
                   checkpoint_headers="NOT_CHECKED" if config_only else "PASS",gpu_acceptance="GPU_NOT_RUN", production=False)
     return binding, config, policy, budgets, report
+
+
+def verify_dispatch(stats, expected):
+    summary = stats.get("actual_attention_execution_summary")
+    if not isinstance(summary,dict):
+        raise ValueError("actual Attention completion ledger is missing")
+    records=summary.get("executions",())
+    if (not records or summary.get("total_calls") != expected
+            or any(summary.get(key) != 0 for key in
+                   ("failed_calls","fallback_calls","pending_calls","unresolved_error_calls"))
+            or stats.get("provider_fallback_count") != 0
+            or sum(r["count"] for r in records) != expected
+            or any(r.get("engine") != REFERENCE or r.get("status") != "completed"
+                   or r.get("fallback_reason") is not None for r in records)):
+        raise ValueError("private B1 Attention route missing, changed or unconfirmed")
+    return summary
 
 
 def execute(checkpoint, tokens, forced, prepared, output):
@@ -108,10 +124,13 @@ def execute(checkpoint, tokens, forced, prepared, output):
                 if set(rows) != expected | {"logits"}:
                     raise RuntimeError("incomplete or unexpected layer observations")
                 save_file(rows, str(output/f"step-{step:03}.safetensors"))
+        torch.cuda.synchronize(device)
+        actual_attention = verify_dispatch(engine.executor._owned_kv_manager.profile_stats(),
+                                           config.num_hidden_layers*(1+len(forced)))
     if checkpoint_identity(checkpoint) != identity:
         raise RuntimeError("checkpoint changed during execution; evidence not comparable")
     (output/"completed.json").write_text(json.dumps({"checkpoint_sha256":identity,
-        "inputs":report["inputs"],"layers":config.num_hidden_layers,"vocab_size":config.vocab_size,
+        "inputs":report["inputs"],"actual_attention":actual_attention,"layers":config.num_hidden_layers,"vocab_size":config.vocab_size,
         "tokenizer_usage":"fixed input IDs, no template","steps":1+len(forced),
         "rows":len(tokens)+len(forced),"gpu_execution":"completed","hf_numerical_acceptance":"NOT_COMPARED",
         "production":False}, indent=2))
