@@ -1,0 +1,466 @@
+"""B1 standalone Generic Decode research witness. No production route changes."""
+import argparse
+from contextlib import ExitStack, nullcontext
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = {
+    "llama": ("Llama-3.1-8B-Instruct", 32, 32, 8, 128256),
+    "olmoe": ("OLMoE-1B-7B-0924", 16, 16, 16, 50304),
+    "qwen3": ("Qwen3-8B", 36, 32, 8, 151936),
+}
+HISTORY = {"llama": ([128000, 9906], [11]), "olmoe": ([12092], [13])}
+GENERIC = "generic_cuda"
+MANIFEST = ROOT / "docs/evidence/PR6A_checkpoint-hashes.txt"
+
+
+def digest(path):
+    with Path(path).open("rb") as f:
+        h=hashlib.sha256()
+        for b in iter(lambda:f.read(1<<20), b""): h.update(b)
+    return h.hexdigest()
+
+
+def dump(path, obj):
+    path.write_text(json.dumps(obj,indent=2,sort_keys=True,allow_nan=False)+"\n")
+
+
+def case_for(model, mode, count, path=None):
+    vocab = PROFILES[model][-1]
+    if mode not in ("greedy","forced") or type(count) is not int or not 2<=count<=64:
+        raise ValueError("incorrect trajectory mode or generation length")
+    if path is None:
+        if model not in HISTORY:
+            raise ValueError("Qwen3 original input unavailable; supply --case as new witness")
+        prompt,forced=HISTORY[model]
+        raw={"prompt":prompt,"forced":forced}
+    else:
+        raw=json.loads(Path(path).read_text())
+    if not isinstance(raw,dict) or set(raw)-{"prompt","forced","eos_ids","max_tv","max_logprob_error"}:
+        raise ValueError("unknown case schema")
+    def ids(key):
+        x=raw.get(key,[])
+        if not isinstance(x,list) or any(type(i) is not int or not 0<=i<vocab for i in x):
+            raise ValueError("invalid "+key)
+        return x
+    prompt,forced,eos=ids("prompt"),ids("forced"),ids("eos_ids")
+    if not prompt or (mode=="forced" and not forced) or len(prompt)+(len(forced) if mode=="forced" else count-1)>2112:
+        raise ValueError("invalid B1 prompt or continuation")
+    gates={k:raw[k] for k in ("max_tv","max_logprob_error") if k in raw}
+    if any(type(v) not in (float,int) or not math.isfinite(v) or v<0 for v in gates.values()):
+        raise ValueError("invalid frozen auxiliary gate")
+    return dict(model=model,mode=mode,prompt=prompt,forced=forced if mode=="forced" else [],
+                greedy_steps=count if mode=="greedy" else None,eos_ids=eos,extra_gates=gates,
+                source="new_supplied_ids" if path is not None else "historical_input_ids_new_run",
+                case_sha256=digest(path) if path is not None else None)
+
+
+def checkpoint(p, model, verify):
+    name,n,q,k,v = PROFILES[model]
+    expected={}
+    for line in MANIFEST.read_text().splitlines():
+        h,s=line.split()
+        folder,filename=s.split("/")
+        if folder==name: expected[filename]=h
+    metadata={"config.json","model.safetensors.index.json"}
+    cfg=json.loads((p/"config.json").read_text())
+    shards=set(json.loads((p/"model.safetensors.index.json").read_text())["weight_map"].values())
+    if shards|metadata != set(expected):
+        raise ValueError("unexpected checkpoint shard inventory")
+    actual={s:digest(p/s) for s in sorted(expected if verify else metadata)}
+    if any(expected[s]!=h for s,h in actual.items()):
+        raise ValueError("checkpoint differs from frozen SHA manifest")
+    if (cfg["model_type"],cfg["num_hidden_layers"],cfg["num_attention_heads"],cfg["num_key_value_heads"],cfg["vocab_size"])!=(model,n,q,k,v):
+        raise ValueError("checkpoint geometry differs from frozen profile")
+    def stamps():
+        return {s:((p/s).stat().st_ino,(p/s).stat().st_size,(p/s).stat().st_mtime_ns) for s in expected}
+    return actual, stamps
+
+
+def trajectory(case,vocab,step):
+    import torch
+    rows,logs,tokens=[],[],[]
+    chunk=list(case["prompt"])
+    count=1+len(case["forced"]) if case["mode"]=="forced" else case["greedy_steps"]
+    used=0
+    for i in range(count):
+        t=step(i,list(chunk),used+len(chunk)).detach().to(device="cpu",dtype=torch.float32)
+        if t.shape!=(1,len(chunk),vocab) or not bool(t.isfinite().all()):
+            raise ValueError("missing or nonfinite full-vocabulary rows")
+        t=t[0].contiguous()
+        pred=int(t[-1].argmax())
+        rows.append(t.clone())
+        logs.append(dict(index=i,phase="decode" if i else "prefill",input_ids=list(chunk),
+                         start=used,stop=used+len(chunk),prediction=pred))
+        used+=len(chunk)
+        if case["mode"]=="greedy":
+            tokens.append(pred)
+            if pred in case["eos_ids"]: break
+            chunk=[pred]
+        elif i<len(case["forced"]): chunk=[case["forced"][i]]
+    return torch.cat(rows),logs,tokens
+
+
+def row_gates(x,y,extra):
+    import torch
+    if x.ndim!=2 or y.shape!=x.shape or x.shape[0]<1 or x.shape[1]<10:
+        raise ValueError("incomplete logits")
+    if x.dtype!=torch.float32 or y.dtype!=torch.float32 or not (x.isfinite().all() and y.isfinite().all()):
+        raise ValueError("invalid lossless comparison rows")
+    records=[]
+    for i,(a,b) in enumerate(zip(x,y)):
+        d=(a-b).abs()
+        unequal=d.ne(0).nonzero().flatten()
+        fails=(d>.05+.05*b.abs()).nonzero().flatten()
+        native=torch.equal(a.topk(10).indices,b.topk(10).indices)
+        stable=torch.equal(a.argsort(descending=True,stable=True)[:10],b.argsort(descending=True,stable=True)[:10])
+        greedy=int(a.argmax())==int(b.argmax())
+        la,lb=a.double().log_softmax(0),b.double().log_softmax(0)
+        tv=float((la.exp()-lb.exp()).abs().sum()*.5)
+        lp=float((la-lb).abs().max())
+        records.append(dict(row=i,unequal=unequal.numel(),first_unequal=int(unequal[0]) if unequal.numel() else None,
+                            outside=fails.numel(),first_outside=int(fails[0]) if fails.numel() else None,
+                            max_abs=float(d.max()),ordered_top10=native,stable_ordered_top10=stable,
+                            greedy_equal=greedy,total_variation=tv,max_logprob_error=lp,
+                            ok=not fails.numel() and native and stable and greedy and
+                            tv<=extra.get("max_tv",math.inf) and lp<=extra.get("max_logprob_error",math.inf)))
+    return records
+
+
+def gpu(torch):
+    if not os.environ.get("CUDA_VISIBLE_DEVICES","").isdecimal():
+        raise ValueError("bind exactly one allocated GPU in CUDA_VISIBLE_DEVICES")
+    if str(torch.__version__)!="2.4.1+cu121" or torch.version.cuda!="12.1":
+        raise ValueError("baseline requires Torch 2.4.1+cu121")
+    if torch.cuda.device_count()!=1 or torch.cuda.get_device_capability(0)!=(8,6):
+        raise ValueError("required one visible SM86")
+    torch.cuda.set_device(0)
+    return torch.device("cuda:0")
+
+def hf_capture(torch, device, case, checkpoint_dir, traces, provenance):
+    import inspect
+    import transformers
+    from transformers import AutoModelForCausalLM
+    # Single CPU-only PyTorch build cannot discover or initialize any GPU, even in dependency loaders.
+    if device.type=="cpu" and torch.version.cuda is not None:
+        raise ValueError("HF CPU reference requires CPU-only Torch build (no accelerator probes)")
+    model=AutoModelForCausalLM.from_pretrained(checkpoint_dir,local_files_only=True,trust_remote_code=False,
+                    torch_dtype=torch.bfloat16,attn_implementation="sdpa").eval().to(device)
+    model_source=Path(inspect.getfile(type(model)))
+    provenance.update(hf_class=type(model).__name__,hf_source_sha256=digest(model_source),
+                      hf_implementation=getattr(model.config,"_attn_implementation",None),hf_ops=[])
+    if provenance["hf_implementation"]!="sdpa": raise ValueError("unexpected HF attention configuration")
+    if next(model.parameters()).dtype!=torch.bfloat16: raise ValueError("HF weights did not load as BF16")
+    from tools.generic_decode_trace import hf_taps
+    current=[None]
+    cache=None
+    def step(i,chunk,total):
+        nonlocal cache
+        current[0]=i
+        context=nullcontext() if device.type=="cpu" else torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU])
+        with context as prof:
+            kwargs={"output_router_logits":True} if case["model"]=="olmoe" else {}
+            out=model(input_ids=torch.tensor([chunk],device=device),past_key_values=cache,use_cache=True,**kwargs)
+            cache=out.past_key_values
+        if device.type=="cuda":
+            ops={e.key:e.count for e in prof.key_averages() if e.key in {
+                "aten::_scaled_dot_product_flash_attention","aten::_scaled_dot_product_efficient_attention",
+                "aten::_scaled_dot_product_attention_math","aten::_scaled_dot_product_cudnn_attention"}}
+            if sum(ops.values())!=PROFILES[case["model"]][1]:
+                raise ValueError("unknown or incomplete HF SDPA physical operator evidence")
+            provenance["hf_ops"].append(ops)
+        if case["model"]=="olmoe":
+            routing=out.router_logits
+            if len(routing)!=model.config.num_hidden_layers: raise ValueError("incomplete HF router outputs")
+            logits=routing[2].reshape(len(chunk),-1)
+            vals,ix=logits.float().softmax(-1).topk(model.config.num_experts_per_tok)
+            if model.config.norm_topk_prob: vals=vals/vals.sum(-1,keepdim=True)
+            for name,t in (("router_logits",logits),("expert_ids",ix),("routing_weights",vals.to(torch.bfloat16))):
+                traces[f"{i}/layer2/{name}"]=t.detach().cpu().reshape(len(chunk),-1).contiguous()
+        return out.logits
+    with hf_taps(model,current,traces):
+        return trajectory(case,PROFILES[case["model"]][-1],step)
+
+
+def cascade_capture(torch,device,case,p,arm,traces,provenance):
+    from layer_streaming import KVPolicy,adapter_for_config
+    from layer_streaming.entry_binding import decide_entry
+    from layer_streaming.model_config import load_local_model_config,check_entry_discovery
+    from layer_streaming.model_registry import resolve_model
+    from layer_streaming.kv.runtime import PagedKVRuntime
+    from layer_streaming.kv.api import RequestKVCacheV1
+    from layer_streaming.engine import open_dense_streaming_resources
+    which=case["model"]
+    spec=resolve_model(p); cfg=load_local_model_config(p)
+    check_entry_discovery(p,spec,cfg)
+    decision=decide_entry(spec,"run",device="cuda",width=1).require()
+    factory=decision.factory()
+    policy=decision.policy(cfg,weight_store="pinned_staging",slots=2,embedding_mode="streamed",
+                           lm_head_mode="streamed",vocab_chunk_bytes=4*1024**2)
+    adapter=adapter_for_config(cfg)
+    adapter.validate_checkpoint(p,cfg,policy).raise_for_error()
+    n,h,k,v=PROFILES[which][1:]
+    cap=len(case["prompt"])+(len(case["forced"]) if case["mode"]=="forced" else case["greedy_steps"]-1)
+    provider=GENERIC if arm=="generic" else ("native_flash_sdpa_decode_mha" if which=="olmoe" else "native_flash_sdpa_decode")
+    prefill="reference_paged_exact" if arm=="generic" else "gather_sdpa_prefill"
+    # Native control intentionally has a different Prefill, and is not Generic evidence.
+    provenance.update(executor_factory=factory.__module__+"."+factory.__name__,requested=provider,
+                      requested_prefill=prefill,native_control_different_prefill=arm=="native")
+    with ExitStack() as stack:
+        kv=stack.enter_context(PagedKVRuntime(layer_count=n,num_query_heads=h,num_kv_heads=k,head_dim=128,
+                  page_count=(cap+15)//16,page_size=16,dtype=torch.bfloat16,device=device,
+                  policy=KVPolicy(attention_backend=provider,page_size=16,dtype="bf16"),
+                  prefill_backend=prefill,allow_reference=arm=="generic"))
+        # Root of trust for one original KV request; do not replace Attention.
+        request=RequestKVCacheV1(kv,kv.create_request(cap))
+        stack.callback(request.close)
+        step_no=[None]
+        def diagnostic(layer,stage,t):
+            if layer==2 and stage in ("router_logits","expert_ids","routing_weights"):
+                traces[f"{step_no[0]}/layer2/{stage}"]=t.detach().cpu().reshape(-1,t.shape[-1]).contiguous()
+        if which=="olmoe":
+            engine=stack.enter_context(factory(p,cfg,policy,device,max_batch_tokens=len(case["prompt"]),
+                  max_context_tokens=cap,top_k=10,expert_cache_bytes=0,gpu_budget_bytes=8192<<20,
+                  pinned_budget_bytes=512<<20,kv_runtime=kv,diagnostic_callback=diagnostic))
+            executor=engine.executor
+            # The non-phased manager API lends a request cache to its caller (scheduler uses the same slot).
+            executor.kv_cache=request
+            executor.return_full_logits=True
+        else:
+            plan=adapter.build_execution_plan(cfg,policy)
+            opened=open_dense_streaming_resources(stack,plan,p,device,weight_store="pinned_staging",
+                      slots=2,prefetch_depth=policy.prefetch_depth,embedding_staging_rows=len(case["prompt"]))
+            executor=stack.enter_context(factory(cfg,opened.resident,kv_cache=request,vocab_runtime=opened.vocab_runtime,
+                                          top_k=10,return_full_logits=True))
+            engine=opened.runtime
+        from tools.generic_decode_trace import cascade_taps
+        cascade_taps(executor,step_no,traces)
+        witness=None
+        if arm=="generic":
+            from tools.generic_decode_route import GenericDecodeWitness
+            witness=stack.enter_context(GenericDecodeWitness(prefill_provider=prefill,layer_count=n))
+        def step(i,chunk,total):
+            step_no[0]=i
+            ctx=witness.step("decode" if i else "prefill",i,len(chunk),total) if witness else nullcontext()
+            with ctx:
+                state=executor.finish(engine.run(executor,executor.begin(torch.tensor([chunk],device=device))))
+            return state.logits
+        answer=trajectory(case,v,step)
+        stats=kv.quiesce()
+        actual=stats["actual_attention_execution_summary"]
+        provenance["actual_execution"]=actual
+        provenance["routing"]=stats["provider_routing_summary"]
+        if witness is not None:
+            provenance["generic_witness"]=witness.finish()
+        else:
+            # Diagnostic control only; even a perfectly matching Native result cannot qualify Generic.
+            rows=actual["executions"]
+            counts={"full_prefill":0,"decode":0}
+            for row in rows:
+                phase=row["workload"]; expected=prefill if phase=="full_prefill" else provider
+                if (row["requested"]!=provider or row["selected"]!=expected or row["returned_provider"]!=expected
+                    or row["status"]!="completed" or row["completion_source"]!="cuda_event"
+                    or row.get("fallback_reason") is not None or row.get("error") is not None
+                    or phase not in counts or (phase=="decode" and row.get("native_op")!="aten::_scaled_dot_product_flash_attention")):
+                    raise ValueError("Native control route not substantiated")
+                counts[phase]+=row["count"]
+            if counts!={"full_prefill":n,"decode":(len(answer[1])-1)*n}:
+                raise ValueError("Native control missing layer calls")
+        return answer
+
+def validate_trajectory(art,raw):
+    case=art["case"]
+    i=[0]
+    def replay(j,chunk,total):
+        rec=art["steps"][j]
+        if rec["input_ids"]!=chunk or rec["stop"]!=total or rec["index"]!=j:
+            raise ValueError("trajectory input identity mismatch")
+        k=i[0]; i[0]+=len(chunk)
+        return raw[k:i[0]][None]
+    _,steps,tokens=trajectory(case,PROFILES[case["model"]][-1],replay)
+    if i[0]!=len(raw) or steps!=art["steps"] or tokens!=art["generated_ids"] or len(steps)<2:
+        raise ValueError("incomplete or inconsistent B1 Decode trajectory")
+
+
+def source_id():
+    import subprocess
+    def git(*args): return subprocess.check_output(["git","-C",str(ROOT),*args],text=True).strip()
+    # Hash actual executable files including uncommitted tools during development.
+    files=[Path(__file__),ROOT/"tools/generic_decode_route.py",ROOT/"tools/generic_decode_trace.py",ROOT/"layer_streaming/providers/generic_cuda/cuda_source.py",
+           ROOT/"layer_streaming/providers/generic_cuda/paged_attention.py",ROOT/"layer_streaming/kv/runtime.py"]
+    return dict(head=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}"),
+                dirty=bool(git("status","--porcelain")),sources={str(p.relative_to(ROOT)):digest(p) for p in files if p.is_file()})
+
+
+def artifact(path, expected):
+    import torch
+    from safetensors.torch import load_file
+    meta=json.loads((path/"report.json").read_text())
+    if meta.get("schema")!=1 or meta.get("arm") not in expected or meta.get("status")!="CAPTURED_NOT_QUALIFIED":
+        raise ValueError("wrong producer or incomplete capture")
+    if meta["raw_sha256"]!=digest(path/"raw.safetensors"):
+        raise ValueError("raw bytes differ from capture")
+    raw=load_file(str(path/"raw.safetensors"),device="cpu")
+    if raw["logits"].dtype!=torch.float32: raise ValueError("unexpected saved dtype")
+    validate_trajectory(meta,raw["logits"])
+    return meta,raw
+
+
+def compare(a):
+    import torch
+    c,x=artifact(a.candidate,{"generic"})
+    h,y=artifact(a.reference,{"hf-cuda","hf-cpu"})
+    if c["case"]!=h["case"] or c["weights"]!=h["weights"]:
+        raise ValueError("reference case/checkpoint mismatch")
+    case=c["case"]; model=case["model"]
+    # Bind to pinned full payload identity, not just equal untrusted manifests.
+    name=PROFILES[model][0]
+    expected={s.split("/")[1]:v for v,s in (l.split() for l in MANIFEST.read_text().splitlines()) if s.startswith(name+"/")}
+    if c["weights"]!=expected: raise ValueError("weight payload identities incomplete or unknown")
+    if (c["device"]!="cuda:0" or c["requested"]!=GENERIC or c.get("sm")!=[8,6] or
+            c["requested_prefill"]!="reference_paged_exact" or not c.get("generic_witness")):
+        raise ValueError("not a completed original Generic capture")
+    from tools.generic_decode_route import validate_witness_receipt
+    validate_witness_receipt(c["generic_witness"], prefill_provider=c["requested_prefill"],
+                             layer_count=PROFILES[model][1], steps=c["steps"])
+    if h.get("hf_implementation")!="sdpa" or h["device"]!=("cpu" if h["arm"]=="hf-cpu" else "cuda:0"):
+        raise ValueError("reference provenance mismatch")
+    rows=[]; first_stage=None; first_stage_outside=None; same_inputs=True
+    from tools.generic_decode_trace import required_stages
+    for cs,hs in zip(c["steps"],h["steps"]):
+        if cs["input_ids"]!=hs["input_ids"]:
+            same_inputs=False
+            break
+        start,end=cs["start"],cs["stop"]
+        for key in required_stages(cs["index"],PROFILES[model][1]):
+            if key not in x or key not in y or x[key].shape!=y[key].shape or x[key].shape[:2]!=(1,end-start):
+                raise ValueError("missing or incompatible stage "+key)
+            xx,yy=x[key].float(),y[key].float()
+            if not xx.isfinite().all() or not yy.isfinite().all():
+                raise ValueError("nonfinite stage "+key)
+            delta=(xx-yy).abs()
+            if first_stage is None and delta.ne(0).any():
+                first_stage={"name":key,"first_flat":int(delta.flatten().ne(0).nonzero()[0]),"max_abs":float(delta.max())}
+            outside=delta>.05+.05*yy.abs()
+            if first_stage_outside is None and outside.any():
+                first_stage_outside={"name":key,"first_flat":int(outside.flatten().nonzero()[0]),"max_abs":float(delta.max())}
+
+        for rec in row_gates(x["logits"][start:end],y["logits"][start:end],case["extra_gates"]):
+            rec["row"]+=start
+            rows.append(rec)
+    same_inputs &= len(c["steps"])==len(h["steps"])
+    ok=(same_inputs and len(rows)==len(x["logits"])==len(y["logits"]) and all(r["ok"] for r in rows)
+        and c["generated_ids"]==h["generated_ids"])
+    route_rows=[]
+    if model=="olmoe":
+        for cs,hs in zip(c["steps"],h["steps"]):
+            if cs["input_ids"]!=hs["input_ids"]: break
+            key=f"{cs['index']}/layer2/"
+            for stage in ("expert_ids","routing_weights","router_logits"):
+                if key+stage not in x or key+stage not in y or x[key+stage].shape!=y[key+stage].shape:
+                    raise ValueError("missing OLMoE layer-2 evidence")
+            ix,iy=x[key+"expert_ids"],y[key+"expert_ids"]
+            wx,wy=x[key+"routing_weights"].float(),y[key+"routing_weights"].float()
+            sets=torch.equal(ix.sort().values,iy.sort().values)
+            order=torch.equal(ix,iy)
+            # Align weights by expert ID, not top-k position.
+            remap_x=wx.gather(-1,ix.argsort(-1)); remap_y=wy.gather(-1,iy.argsort(-1))
+            w_ok=sets and bool(((remap_x-remap_y).abs()<=.05+.05*remap_y.abs()).all())
+            route_rows.append(dict(step=cs["index"],expert_sets_equal=sets,ordered_experts_equal=order,weights_match=w_ok))
+            ok &= sets and w_ok
+    bitwise=None
+    if a.repeat:
+        rep,z=artifact(a.repeat,{"generic"})
+        if (rep["run_id"]==c["run_id"] or rep["case"]!=case or rep["weights"]!=expected or
+                rep["source"]!=c["source"] or rep["device"]!=c["device"]):
+            raise ValueError("not an independent same-source B1 repeat")
+        validate_witness_receipt(rep["generic_witness"],prefill_provider=c["requested_prefill"],layer_count=PROFILES[model][1],steps=rep["steps"])
+        bitwise=rep["steps"]==c["steps"] and z.keys()==x.keys() and all(torch.equal(z[k],x[k]) for k in x)
+        ok &= bitwise
+    compatible = (h["arm"]=="hf-cuda" and h.get("sm")==[8,6] and h["torch"]==c["torch"]=="2.4.1+cu121"
+                  and h["cuda_build"]==c["cuda_build"]=="12.1" and h["transformers"]==c["transformers"]
+                  and not c["source"]["dirty"] and not h["source"]["dirty"] and c["source"]==h["source"]
+                  and len(h.get("hf_ops",[]))==len(h["steps"]) and all(op=={"aten::_scaled_dot_product_flash_attention":PROFILES[model][1]} for op in h["hf_ops"]))
+    # Per-case result only; never promote a profile from one prompt or accept a different HF backend.
+    status="FAIL" if not ok else ("SAMPLE_PASS" if compatible and bitwise is True else "DIAGNOSTIC_ONLY")
+    result=dict(status=status,model=model,mode=case["mode"],first_unequal_row=next((r["row"] for r in rows if r["unequal"]),None),
+                first_outside_row=next((r["row"] for r in rows if r["outside"]),None),
+                first_ranking_change=next((r["row"] for r in rows if not r["ordered_top10"] or not r["stable_ordered_top10"]),None),
+                first_observed_stage_difference=first_stage,first_observed_stage_outside=first_stage_outside,
+                same_input_trajectory=same_inputs,b1_bitwise=bitwise,reference_gpu_environment_match=compatible,
+                generic_raw_sha256=c["raw_sha256"],hf_raw_sha256=h["raw_sha256"],rows=rows,layer2_router=route_rows)
+    dump(a.output/"comparison.json",result)
+    return 0 if status=="SAMPLE_PASS" else 2
+
+
+def main(argv=None):
+    import uuid
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--arm",required=True,choices=("plan","hf-cpu","hf-cuda","generic","native","compare"))
+    p.add_argument("--model",choices=tuple(PROFILES))
+    p.add_argument("--checkpoint",type=Path)
+    p.add_argument("--mode",choices=("forced","greedy"),default="forced")
+    p.add_argument("--greedy-steps",type=int,default=3)
+    p.add_argument("--case",type=Path)
+    p.add_argument("--candidate",type=Path)
+    p.add_argument("--reference",type=Path)
+    p.add_argument("--repeat",type=Path)
+    p.add_argument("--output",required=True,type=Path)
+    a=p.parse_args(argv)
+    a.output.mkdir(parents=True,exist_ok=False)
+    base=dict(schema=1,status="INCOMPLETE",arm=a.arm,GPU="GPU_NOT_RUN")
+    def save(): dump(a.output/"report.json",base)
+    save()
+    try:
+        if a.arm=="compare":
+            if not a.candidate or not a.reference: p.error("compare requires --candidate and --reference")
+            return compare(a)
+        if not a.model or not a.checkpoint: p.error("--model and --checkpoint required")
+        case=case_for(a.model,a.mode,a.greedy_steps,a.case)
+        weights,stamps=checkpoint(a.checkpoint,a.model,a.arm!="plan")
+        if case["mode"]=="greedy" and (a.case is None or "eos_ids" not in json.loads(a.case.read_text())):
+            gpath=a.checkpoint/"generation_config.json"
+            if not gpath.is_file(): gpath=a.checkpoint/"config.json"
+            eos=json.loads(gpath.read_text()).get("eos_token_id")
+            if type(eos) is int: eos=[eos]
+            if not isinstance(eos,list) or not eos or any(type(t) is not int or not 0<=t<PROFILES[a.model][-1] for t in eos):
+                raise ValueError("missing valid checkpoint EOS IDs for natural generation")
+            case["eos_ids"]=eos
+            case["eos_source_sha256"]=digest(gpath)
+        before=stamps()
+        base.update(case=case,weights=weights,run_id=str(uuid.uuid4()),source=source_id(),
+                    prefill_strategy="reference_paged_exact" if a.arm in ("generic","plan") else None)
+        if a.arm=="plan":
+            base.update(status="PLAN_ONLY",payload="NOT_READ")
+            save(); return 0
+        import torch
+        import transformers
+        from safetensors.torch import save_file
+        dev=torch.device("cpu") if a.arm=="hf-cpu" else gpu(torch)
+        base.update(device=str(dev),sm=None if dev.type=="cpu" else list(torch.cuda.get_device_capability(dev)),
+                    torch=str(torch.__version__),transformers=str(transformers.__version__),cuda_build=torch.version.cuda,
+                    GPU="GPU_NOT_RUN" if dev.type=="cpu" else "EXECUTED_UNQUALIFIED")
+        save()
+        traces={}
+        with torch.inference_mode():
+            if a.arm.startswith("hf-"):
+                raw,steps,generated=hf_capture(torch,dev,case,a.checkpoint,traces,base)
+            else:
+                raw,steps,generated=cascade_capture(torch,dev,case,a.checkpoint,a.arm,traces,base)
+        if stamps()!=before: raise ValueError("checkpoint changed during execution")
+        save_file({"logits":raw,**traces},str(a.output/"raw.safetensors"))
+        base.update(raw_sha256=digest(a.output/"raw.safetensors"),steps=steps,generated_ids=generated)
+        validate_trajectory(base,raw)
+        base.update(status="CAPTURED_NOT_QUALIFIED")
+        save(); return 0
+    except Exception as exc:
+        base.update(error=type(exc).__name__+": "+str(exc))
+        save(); raise
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
