@@ -301,6 +301,35 @@ def source_id():
                 dirty=bool(git("status","--porcelain")),sources={str(p.relative_to(ROOT)):digest(p) for p in files if p.is_file()})
 
 
+def checked_sources(s):
+    import re
+    required={"tools/qualify_generic_decode.py","tools/generic_decode_trace.py","tools/generic_decode_route.py",
+              "layer_streaming/providers/generic_cuda/cuda_source.py","layer_streaming/providers/generic_cuda/paged_attention.py",
+              "layer_streaming/kv/runtime.py"}
+    return (isinstance(s,dict) and s.get("dirty") is False and
+            all(re.fullmatch(r"[a-f0-9]{40}",str(s.get(k,""))) for k in ("head","tree")) and
+            isinstance(s.get("sources"),dict) and required<=s["sources"].keys() and
+            all(re.fullmatch(r"[a-f0-9]{64}",str(v)) for v in s["sources"].values()))
+
+
+def observed_sources():
+    import sys
+    files={}
+    for name,m in list(sys.modules.items()):
+        if not name.startswith(("layer_streaming.","tools.")): continue
+        loc=getattr(m,"__file__",None)
+        if not loc: continue
+        loc=Path(loc).resolve()
+        if not loc.is_relative_to(ROOT): raise ValueError("module imported outside frozen checkout: "+name)
+        files[str(loc.relative_to(ROOT))]=digest(loc)
+    return files
+
+
+def bitwise(x,y):
+    import torch
+    return x.dtype==y.dtype and x.shape==y.shape and torch.equal(x.contiguous().view(torch.uint8),y.contiguous().view(torch.uint8))
+
+
 def artifact(path, expected):
     import torch
     from safetensors.torch import load_file
@@ -381,14 +410,21 @@ def compare(a):
     if a.repeat:
         rep,z=artifact(a.repeat,{"generic"})
         if (rep["run_id"]==c["run_id"] or rep["case"]!=case or rep["weights"]!=expected or
-                rep["source"]!=c["source"] or rep["device"]!=c["device"]):
+                rep["source"]!=c["source"] or rep["device"]!=c["device"] or rep.get("numeric_env")!=c.get("numeric_env") or rep.get("executed_sources")!=c.get("executed_sources")):
             raise ValueError("not an independent same-source B1 repeat")
         validate_witness_receipt(rep["generic_witness"],prefill_provider=c["requested_prefill"],layer_count=PROFILES[model][1],steps=rep["steps"])
-        bitwise=rep["steps"]==c["steps"] and z.keys()==x.keys() and all(torch.equal(z[k],x[k]) for k in x)
+        bitwise=rep["steps"]==c["steps"] and z.keys()==x.keys() and all(bitwise(z[k],x[k]) for k in x)
         ok &= bitwise
-    compatible = (h["arm"]=="hf-cuda" and h.get("sm")==[8,6] and h["torch"]==c["torch"]=="2.4.1+cu121"
+    def executable_identity_ok(meta):
+        frozen=meta.get("source",{}).get("sources",{})
+        actual=meta.get("executed_sources",{})
+        wanted=("tools/generic_decode_route.py","layer_streaming/kv/runtime.py",
+                "layer_streaming/providers/generic_cuda/cuda_source.py","layer_streaming/providers/generic_cuda/paged_attention.py")
+        return (checked_sources(meta.get("source")) and
+                all(k in frozen and actual.get(k)==frozen[k] for k in wanted))
+    compatible = (executable_identity_ok(c) and h["arm"]=="hf-cuda" and h.get("sm")==[8,6] and h["torch"]==c["torch"]=="2.4.1+cu121"
                   and h["cuda_build"]==c["cuda_build"]=="12.1" and h["transformers"]==c["transformers"]
-                  and not c["source"]["dirty"] and not h["source"]["dirty"] and c["source"]==h["source"]
+                  and checked_sources(h["source"]) and c["source"]==h["source"] and c.get("numeric_env")==h.get("numeric_env") and bool(c.get("numeric_env"))
                   and len(h.get("hf_ops",[]))==len(h["steps"]) and all(op=={"aten::_scaled_dot_product_flash_attention":PROFILES[model][1]} for op in h["hf_ops"]))
     # Per-case result only; never promote a profile from one prompt or accept a different HF backend.
     status="FAIL" if not ok else ("SAMPLE_PASS" if compatible and bitwise is True else "DIAGNOSTIC_ONLY")
@@ -450,9 +486,15 @@ def main(argv=None):
     try:
         if a.arm=="compare":
             if not a.candidate or not a.reference: p.error("compare requires --candidate and --reference")
-            return compare(a)
+            code=compare(a)
+            base.update(status="COMPARISON_COMPLETE",result=json.loads((a.output/"comparison.json").read_text())["status"])
+            save()
+            return code
         if not a.model or not a.checkpoint: p.error("--model and --checkpoint required")
         case=case_for(a.model,a.mode,a.greedy_steps,a.case)
+        cap=len(case["prompt"])+(len(case["forced"]) if case["mode"]=="forced" else case["greedy_steps"]-1)
+        if a.arm=="native" and cap>64:
+            raise ValueError("Native short B1 control unavailable above 64 visible tokens")
         weights,stamps=checkpoint(a.checkpoint,a.model,a.arm!="plan")
         if case["mode"]=="greedy" and (a.case is None or "eos_ids" not in json.loads(a.case.read_text())):
             gpath=a.checkpoint/"generation_config.json"
@@ -476,12 +518,19 @@ def main(argv=None):
         base.update(device=str(dev),sm=None if dev.type=="cpu" else list(torch.cuda.get_device_capability(dev)),
                     torch=str(torch.__version__),transformers=str(transformers.__version__),cuda_build=torch.version.cuda,
                     GPU="GPU_NOT_RUN" if dev.type=="cpu" else "EXECUTED_UNQUALIFIED")
+        if dev.type=="cuda":
+            base["numeric_env"]={"gpu_name":torch.cuda.get_device_name(dev),"torch_git":str(torch.version.git_version),
+                "tf32_matmul":torch.backends.cuda.matmul.allow_tf32,"tf32_cudnn":torch.backends.cudnn.allow_tf32,
+                "bf16_reduced":torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction,
+                "flash_sdp":torch.backends.cuda.flash_sdp_enabled(),"math_sdp":torch.backends.cuda.math_sdp_enabled(),
+                "memory_efficient_sdp":torch.backends.cuda.mem_efficient_sdp_enabled()}
         save()
         with torch.inference_mode():
             if a.arm.startswith("hf-"):
                 raw,steps,generated=hf_capture(torch,dev,case,a.checkpoint,traces,base,completed)
             else:
                 raw,steps,generated=cascade_capture(torch,dev,case,a.checkpoint,a.arm,traces,base,completed)
+        base["executed_sources"]=observed_sources()
         if stamps()!=before: raise ValueError("checkpoint changed during execution")
         save_file({"logits":raw,**traces},str(a.output/"raw.safetensors"))
         base.update(raw_sha256=digest(a.output/"raw.safetensors"),steps=steps,generated_ids=generated)
