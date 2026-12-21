@@ -62,11 +62,11 @@ def main(argv=None):
     config_path=root/'config.json'
     cfg=json.loads(config_path.read_text())
     c=_config(cfg)
-    from layer_streaming.entry_binding import decide_entry
+    from layer_streaming.backend_plan import resolve_backend_plan
     from tools.qwen4_artifact_identity import checkpoint_identity, sha256, qwen4_run_provenance
     identity=checkpoint_identity(root)
-    decision=decide_entry(cfg,'qwen4_private_b1',device='sim' if a.simulate else (a.cuda or 'cuda:0'),
-                 width=1,prefill='qwen4_hybrid_qsa_paged',decode='qwen4_hybrid_qsa_paged').require()
+    decision=resolve_backend_plan(cfg,'qwen4_private_b1',device='sim' if a.simulate else (a.cuda or 'cuda:0'),
+                 plan_only=a.plan_only,width=1,prefill='qwen4_hybrid_qsa_paged',decode='qwen4_hybrid_qsa_paged').require()
     ids=_ids(a.input_ids)
     suffix=_ids(a.forced_continuation)
     eos=_ids(a.eos_ids)

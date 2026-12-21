@@ -246,7 +246,13 @@
         "OracleArtifactTests.test_corrupt_route_and_trace_identity_fail",
         "OracleArtifactTests.test_nan_and_wrong_inputs_fail",
         "OracleArtifactTests.test_identity_prompt_partition_and_joint_omission_fail",
-        "OracleArtifactTests.test_complete_full_capture_can_be_projected_to_declared_routes"
+        "OracleArtifactTests.test_complete_full_capture_can_be_projected_to_declared_routes",
+        "EvidenceBoundaryTests.test_weight_one_ulp_and_nonfinite_rejected",
+        "EvidenceBoundaryTests.test_free_trajectory_not_teacher_forced_or_truncated",
+        "EvidenceBoundaryTests.test_source_and_device_provenance_rejected",
+        "EvidenceStorageTests.test_hash_or_report_substitution_is_rejected",
+        "EvidenceStorageTests.test_old_reference_identity_and_generated_token_are_bound",
+        "EvidenceStorageTests.test_timing_refuses_diagnostic_work"
       ],
       "test_benchmark_request_lifecycle": [
         "BenchmarkRequestLifecycleTest.test_synthetic_tokens_run_as_one_session_and_release_request"

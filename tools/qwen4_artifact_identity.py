@@ -44,7 +44,7 @@ def qwen4_run_provenance(torch, mode, device, binding, prefill, decode, runner):
              "layer_streaming/qwen4_streaming.py", "layer_streaming/qwen4_transfer.py",
              "layer_streaming/qwen4_text_weights.py", "layer_streaming/qwen4_text_cpu.py",
              "layer_streaming/qwen4_paged_state.py", "layer_streaming/state_resources.py",
-             "layer_streaming/qwen4_streaming_binding.py", "layer_streaming/entry_binding.py",
+             "layer_streaming/qwen4_streaming_binding.py", "layer_streaming/entry_binding.py", "layer_streaming/backend_plan.py",
              "layer_streaming/batch_scheduler.py", "layer_streaming/chat.py"]
     return {"schema": 1, "producer": "cascade.qwen4", "mode": mode, "device": str(device),
             "torch": str(torch.__version__), "cuda_build": torch.version.cuda,
