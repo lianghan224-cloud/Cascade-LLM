@@ -66,6 +66,22 @@ class RegisteredEntryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"not supported"):
             replace(p,route="qwen4_cuda_private_b1",executor="qwen4_cuda_private_b1").factory()
 
+    def test_outer_plan_cannot_change_mode_device_factory_or_service(self):
+        cfg={"model_type":"llama"}
+        offline=resolve_backend_plan(cfg, "serve", plan_only=True, device="cuda:0")
+        live=resolve_backend_plan(cfg, "serve", device="cuda:0")
+        for changed, ordinal in (
+            (replace(offline,plan_only=False), "cuda:0"),
+            (replace(live,device="cuda:1"), "cuda:1"),
+            (replace(live,device="cuda"), "cuda:1"),
+            (replace(live,_executor_factory=None), "cuda:0"),
+            (replace(live,_factory_descriptor=None), "cuda:0"),
+            (replace(live,linear=object()), "cuda:0"),
+            (replace(live,service=object()), "cuda:0"),
+        ):
+            with self.subTest(device=ordinal), self.assertRaisesRegex(ValueError,"not supported"):
+                changed.legacy_rank_factory(cfg, device=ordinal, numerics="native")
+
     def test_external_registration_is_not_a_phased_or_private_execution_certificate(self):
         name = 'fixture_model_no_static_entry'
         register_model_adapter(name,LlamaModelAdapter,origin="test_registered_model_entry",architectures=("FixtureExecutor",))
