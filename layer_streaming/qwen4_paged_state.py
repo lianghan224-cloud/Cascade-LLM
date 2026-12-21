@@ -1,0 +1,226 @@
+"""Transaction-owned physical QSA K/V pages for explicit B1 research."""
+from dataclasses import dataclass
+from threading import RLock
+from weakref import WeakSet
+
+import torch
+from .state_resources import Lease, Step
+
+
+@dataclass(frozen=True)
+class PageRef:
+    slot: int
+    generation: int
+
+
+class QSAPagePool:
+    def __init__(self, layer_types, *, pages, page_size, kv_heads, head_dim, dtype, device):
+        kinds = tuple(layer_types)
+        if (not all(type(n) is int and n > 0 for n in (pages,page_size,kv_heads,head_dim))
+                or not kinds or set(kinds)-{"indexed_attention","linear_attention","full_attention"}
+                or dtype not in (torch.float32,torch.bfloat16)):
+            raise ValueError("invalid QSA page geometry")
+        self.layers = {i:n for n,i in enumerate(i for i,k in enumerate(kinds) if k!="linear_attention")}
+        if not self.layers:
+            raise ValueError("no indexed attention layers")
+        self.page_size,self.kv_heads,self.head_dim=page_size,kv_heads,head_dim
+        self._lock=RLock()
+        self._slab=torch.empty((pages,len(self.layers),2,page_size,kv_heads,head_dim),device=device,dtype=dtype)
+        self.generation=[0]*pages
+        self._owner=[None]*pages
+        self._free=list(range(pages-1,-1,-1))
+        self._live,self._pending,self._quarantine={},{},{}
+        self._retired=WeakSet()
+
+    @property
+    def device(self):
+        return self._slab.device
+
+    @property
+    def dtype(self):
+        return self._slab.dtype
+
+    def snapshot(self):
+        with self._lock:
+            return {"capacity_pages":len(self._owner),"allocated_pages":len(self._owner)-len(self._free),
+                    "slab_bytes":0 if self._slab is None else self._slab.numel()*self._slab.element_size(),"owners":len(self._live),
+                    "pending":len(self._pending),"quarantined":{k:v[0] for k,v in self._quarantine.items()}}
+
+    def begin(self,step):
+        if (type(step) is not Step or type(step.lease) is not Lease or type(step.start) is not int
+                or type(step.stop) is not int or not 0<=step.start<step.stop):
+            raise ValueError("invalid physical step")
+        key=step.lease.request_id
+        with self._lock:
+            if self._slab is None:
+                raise RuntimeError("page pool closed")
+            if self._quarantine:
+                raise RuntimeError("page admission suspended: unproven completion")
+            if step.lease in self._retired or key in self._pending:
+                raise ValueError("retired or in-flight page lease")
+            lease,pos,refs=self._live.get(key,(step.lease,0,()))
+            if lease is not step.lease or pos!=step.start:
+                raise ValueError("stale page lease or logical position")
+            need=(step.stop+self.page_size-1)//self.page_size-len(refs)
+            if need>len(self._free):
+                raise BufferError("insufficient physical pages")
+            new=[]
+            for _ in range(need):
+                slot=self._free.pop()
+                self.generation[slot]+=1
+                self._owner[slot]=lease
+                new.append(PageRef(slot,self.generation[slot]))
+            tx=PageTransaction(self,step,refs+tuple(new),len(refs))
+            self._live[key]=lease,pos,refs
+            self._pending[key]=tx
+            return tx
+
+    def _check(self,ref,lease):
+        if (type(ref) is not PageRef or not 0<=ref.slot<len(self._owner)
+                or self._owner[ref.slot] is not lease or self.generation[ref.slot]!=ref.generation):
+            raise ValueError("foreign or stale physical page generation")
+
+    def _free_refs(self,refs,lease):
+        for ref in refs:
+            self._check(ref,lease)
+        for ref in refs:
+            self._owner[ref.slot]=None
+            self._free.append(ref.slot)
+
+    def release(self,lease):
+        if type(lease) is not Lease:
+            raise ValueError("invalid page lease")
+        key=lease.request_id
+        with self._lock:
+            if lease in self._retired:
+                return
+            if key in self._pending or key in self._quarantine:
+                raise RuntimeError("outstanding or unknown page completion")
+            e=self._live.get(key)
+            if e is not None:
+                if e[0] is not lease:
+                    raise ValueError("foreign page lease")
+                self._free_refs(e[2],lease)
+                del self._live[key]
+            self._retired.add(lease)
+
+    def validate_release(self,lease):
+        if type(lease) is not Lease:
+            raise ValueError("invalid page lease")
+        with self._lock:
+            if lease in self._retired:
+                return
+            key=lease.request_id
+            if key in self._pending or key in self._quarantine:
+                raise RuntimeError("outstanding or unknown page completion")
+            e=self._live.get(key)
+            if e is not None:
+                if e[0] is not lease:
+                    raise ValueError("foreign page lease")
+                for ref in e[2]:
+                    self._check(ref,lease)
+
+    def close(self):
+        with self._lock:
+            if self._live or self._pending or self._quarantine:
+                raise RuntimeError("page owners remain")
+            self._slab=None
+
+
+class PageTransaction:
+    def __init__(self,pool,step,refs,old_pages):
+        self.pool,self.step,self.refs=pool,step,refs
+        self._old_pages=old_pages
+        self._phase,self._written="prepared",set()
+        self._retained=()
+
+    def _expect(self,*phase):
+        p,s=self.pool,self.step
+        if p._pending.get(s.lease.request_id) is not self or self._phase not in phase:
+            raise RuntimeError("stale, quarantined or invalid page transaction phase")
+        for r in self.refs:
+            p._check(r,s.lease)
+
+    def mark_submitted(self):
+        with self.pool._lock:
+            self._expect("prepared")
+            self._phase="submitted"
+
+    def append(self,layer_idx,k,v):
+        p,s=self.pool,self.step
+        with p._lock:
+            self._expect("submitted")
+            shape=(1,s.stop-s.start,p.kv_heads,p.head_dim)
+            if (type(layer_idx) is not int or layer_idx not in p.layers or layer_idx in self._written
+                    or any(not isinstance(t,torch.Tensor) or tuple(t.shape)!=shape or
+                           t.device!=p.device or t.dtype!=p.dtype for t in (k,v))):
+                raise ValueError("invalid or duplicate physical K/V append")
+            layer=p.layers[layer_idx]
+            pos=s.start
+            while pos<s.stop:
+                page,offset=divmod(pos,p.page_size)
+                count=min(s.stop-pos,p.page_size-offset)
+                slab=p._slab[self.refs[page].slot,layer,:,offset:offset+count]
+                for side,t in enumerate((k,v)):
+                    slab[side].copy_(t[0,pos-s.start:pos-s.start+count])
+                pos+=count
+            self._written.add(layer_idx)
+
+    def read(self,layer_idx,positions=None):
+        p,s=self.pool,self.step
+        with p._lock:
+            self._expect("submitted")
+            if layer_idx not in self._written:
+                raise ValueError("cannot read an unwritten QSA layer")
+            layer=p.layers[layer_idx]
+            if positions is None:
+                def collect(side):
+                    parts=[p._slab[r.slot,layer,side,:min(p.page_size,s.stop-i*p.page_size)]
+                           for i,r in enumerate(self.refs)]
+                    return torch.cat(parts,0).unsqueeze(0)
+                return collect(0),collect(1)
+            ix=torch.as_tensor(positions,device=p.device)
+            if ix.dtype!=torch.long or ix.ndim!=1 or bool(((ix<0)|(ix>=s.stop)).any()):
+                raise ValueError("invalid absolute physical read position")
+            table=torch.tensor([r.slot for r in self.refs],dtype=torch.long,device=p.device)
+            slot,off=table[ix//p.page_size],ix%p.page_size
+            return tuple(p._slab[slot,layer,j,off].unsqueeze(0) for j in (0,1))
+    def abort(self):
+        with self.pool._lock:
+            self._expect("prepared")
+            self.pool._free_refs(self.refs[self._old_pages:],self.step.lease)
+            del self.pool._pending[self.step.lease.request_id]
+            self._phase="aborted"
+
+    def quarantine(self,error,*refs):
+        with self.pool._lock:
+            if self._phase=="quarantined":
+                return
+            self._expect("submitted")
+            self._retain(error,refs)
+
+    def _retain(self,error,refs):
+        self._phase="quarantined"
+        self._retained=tuple(refs)
+        self.pool._quarantine[self.step.lease.request_id]=(str(error) or type(error).__name__,self)
+
+    def commit(self,wait):
+        if not callable(wait):
+            raise TypeError("missing completion proof")
+        p,s=self.pool,self.step
+        with p._lock:
+            self._expect("submitted")
+            if self._written!=p.layers.keys():
+                raise ValueError("incomplete QSA layer publication")
+            self._phase="waiting"
+        try:
+            wait()
+        except BaseException as error:
+            with p._lock:
+                self._retain(error,(wait,))
+            raise
+        with p._lock:
+            self._expect("waiting")
+            p._live[s.lease.request_id]=(s.lease,s.stop,self.refs)
+            del p._pending[s.lease.request_id]
+            self._phase="committed"
