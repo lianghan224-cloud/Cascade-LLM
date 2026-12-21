@@ -28,6 +28,21 @@ def canonical_qwen4_types(layers):
     return tuple("indexed_attention" if k=="full_attention" else k for k in layers)
 
 
+def _greedy_trajectory(d):
+    ids=d["input_ids"]; steps=d.get("max_new_tokens"); eos=d.get("eos_ids")
+    emitted=d.get("generated_ids"); logits=d["logits"]
+    if (not isinstance(ids,list) or not ids or not isinstance(emitted,list) or not emitted
+            or type(steps) is not int or steps<1 or len(emitted)>steps or not isinstance(eos,list)
+            or any(type(i) is not int or not 0<=i<logits.shape[-1] for i in ids+emitted+eos)
+            or any(i in eos for i in emitted[:-1])
+            or (len(emitted)<steps and emitted[-1] not in eos) or d.get("forced_continuation")!=[]):
+        raise ValueError("invalid, truncated, or forced greedy trajectory")
+    actual=logits[0,len(ids)-1:].argmax(dim=-1).tolist()
+    if emitted!=actual:
+        raise ValueError("recorded generation is not the argmax trajectory")
+    return ids+emitted[:-1]
+
+
 def compare(ref,got, *, require_trace=False):
     identity=ref.get("identity")
     allowed={"config.json","model.safetensors.index.json","fixture_identity.json","model.safetensors",
@@ -40,6 +55,14 @@ def compare(ref,got, *, require_trace=False):
     if ref["input_ids"]!=got["input_ids"] or ref["forced_continuation"]!=got["forced_continuation"]:
         raise ValueError("prompt or forced continuation differs")
     ri=ref["input_ids"]+ref["forced_continuation"]
+    greedy=ref.get("sampling")=="independent_HF_greedy" or got.get("sampling")=="greedy_scheduler_B1"
+    if greedy:
+        if (ref.get("sampling")!="independent_HF_greedy" or got.get("sampling")!="greedy_scheduler_B1"
+                or ref.get("max_new_tokens")!=got.get("max_new_tokens") or ref.get("eos_ids")!=got.get("eos_ids")
+                or _greedy_trajectory(ref)!=_greedy_trajectory(got)
+                or ref["generated_ids"]!=got["generated_ids"]):
+            raise ValueError("independent HF and scheduler free-generation trajectories differ")
+        ri=_greedy_trajectory(ref)
     if not ri or list(range(len(ri)))!=ref["positions"] or ref["positions"]!=got["positions"]:
         raise ValueError("input or absolute positions differ")
     a,b=ref["logits"],got["logits"]
@@ -52,6 +75,11 @@ def compare(ref,got, *, require_trace=False):
                              "observed_shape":list(y.shape),"dtype":[str(x.dtype),str(y.dtype)]});return
         if exact:
             bad=x!=y
+            if x.is_floating_point():
+                # Compare bytes as well as finiteness, including signed zero.
+                xb=x.contiguous().view(torch.uint8).reshape(x.shape+(x.element_size(),))
+                yb=y.contiguous().view(torch.uint8).reshape(y.shape+(y.element_size(),))
+                bad=(xb!=yb).any(-1) | ~x.isfinite() | ~y.isfinite()
         else:
             xf,yf=x.float(),y.float()
             bad=(~xf.isfinite())|(~yf.isfinite())|((xf-yf).abs()>.05+.05*xf.abs())
@@ -84,35 +112,62 @@ def compare(ref,got, *, require_trace=False):
             if rr.keys()!=rkeys or gg.keys()!=gkeys:
                 raise ValueError("missing/extra trace fields for declared scope")
             for k,x in rr.items():
-                check(f"step.{j}.{k}",x,gg[k],exact=k.endswith((".router_ids",".qsa_visible")))
+                check(f"step.{j}.{k}",x,gg[k],exact=k.endswith((".router_ids",".router_weights",".qsa_visible")))
                 traces+=1
     check("logits",a,b,rank=True)
-    return {"reference_scope":ref.get("trace_scope"),"observed_scope":got.get("trace_scope"),"ok":not failures,"logits_bitwise_equal":(a.dtype==b.dtype and torch.equal(a.contiguous().view(torch.uint8),b.contiguous().view(torch.uint8))),"rows":len(ri),"vocab":a.shape[-1],"trace_tensors":traces,
+    return {"sampling":"free_greedy" if greedy else "teacher_forced","reference_scope":ref.get("trace_scope"),"observed_scope":got.get("trace_scope"),"ok":not failures,"logits_bitwise_equal":(a.dtype==b.dtype and torch.equal(a.contiguous().view(torch.uint8),b.contiguous().view(torch.uint8))),"rows":len(ri),"vocab":a.shape[-1],"trace_tensors":traces,
             "max_abs":float((a.float()-b.float()).abs().max()),"first_difference":failures[0] if failures else None,
             "failures":failures[:30],"n_failed_checks":len(failures)}
-def main():
+def load_got_trace(root, got_path, got, n):
+    from tools.qwen4_artifact_identity import sha256
+    root=Path(root).resolve()
+    if (got.get("trace") or Path(got_path).resolve()!=(root/"raw_logits.pt")
+            or got.get("trace_scope")!="full"):
+        raise ValueError("trace source is ambiguous or not paired with the raw file")
+    report=json.loads((root/"report.json").read_text())
+    names=[f"trace_step_{i:04d}.pt" for i in range(n)]
+    if (report.get("trace_step_files")!=names or sorted(p.name for p in root.glob("trace_step_*.pt"))!=names
+            or report.get("raw_sha256")!=sha256(got_path) or report.get("identity")!=got.get("identity")
+            or report.get("provenance")!=got.get("provenance") or report.get("sampling")!=got.get("sampling")
+            or report.get("generated_ids")!=got.get("generated_ids")
+            or report.get("trace_sha256")!=got.get("trace_digests")
+            or set(got.get("trace_digests") or {})!=set(names)):
+        raise ValueError("unverified/mismatched raw, trace manifest or run provenance")
+    records=[]
+    for name in names:
+        step=root/name
+        if step.is_symlink() or sha256(step)!=got["trace_digests"][name]:
+            raise ValueError("trace digest mismatch")
+        pairs=torch.load(step,map_location="cpu",weights_only=True)
+        if (not isinstance(pairs,list) or not all(isinstance(v,(tuple,list)) and len(v)==2 and
+                isinstance(v[0],str) and isinstance(v[1],torch.Tensor) for v in pairs)
+                or len(dict(pairs))!=len(pairs)):
+            raise ValueError("invalid or duplicate stage")
+        records.append(dict(pairs))
+    return records
+def main(argv=None):
+    from tools.qwen4_artifact_identity import sha256,validate_pair
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ref",required=True,type=Path);p.add_argument("--got",required=True,type=Path)
-    p.add_argument("--trace",action="store_true")
-    p.add_argument("--got-trace-dir",type=Path,help="scheduler report.json plus trace_step_NNNN.pt")
-    a=p.parse_args()
-    data=[torch.load(x,map_location="cpu",weights_only=True) for x in (a.ref,a.got)]
+    p.add_argument("--trace",action="store_true");p.add_argument("--got-trace-dir",type=Path)
+    p.add_argument("--expect-device",help="pin target evidence class, e.g. cuda:0")
+    p.add_argument("--expect-source-sha256",help="externally pinned producer source fingerprint")
+    p.add_argument("--ref-sha256");p.add_argument("--got-sha256")
+    a=p.parse_args(argv)
+    hashes=[sha256(x) for x in (a.ref,a.got)]
+    if any(want is not None and want!=actual for want,actual in zip((a.ref_sha256,a.got_sha256),hashes)):
+        raise ValueError("pinned artifact digest mismatch")
+    ref,got=[torch.load(x,map_location="cpu",weights_only=True) for x in (a.ref,a.got)]
+    validate_pair(ref,got,expect_device=a.expect_device,source_sha256=a.expect_source_sha256)
     if a.got_trace_dir:
         if not a.trace:p.error("--got-trace-dir requires --trace")
-        root=a.got_trace_dir
-        if data[1].get("trace"):raise ValueError("two conflicting trace sources")
-        names=json.loads((root/"report.json").read_text())["trace_step_files"]
-        if names!=[f"trace_step_{i:04d}.pt" for i in range(len(data[0]["chunks"]))]:
-            raise ValueError("nonconsecutive, extra or missing step files")
-        records=[]
-        for name in names:
-            pairs=torch.load(root/name,map_location="cpu",weights_only=True)
-            if (not isinstance(pairs,list) or not all(isinstance(v,(tuple,list)) and len(v)==2 and
-                    isinstance(v[0],str) and isinstance(v[1],torch.Tensor) for v in pairs)
-                    or len(dict(pairs))!=len(pairs)):raise ValueError("invalid or duplicate stage")
-            records.append(dict(pairs))
-        data[1]["trace"]=records
-    r=compare(*data,require_trace=a.trace);print(json.dumps(r,indent=2))
+        got["trace"]=load_got_trace(a.got_trace_dir,a.got,got,len(ref["chunks"]))
+    r=compare(ref,got,require_trace=a.trace)
+    r.update(artifact_sha256=dict(zip(("reference","observed"),hashes)),
+             observed_provenance=got["provenance"],reference_provenance=ref["provenance"],
+             expected_device=a.expect_device,GPU="GPU_NOT_RUN" if got["provenance"]["device"]=="sim"
+             else "GPU_ARTIFACT_NUMERIC_COMPARISON_ONLY")
+    print(json.dumps(r,indent=2))
     if not r["ok"]:raise SystemExit(1)
 
 

@@ -35,6 +35,7 @@ def parser():
     p.add_argument('--workspace-mib',type=int,default=1024)
     p.add_argument('--safety-mib',type=int,default=1024)
     p.add_argument('--trace',action='store_true',help='capture layer diagnostics, not performance mode')
+    p.add_argument('--timing', action='store_true', help='clean greedy scheduler timing; no raw logits or trace')
     return p
 
 
@@ -48,6 +49,9 @@ def _write_json(path,value):
 
 def main(argv=None):
     a=parser().parse_args(argv)
+    if a.timing and (a.plan_only or a.trace or a.forced_continuation is not None or a.chunks):
+        raise ValueError('--timing requires untraced free-running generation')
+    process_start=time.perf_counter()
     import torch
     from layer_streaming.qwen4_text_weights import Qwen4TextTensorStore,preflight_qwen4_text_checkpoint
     from layer_streaming.qwen4_streaming_binding import (plan_streaming,MIB,
@@ -59,7 +63,7 @@ def main(argv=None):
     cfg=json.loads(config_path.read_text())
     c=_config(cfg)
     from layer_streaming.entry_binding import decide_entry
-    from tools.qwen4_artifact_identity import checkpoint_identity
+    from tools.qwen4_artifact_identity import checkpoint_identity, sha256, qwen4_run_provenance
     identity=checkpoint_identity(root)
     decision=decide_entry(cfg,'qwen4_private_b1',device='sim' if a.simulate else (a.cuda or 'cuda:0'),
                  width=1,prefill='qwen4_hybrid_qsa_paged',decode='qwen4_hybrid_qsa_paged').require()
@@ -147,13 +151,17 @@ def main(argv=None):
     def trace(name,tensor):
         # Independent inspection only; record copies, not borrowed buffers.
         traces.append((str(name),tensor.detach().cpu().clone()))
+    generated_at=[]; sampling_start=None; completed_at=None
     t0=time.perf_counter()
     report['mode']='cuda_research' if a.cuda else 'cpu_simulation'
+    provenance=qwen4_run_provenance(torch,report['mode'],device,decision.executor,decision.prefill,
+                                    decision.decode,'tools/qwen4_streaming_research.py')
+    report['provenance']=provenance
     binding=None
     try:
         with Qwen4TextTensorStore(root,cfg) as store:
             binding=binding_cls(cfg,store,budget,device=device,top_k=min(10,c['vocab_size']),
-                               trace=trace if a.trace else None,logits_sink=record)
+                               trace=trace if a.trace else None,logits_sink=None if a.timing else record)
             if a.forced_continuation is not None:
                 # Same executor, page transactions and completion proofs as scheduler.
                 # Teacher forcing alone bypasses scheduler sampling, reported explicitly.
@@ -179,14 +187,23 @@ def main(argv=None):
                 sched=ContinuousBatchScheduler(None,binding,binding,max_active=1,max_batch_size=1,
                                       prefill_chunk_tokens=a.prefill_chunk,max_context_tokens=a.context,
                                       hybrid_binding=binding,hybrid_mode='research')
+                sampling_start=time.perf_counter()
                 req=sched.submit(1,ids,SamplingConfig(max_new_tokens=a.max_new_tokens,top_k=1,
                                       temperature=0.0),eos_token_ids=eos)
                 try:
                     while req.status not in ('finished','cancelled'):
+                        previous=len(req.generated)
                         sched.step()
+                        if len(req.generated)!=previous:
+                            if len(req.generated)!=previous+1:
+                                raise RuntimeError('expected one B1 token per emission')
+                            generated_at.append(time.perf_counter())
                     if req.status!='finished':
                         raise RuntimeError('request did not finish')
                     generated=list(req.generated)
+                    # Do not cut off elapsed time before the binding proves completion.
+                    binding.quiesce()
+                    completed_at=time.perf_counter()
                     sched.retire(1)
                 finally:
                     sched.close()
@@ -195,25 +212,43 @@ def main(argv=None):
             report['physical_pages']=binding.pool.snapshot()
             report['transfer_counters']=dict(binding._transport.counters)
             report['transfer_by_layer']={str(k):dict(v) for k,v in binding._transport.by_layer.items()}
-        if not raw or sorted(pos)!=list(range(len(pos))) or len(set(pos))!=len(pos):
-            raise RuntimeError('missing or repeated output positions')
         if checkpoint_identity(root)!=identity:
             raise RuntimeError('checkpoint identity changed during execution')
-        torch.save({'logits':torch.cat(raw,dim=1),'input_ids':ids,'forced_continuation':suffix,
-                    'generated_ids':generated,'positions':pos,'chunks':chunk_lengths,
-                    'identity':identity,'trace_layer_types':list(c['layer_types']),
-                    'trace_scope':'full' if a.trace else 'none',
-                    'provenance':{'torch':str(torch.__version__),'device':device,
-                                  'prefill_route':decision.prefill,'decode_route':decision.decode,
-                                  'mode':report['mode']}},a.output/'raw_logits.pt')
-        if a.trace:
-            report['trace_step_files']=trace_files
+        if a.timing:
+            if (not generated or len(generated)!=len(generated_at) or
+                    report['resources']['owners'] or report['resources']['quarantined'] or
+                    report['physical_pages']['allocated_pages'] or report['physical_pages']['owners'] or
+                    report['physical_pages']['pending'] or any(report['resources']['used'].values()) or report['physical_pages']['quarantined']):
+                raise RuntimeError('missing generation/completion/cleanup proof')
+            intervals=[v-u for u,v in zip(generated_at,generated_at[1:])]
+            report['timing']={'scope':'single_B1_request_after_instance_init',
+                'cold_setup_seconds':sampling_start-process_start,
+                'TTFT_seconds':generated_at[0]-sampling_start,
+                'inter_token_seconds':intervals,
+                'TPOT_seconds':sum(intervals)/len(intervals) if intervals else None,
+                'request_to_complete_seconds':completed_at-sampling_start,
+                'output_tokens':len(generated),'repeats':1,'stability':'insufficient_samples',
+                'evidence':'cpu_simulation_only' if a.simulate else 'hardware_observation_unqualified'}
+        else:
+            if not raw or pos!=list(range(len(pos))):
+                raise RuntimeError('missing, reordered or repeated output positions')
+            trace_digests={name:sha256(a.output/name) for name in trace_files}
+            torch.save({'logits':torch.cat(raw,dim=1),'input_ids':ids,'forced_continuation':suffix,
+                        'generated_ids':generated,'positions':pos,'chunks':chunk_lengths,
+                        'sampling':report['sampling'],'max_new_tokens':a.max_new_tokens,'eos_ids':eos,
+                        'identity':identity,'trace_layer_types':list(c['layer_types']),
+                        'trace_scope':'full' if a.trace else 'none',
+                        'trace_digests':trace_digests,'provenance':provenance},a.output/'raw_logits.pt')
+            if a.trace:
+                report['trace_step_files']=trace_files
+                report['trace_sha256']=trace_digests
+            report['raw_rows']=len(pos)
+            report['raw_sha256']=sha256(a.output/'raw_logits.pt')
+            report['elapsed_seconds']=time.perf_counter()-t0
+            report['elapsed_scope']='diagnostic_includes_artifact_IO_not_performance'
         report['generated_ids']=generated
-        report['raw_rows']=len(pos)
-        report['raw_sha256']=hashlib.sha256((a.output/'raw_logits.pt').read_bytes()).hexdigest()
-        report['elapsed_seconds']=time.perf_counter()-t0
         report['host_peak_rss_kib']=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        report['timing_includes_raw_logits_copy']=True
+        report['timing_includes_raw_logits_copy']=not a.timing
         report['GPU']='EXECUTED_UNQUALIFIED' if a.cuda else 'GPU_NOT_RUN'
         if a.cuda:
             report['allocator_peak_allocated_bytes']=torch.cuda.max_memory_allocated(device)

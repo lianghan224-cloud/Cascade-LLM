@@ -9,9 +9,9 @@ import os
 
 
 if __package__:
-    from .qwen4_artifact_identity import checkpoint_identity
+    from .qwen4_artifact_identity import checkpoint_identity, qwen4_run_provenance
 else:
-    from qwen4_artifact_identity import checkpoint_identity
+    from qwen4_artifact_identity import checkpoint_identity, qwen4_run_provenance
 
 
 def main():
@@ -84,6 +84,8 @@ def main():
           "input_ids":r["input_ids"],"forced_continuation":r["forced_continuation"],
           "resources":{"pages":pool.snapshot(),"state":coord.snapshot()},
           "source":"Cascade streaming simulator; NO GPU"}
+    data["provenance"]=qwen4_run_provenance(torch,"cpu_simulation","sim","direct_cpu_replay",
+        "qwen4_hybrid_qsa_paged","qwen4_hybrid_qsa_paged","tools/replay_qwen4_stream_cpu.py")
     with a.out.open("xb") as f:torch.save(data,f)
     print(json.dumps({"shape":list(data["logits"].shape),"resources":data["resources"]}))
 

@@ -94,12 +94,35 @@ def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=Non
     return ledger, routing
 
 
+def load_reference(path, *, model, prompts, count, identity, attention, vocab_size):
+    import torch
+    from tools.qwen4_artifact_identity import sha256
+    ref=torch.load(path,map_location='cpu',weights_only=True)
+    if (ref.get('producer')!='transformers.independent_greedy' or ref.get('model')!=model
+            or ref.get('checkpoint_identity')!=identity or ref.get('prompts')!=prompts
+            or ref.get('recorded_steps')!=count or ref.get('dtype')!='bfloat16'
+            or ref.get('attn_implementation')!=attention or ref.get('device') not in ('cpu','cuda:0')
+            or not isinstance(ref.get('torch'),str) or not ref['torch']
+            or not isinstance(ref.get('transformers'),str) or not ref['transformers']
+            or not isinstance(ref.get('reference'),list) or len(ref['reference'])!=len(prompts)):
+        raise ValueError('reference input, checkpoint or producer mismatch')
+    for r in ref['reference']:
+        rows=r['logits']
+        if (rows.dtype!=torch.float32 or rows.shape!=(count,vocab_size) or not rows.isfinite().all()
+                or r['token_ids']!=rows.argmax(-1).tolist()):
+            raise ValueError('reference lacks a complete finite free-greedy trajectory')
+    return ref,sha256(path)
+
+
 def main(argv=None):
     a=parser().parse_args(argv)
     if a.reference_gpu and not a.reference_only:
         raise ValueError('--reference-gpu requires --reference-only')
     name,route,cap,pages,widths=PROFILES[a.model]
     checkpoint=a.models_root/name
+    from tools.qwen4_artifact_identity import checkpoint_identity
+    identity=checkpoint_identity(checkpoint)
+    vocab_size=json.loads((checkpoint/'config.json').read_text())['vocab_size']
     if a.samples:
         prompts=json.loads(a.samples.read_text())
         source='user_supplied_frozen_ids'
@@ -121,7 +144,7 @@ def main(argv=None):
             '--host-budget-mib','131072','--port','0']
     common+=['--gpu-memory-budget-mib','22528'] if a.model=='olmoe' else ['--gpu-weight-budget-mib','4096']
     a.output.mkdir(parents=True,exist_ok=False)
-    receipt={'model':a.model,'checkpoint':str(checkpoint),'samples':prompts,
+    receipt={'checkpoint_identity':identity,'model':a.model,'checkpoint':str(checkpoint),'samples':prompts,
              'input_source':source,'generation_tokens':count,'route':route,
              'widths_required':widths,'runtime_argv':common,'GPU':'GPU_NOT_RUN','numeric':'NOT_RUN'}
     def save():
@@ -136,6 +159,7 @@ def main(argv=None):
     import torch
     if a.reference_only:
         # Independent Transformers CPU, never imports Cascade model math.
+        import transformers
         from transformers import AutoModelForCausalLM
         ref_device='cuda:0' if a.reference_gpu else 'cpu'
         hf=AutoModelForCausalLM.from_pretrained(checkpoint,local_files_only=True,
@@ -154,14 +178,22 @@ def main(argv=None):
                     tokens.append(token)
                     seq=torch.tensor([[token]],dtype=torch.long,device=ref_device)
                 refs.append({'token_ids':tokens,'logits':torch.stack(rows)})
-        torch.save({'prompts':prompts,'reference':refs,'device':ref_device,
-                    'attn_implementation':a.reference_attn,'torch':torch.__version__},a.output/'hf_reference.pt')
+        if checkpoint_identity(checkpoint)!=identity:
+            raise ValueError('checkpoint changed during reference generation')
+        torch.save({'producer':'transformers.independent_greedy','model':a.model,'checkpoint_identity':identity,
+                    'recorded_steps':count,'dtype':'bfloat16','transformers':str(transformers.__version__),'prompts':prompts,'reference':refs,'device':ref_device,
+                    'attn_implementation':a.reference_attn,'torch':str(torch.__version__)},a.output/'hf_reference.pt')
         receipt['numeric']='HF_INDEPENDENT_REFERENCE_ONLY'
         receipt['reference_device']=ref_device
         receipt['reference_attn']=a.reference_attn
         receipt['GPU']='REFERENCE_EXECUTED' if a.reference_gpu else 'GPU_NOT_RUN'
         save()
         return 0
+    hf=None
+    if a.reference:
+        hf,receipt['reference_sha256']=load_reference(a.reference,model=a.model,prompts=prompts,count=count,
+                            identity=identity,attention=a.reference_attn,vocab_size=vocab_size)
+        receipt['reference_provenance']={k:hf[k] for k in ('producer','torch','transformers','device','attn_implementation','dtype')}
     from tools.serve_gloo_pp_cpu import main as serve
     from tools.replay_validation_service import replay_one
     from layer_streaming import batch_scheduler
@@ -228,7 +260,7 @@ def main(argv=None):
         for t in thread:t.join()
     finally:
         batch_scheduler.run_batch_work_item=original
-        torch.save({'responses':responses,'raw_rows':rows,'calls':calls},a.output/'raw_replay.pt')
+        torch.save({'checkpoint_identity':identity,'model':a.model,'prompts':prompts,'responses':responses,'raw_rows':rows,'calls':calls},a.output/'raw_replay.pt')
         receipt['GPU']='EXECUTED_UNQUALIFIED'
         receipt['errors']=failures
         receipt['actual_decode_widths']=sorted(set(len(c['request_ids']) for c in calls
@@ -249,7 +281,8 @@ def main(argv=None):
         if not torch.equal(x,serial[i]):mismatches.append(rid)
     receipt['B1_bitwise_mismatched_requests']=mismatches
     if a.reference:
-        hf=torch.load(a.reference,map_location='cpu',weights_only=True)
+        if checkpoint_identity(checkpoint)!=identity:
+            raise ValueError('checkpoint changed during Cascade execution')
         if hf['prompts']!=prompts or len(hf['reference'])!=len(prompts):
             raise ValueError('reference input mismatch')
         bad=[]
