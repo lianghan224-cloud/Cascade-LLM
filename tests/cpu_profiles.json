@@ -91,7 +91,8 @@
       "test_qwen3_moe_adapter",
       "test_moe_adapter",
       "test_mixtral_adapter",
-      "test_batch_service_plan"
+      "test_batch_service_plan",
+      "test_serve_entry"
     ],
     "backend_plan": [
       "test_backend_plan",
