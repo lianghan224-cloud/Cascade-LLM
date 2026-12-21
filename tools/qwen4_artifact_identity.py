@@ -38,18 +38,27 @@ def source_fingerprint(root, paths):
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
-def qwen4_run_provenance(torch, mode, device, binding, prefill, decode, runner):
+def qwen4_source_fingerprint(runner):
+    if runner not in ("tools/qwen4_streaming_research.py","tools/replay_qwen4_stream_cpu.py"):
+        raise ValueError("unknown source runner")
+
     root = Path(__file__).resolve().parents[1]
     files = [runner, "tools/qwen4_artifact_identity.py",
              "layer_streaming/qwen4_streaming.py", "layer_streaming/qwen4_transfer.py",
              "layer_streaming/qwen4_text_weights.py", "layer_streaming/qwen4_text_cpu.py",
              "layer_streaming/qwen4_paged_state.py", "layer_streaming/state_resources.py",
              "layer_streaming/qwen4_streaming_binding.py", "layer_streaming/entry_binding.py", "layer_streaming/backend_plan.py",
-             "layer_streaming/batch_scheduler.py", "layer_streaming/chat.py"]
+             "layer_streaming/batch_scheduler.py", "layer_streaming/chat.py",
+             "layer_streaming/batch_schedule.py", "layer_streaming/batch_generation.py",
+             "layer_streaming/model_registry.py"]
+    return source_fingerprint(root, files)
+
+
+def qwen4_run_provenance(torch, mode, device, binding, prefill, decode, runner):
     return {"schema": 1, "producer": "cascade.qwen4", "mode": mode, "device": str(device),
             "torch": str(torch.__version__), "cuda_build": torch.version.cuda,
             "binding": binding, "prefill_route": prefill, "decode_route": decode,
-            "source_sha256": source_fingerprint(root, files), "runner": runner}
+            "source_sha256": qwen4_source_fingerprint(runner), "runner": runner}
 
 
 def validate_pair(ref, got, *, expect_device=None, source_sha256=None):
@@ -70,6 +79,9 @@ def validate_pair(ref, got, *, expect_device=None, source_sha256=None):
             raise ValueError("missing or invalid scheduler sampling provenance")
         if actual=="teacher_forced_direct_same_binding" and got.get("generated_ids")!=[]:
             raise ValueError("teacher-forced witness declares generated tokens")
+    if gp.get("runner")=="tools/replay_qwen4_stream_cpu.py" and (
+            got.get("sampling")!="teacher_forced_direct_cpu_replay" or got.get("generated_ids")!=[]):
+        raise ValueError("direct streaming replay cannot generate scheduler evidence")
     device = gp.get("device")
     if expect_device is not None and device != expect_device:
         raise ValueError("artifact device differs from requested evidence class")

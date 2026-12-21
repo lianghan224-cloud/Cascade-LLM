@@ -84,6 +84,7 @@ def main():
           "input_ids":r["input_ids"],"forced_continuation":r["forced_continuation"],
           "resources":{"pages":pool.snapshot(),"state":coord.snapshot()},
           "source":"Cascade streaming simulator; NO GPU"}
+    data.update(sampling="teacher_forced_direct_cpu_replay",generated_ids=[])
     data["provenance"]=qwen4_run_provenance(torch,"cpu_simulation","sim","direct_cpu_replay",
         "qwen4_hybrid_qsa_paged","qwen4_hybrid_qsa_paged","tools/replay_qwen4_stream_cpu.py")
     with a.out.open("xb") as f:torch.save(data,f)

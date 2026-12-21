@@ -143,3 +143,27 @@ class EvidenceStorageTests(unittest.TestCase):
         for extra in (["--trace"],["--forced-continuation","3"],["--chunks","1"]):
             with self.subTest(extra=extra),self.assertRaisesRegex(ValueError,"untraced free-running"):
                 main(["--checkpoint",".","--simulate","--timing",*extra])
+class EvidenceCLITests(unittest.TestCase):
+    def test_current_source_and_direct_replay_sampling(self):
+        import contextlib,io,tempfile
+        from pathlib import Path
+        from tools.qwen4_artifact_identity import qwen4_run_provenance
+        from tools.compare_qwen4_artifacts import main
+        with tempfile.TemporaryDirectory() as tmp,contextlib.redirect_stdout(io.StringIO()):
+            ref=OracleArtifactTests().gold()
+            ref.update(provenance=dict(oracle="HF eager CPU",torch="2.8.0+cpu",dtype="bfloat16",transformers="5.27.0"))
+            gp=qwen4_run_provenance(torch,"cpu_simulation","sim","direct_cpu_replay","qwen4_hybrid_qsa_paged",
+                                    "qwen4_hybrid_qsa_paged","tools/replay_qwen4_stream_cpu.py")
+            got={**ref,"provenance":gp,"sampling":"teacher_forced_direct_cpu_replay","generated_ids":[]}
+            r=Path(tmp)/"hf.pt";g=Path(tmp)/"obs.pt"
+            args=["--ref",str(r),"--got",str(g),"--trace","--expect-device","sim"]
+            torch.save(ref,r);torch.save(got,g);main(args)
+            gp["source_sha256"]="a"*64
+            torch.save(got,g)
+            with self.assertRaisesRegex(ValueError,"source/runtime"):main(args)
+            main(args+["--expect-source-sha256","a"*64])
+            got["sampling"]="greedy_scheduler_B1"
+            got["generated_ids"]=[19]
+            torch.save(got,g)
+            with self.assertRaisesRegex(ValueError,"cannot generate"):
+                main(args+["--expect-source-sha256","a"*64])

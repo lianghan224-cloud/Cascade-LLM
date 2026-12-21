@@ -146,7 +146,7 @@ def load_got_trace(root, got_path, got, n):
         records.append(dict(pairs))
     return records
 def main(argv=None):
-    from tools.qwen4_artifact_identity import sha256,validate_pair
+    from tools.qwen4_artifact_identity import sha256,validate_pair,qwen4_source_fingerprint
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ref",required=True,type=Path);p.add_argument("--got",required=True,type=Path)
     p.add_argument("--trace",action="store_true");p.add_argument("--got-trace-dir",type=Path)
@@ -158,13 +158,17 @@ def main(argv=None):
     if any(want is not None and want!=actual for want,actual in zip((a.ref_sha256,a.got_sha256),hashes)):
         raise ValueError("pinned artifact digest mismatch")
     ref,got=[torch.load(x,map_location="cpu",weights_only=True) for x in (a.ref,a.got)]
-    validate_pair(ref,got,expect_device=a.expect_device,source_sha256=a.expect_source_sha256)
+    runner=got.get("provenance",{}).get("runner")
+    expected_source=a.expect_source_sha256 or qwen4_source_fingerprint(runner)
+    validate_pair(ref,got,expect_device=a.expect_device,source_sha256=expected_source)
     if a.got_trace_dir:
         if not a.trace:p.error("--got-trace-dir requires --trace")
         got["trace"]=load_got_trace(a.got_trace_dir,a.got,got,len(ref["chunks"]))
     r=compare(ref,got,require_trace=a.trace)
     r.update(artifact_sha256=dict(zip(("reference","observed"),hashes)),
              observed_provenance=got["provenance"],reference_provenance=ref["provenance"],
+             expected_source_sha256=expected_source,
+             source_check="external_pin" if a.expect_source_sha256 else "current_checkout",
              expected_device=a.expect_device,GPU="GPU_NOT_RUN" if got["provenance"]["device"]=="sim"
              else "GPU_ARTIFACT_NUMERIC_COMPARISON_ONLY")
     print(json.dumps(r,indent=2))
