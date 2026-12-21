@@ -30,6 +30,7 @@ def main():
     tc=c["text_config"]; dtype=torch.bfloat16; page_size=4
     trace=[]; capture={}; out=[]; pos=0
     def observe(k,t):
+        if r.get("trace_scope")=="routes" and not k.endswith((".router_ids",".router_weights")):return
         if k in capture:raise ValueError("duplicate stream observation: "+k)
         capture[k]=t.detach().cpu().contiguous().clone()
     transport=make_transport(plan_transfer(c,slots=2,head_rows=128,max_prefill_tokens=max(chunks)),

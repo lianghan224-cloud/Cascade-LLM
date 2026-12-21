@@ -13,14 +13,25 @@ from pathlib import Path
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--checkpoint",type=Path,required=True)
-    p.add_argument("--ids",required=True,help="comma-separated prompt+forced continuation")
-    p.add_argument("--chunks",required=True,help="comma-separated positive chunk sizes")
+    p.add_argument("--ids",help="comma-separated prompt+forced continuation")
+    p.add_argument("--chunks",help="comma-separated positive chunk sizes")
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--trace",action="store_true")
+    p.add_argument("--g3-suite",action="store_true",
+                   help="One model load, separately reset 8+2,16+4,32+8 BF16 CPU references; route traces only")
     a=p.parse_args()
-    ids=list(map(int,a.ids.split(","))); chunks=list(map(int,a.chunks.split(",")))
-    if not chunks or min(chunks)<1 or sum(chunks)!=len(ids):
-        p.error("chunks must cover all input IDs exactly")
+    if a.g3_suite:
+        if a.ids or a.chunks or a.trace:
+            p.error("suite freezes tokens, chunks and route probes")
+        seq=[9419,1814,11,17,23,31,37,41,47,53,59,61,67,71,73,79,83,89,97,101,
+             103,107,109,113,127,131,137,139,149,151,157,163,167,173,179,181,191,193,197,199]
+        cases=[(seq[:n+m],[n]+[1]*m,a.out/f"hf-{n}plus{m}.pt") for n,m in ((8,2),(16,4),(32,8))]
+    else:
+        if not a.ids or not a.chunks:p.error("provide --ids and --chunks or --g3-suite")
+        ids=list(map(int,a.ids.split(",")));chunks=list(map(int,a.chunks.split(",")))
+        if not chunks or min(chunks)<1 or sum(chunks)!=len(ids):
+            p.error("chunks must cover all input IDs exactly")
+        cases=[(ids,chunks,a.out)]
     if os.environ.get("CUDA_VISIBLE_DEVICES")!="-1" or a.out.exists():
         raise ValueError("hide GPUs and use a new output path")
     import torch,transformers
@@ -50,6 +61,11 @@ def main():
             v=r[index] if index is not None else r
             save(f"layer.{i}.{stage}",v)
         return take
+    if a.g3_suite:
+        a.out.mkdir(parents=True,exist_ok=False)
+        for i,l in enumerate(model.model.language_model.layers):
+            l.mlp.gate.register_forward_hook(hook(i,"router_ids",2))
+            l.mlp.gate.register_forward_hook(hook(i,"router_weights",1))
     if a.trace:
         for i,l in enumerate(model.model.language_model.layers):
             l.register_forward_hook(hook(i,"out"))
@@ -69,31 +85,33 @@ def main():
             save(f"layer.{current_layer[0]}.qsa_visible",mask[:,0]==0)
             return mask
         hf.build_attention_mask_from_topk=observe
-    trace=[]; rows=[]; pos=0; cache=None
-    with torch.inference_mode():
-        for count in chunks:
-            capture.clear()
-            r=model(input_ids=torch.tensor([ids[pos:pos+count]]),use_cache=True,cache=cache)
-            cache=r.cache
-            rows.append(r.logits.detach().cpu().clone())
-            if a.trace:
-                for i,l in enumerate(model.model.language_model.layers):
-                    if l.layer_type=="linear_attention":
-                        save(f"layer.{i}.recurrent",cache.get_recurrent_state(i,state_idx=0))
-                trace.append(dict(capture))
-            pos+=count
-    cfg=a.checkpoint/"config.json"
-    index=a.checkpoint/"model.safetensors.index.json"
-    identity={x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in
-              (cfg,index,a.checkpoint/"fixture_identity.json") if x.is_file()}
-    data={"logits":torch.cat(rows,dim=1),"trace":trace,"chunks":chunks,"positions":list(range(len(ids))),
-          "input_ids":ids[:chunks[0]],"forced_continuation":ids[chunks[0]:],"identity":identity,
-          "provenance":{"oracle":"HF eager CPU","transformers":str(transformers.__version__),
-             "torch":str(torch.__version__),"dtype":"bfloat16","seed":431,"tokenizer":"fixed token IDs",
-             "template":None,"rope":json.loads(cfg.read_text())["text_config"]["rope_parameters"]}}
-    with a.out.open("xb") as f:torch.save(data,f)
-    print(json.dumps({"file":str(a.out),"chunks":chunks,"logits_shape":list(data["logits"].shape),
-                      "trace_keys":[len(r) for r in trace],"identity":identity},indent=2))
+    for ids,chunks,target in cases:
+        trace=[]; rows=[]; pos=0; cache=None
+        with torch.inference_mode():
+            for count in chunks:
+                capture.clear()
+                r=model(input_ids=torch.tensor([ids[pos:pos+count]]),use_cache=True,cache=cache)
+                cache=r.cache
+                rows.append(r.logits.detach().cpu().clone())
+                if a.trace:
+                    for i,l in enumerate(model.model.language_model.layers):
+                        if l.layer_type=="linear_attention":
+                            save(f"layer.{i}.recurrent",cache.get_recurrent_state(i,state_idx=0))
+                if a.trace or a.g3_suite:trace.append(dict(capture))
+                pos+=count
+        cfg=a.checkpoint/"config.json"
+        index=a.checkpoint/"model.safetensors.index.json"
+        identity={x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in
+                  (cfg,index,a.checkpoint/"fixture_identity.json") if x.is_file()}
+        data={"logits":torch.cat(rows,dim=1),"trace":trace,"trace_scope":"routes" if a.g3_suite else ("full" if a.trace else "none"),"chunks":chunks,"positions":list(range(len(ids))),
+              "input_ids":ids[:chunks[0]],"forced_continuation":ids[chunks[0]:],"identity":identity,
+              "provenance":{"oracle":"HF eager CPU","transformers":str(transformers.__version__),
+                 "torch":str(torch.__version__),"dtype":"bfloat16","seed":431,"tokenizer":"fixed token IDs",
+                 "template":None,"rope":json.loads(cfg.read_text())["text_config"]["rope_parameters"]}}
+        with target.open("xb") as f:torch.save(data,f)
+        print(json.dumps({"file":str(target),"chunks":chunks,"logits_shape":list(data["logits"].shape),
+                          "trace_keys":[len(r) for r in trace],"identity":identity},indent=2))
+
 
 
 if __name__=="__main__":
