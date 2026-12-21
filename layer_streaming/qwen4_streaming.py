@@ -32,7 +32,8 @@ class Qwen4StreamingExecutor:
         self.index=IndexedWeights(store,config)
         p=transport.plan
         if plan_transfer(config,slots=p.slots,head_rows=head_rows,max_prefill_tokens=p.max_prefill_tokens,
-                         expert_cache_entries=p.expert_cache_entries,prefetch=p.prefetch)!=p:
+                         expert_cache_entries=p.expert_cache_entries,prefetch=p.prefetch,
+                         resident_head_tiles=p.resident_head_tiles)!=p:
             raise ValueError("Qwen4 transfer plan mismatch")
         if getattr(torch,self.index.specs["lm_head.weight"][1])!=dtype:
             raise ValueError("streaming run must use native checkpoint dtype")
@@ -48,6 +49,7 @@ class Qwen4StreamingExecutor:
         self._identity=(self.store,self.index,self.transport,self.c,self.transport.plan,
                         self.dtype,self.device,self.max_context,self.head_rows)
         self._sealed_config=comparison_fingerprint(config)
+        if p.resident_head_tiles: transport.bind_head(self,self.index.view("lm_head.weight"))
         self._closed=False
 
     def check_contract(self):
@@ -59,6 +61,8 @@ class Qwen4StreamingExecutor:
                 or self._identity[5:]!=(self.dtype,self.device,self.max_context,self.head_rows)):
             raise RuntimeError("streaming execution identity changed")
         self.index.verify(); self.transport._ensure()
+        if self.transport.plan.resident_head_tiles:
+            self.transport.check_head(self.index.view("lm_head.weight"))
 
     def synchronize(self):
         self.transport.synchronize()
@@ -210,7 +214,9 @@ class Qwen4StreamingExecutor:
                 logits=x.new_empty((*x.shape[:-1],head.size(0)))
                 for start in range(0,head.size(0),self.head_rows):
                     tile=head[start:start+self.head_rows]
-                    with tr.pack([("head",tile)],"lm_head") as pack:
+                    source=(tr.head_pack(head,start) if tr.plan.resident_head_tiles else
+                            tr.pack([("head",tile)],"lm_head"))
+                    with source as pack:
                         logits[...,start:start+len(tile)]=F.linear(x,pack["head"])
                 return logits,new,tr.proof()
         except BaseException:

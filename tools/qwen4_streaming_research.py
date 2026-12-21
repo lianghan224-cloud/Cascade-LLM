@@ -28,6 +28,8 @@ def parser():
     p.add_argument('--slots',choices=(1,2),type=int,default=2)
     p.add_argument('--no-prefetch',action='store_true')
     p.add_argument('--head-rows',type=int,default=4096)
+    p.add_argument('--resident-head-tiles',type=int,default=0,
+                   help='opt in to a fixed prefix of existing LM head tiles; zero disables')
     p.add_argument('--expert-cache-entries',type=int,default=0)
     p.add_argument('--host-budget-mib',type=int,default=131072)
     p.add_argument('--pinned-budget-mib',type=int,default=512)
@@ -86,7 +88,7 @@ def main(argv=None):
     if a.slots==1 and not a.no_prefetch:
         raise ValueError('one slot requires --no-prefetch')
     budget=plan_streaming(cfg,max_context=a.context,page_size=a.page_size,max_prefill=a.prefill_chunk,
-                 head_rows=a.head_rows,slots=a.slots,expert_cache_entries=a.expert_cache_entries,
+                 head_rows=a.head_rows,slots=a.slots,expert_cache_entries=a.expert_cache_entries,resident_head_tiles=a.resident_head_tiles,
                  prefetch=not a.no_prefetch,host_budget=a.host_budget_mib*MIB,
                  pinned_budget=a.pinned_budget_mib*MIB,device_budget=a.device_budget_mib*MIB,
                  workspace_bytes=a.workspace_mib*MIB,safety_bytes=a.safety_mib*MIB)
@@ -113,7 +115,8 @@ def main(argv=None):
     available=next(int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines()
                    if line.startswith('MemAvailable:'))
     report['host_memavailable_bytes']=available
-    if available<budget.host_required:
+    host_required=budget.host_required+(budget.transfer.resident_head_bytes if a.simulate else 0)
+    if available<host_required or host_required>budget.host_budget:
         raise ValueError('available host memory below conservative declared budget')
     # No device inquiry in the plan or simulation branch.
     if a.cuda:
@@ -223,6 +226,8 @@ def main(argv=None):
                 report['transfer_ledger']=binding._transport.ledger.summary()
             report['transfer_counters']=dict(binding._transport.counters)
             report['transfer_by_layer']={str(k):dict(v) for k,v in binding._transport.by_layer.items()}
+        if budget.transfer.resident_head_tiles:
+            report['head_residency']=binding._transport.head_snapshot()
         if binding._transport.ledger is not None:
             binding._transport.ledger.require_valid()
             if not a.timing:
@@ -274,6 +279,8 @@ def main(argv=None):
     except BaseException as exc:
         report['error']=repr(exc)
         if binding is not None:
+            if budget.transfer.resident_head_tiles:
+                report['head_residency']=binding._transport.head_snapshot()
             if binding._transport.ledger is not None:
                 report['transfer_ledger']=binding._transport.ledger.summary()
             report['transfer_counters']=dict(binding._transport.counters)

@@ -36,6 +36,8 @@ class TransferPlan:
     # (layer, common bytes); layer -1 denotes the final residual mixer.
     common_bytes: tuple
     route_no_hits_one_token: int
+    resident_head_tiles: int = 0
+    resident_head_bytes: int = 0
 
     @property
     def pinned_bytes(self):
@@ -50,11 +52,14 @@ class TransferPlan:
         return self.expert_cache_entries * self.expert_bytes
 
     def as_dict(self):
-        return dict(asdict(self), pinned_bytes=self.pinned_bytes,
+        data=asdict(self)
+        if not self.resident_head_tiles:
+            del data["resident_head_tiles"],data["resident_head_bytes"]
+        return dict(data, pinned_bytes=self.pinned_bytes,
                     device_slot_bytes=self.device_slot_bytes, cache_bytes=self.cache_bytes)
 
 def plan_transfer(config, *, slots=2, head_rows=4096, max_prefill_tokens=32,
-                  expert_cache_entries=0, prefetch=True):
+                  expert_cache_entries=0, prefetch=True,resident_head_tiles=0):
     if (type(slots) is not int or slots not in (1,2) or type(prefetch) is not bool or
             type(expert_cache_entries) is not int or expert_cache_entries < 0 or
             any(type(x) is not int or x < 1 for x in (head_rows, max_prefill_tokens))):
@@ -62,6 +67,10 @@ def plan_transfer(config, *, slots=2, head_rows=4096, max_prefill_tokens=32,
     specs = qwen4_text_weight_specs(config)
     c = config["text_config"]
     b = dict(float32=4,bfloat16=2)[specs["lm_head.weight"][1]]
+    if (type(resident_head_tiles) is not int or not
+            0<=resident_head_tiles<=(c["vocab_size"]+head_rows-1)//head_rows):
+        raise ValueError("resident_head_tiles must be an exact count within the existing head tiling")
+    resident=b*c["hidden_size"]*min(c["vocab_size"],resident_head_tiles*head_rows)
     common = Counter()
     for key,(shape,_) in specs.items():
         if _common(key):
@@ -73,7 +82,7 @@ def plan_transfer(config, *, slots=2, head_rows=4096, max_prefill_tokens=32,
                b*max_prefill_tokens*max(c["hidden_size"],c["ple_embed_dim"]))
     return TransferPlan(slots,size,ebytes,head_rows,max_prefill_tokens,expert_cache_entries,
                         prefetch,tuple(sorted(common.items())),
-                        len(c["layer_types"])*c["num_experts_per_tok"]*ebytes)
+                        len(c["layer_types"])*c["num_experts_per_tok"]*ebytes,resident_head_tiles,resident)
 
 class IndexedWeights:
     """Order of axes is checked *before* selecting a single physical expert."""
@@ -146,6 +155,7 @@ class _Ticket:
     generation: int
     layout: tuple
     record: object = None
+    destination: object = None
 
 
 class _Transport:
@@ -179,6 +189,12 @@ class _Transport:
         self.cache_buffers=[torch.empty(plan.expert_bytes,dtype=torch.uint8,device=self.device)
                             for _ in range(plan.expert_cache_entries)]
         self.free=list(range(len(self.cache_buffers)))
+        # One precharged device allocation, never a second copy through a device slot.
+        self._head_slab=(torch.empty(plan.resident_head_bytes,dtype=torch.uint8,device=self.device)
+                         if plan.resident_head_tiles else None)
+        self._head_bound=None
+        self._head_states={}
+        self._head_readers=0
         if real:
             # The caching allocator can return storage whose preceding default
             # stream consumer is unfinished even for newly empty tensors.
@@ -195,24 +211,40 @@ class _Transport:
         e.record(stream)
         return e
 
+    def _mark_heads_ready(self, immutable_starts):
+        if self.quarantined: return
+        for start in immutable_starts:
+            state=self._head_states.get(start)
+            if state and state[0]=='submitted':
+                self._head_states[start]=('ready',state[1])
+                self.counters['resident_head_init_completed_bytes']+=state[1]
+
     def proof(self):
+        observed=self.ledger.witness() if self.ledger is not None else None
+        starts=tuple(k for k,v in self._head_states.items() if v[0]=='submitted')
+        def completed(proof):
+            if observed is not None: observed(proof)
+            self._mark_heads_ready(starts)
         return _Proof(self.fence(self.copy),self.fence(self.compute),
-                      on_done=self.ledger.witness() if self.ledger is not None else None)
+                      on_done=completed if starts or observed is not None else None)
 
     def synchronize(self):
         if self.compute is not None:
             self.copy.synchronize()
             if self.ledger is not None: self.ledger.witness('copy')('copy_stream_waited')
             self.compute.synchronize()
+            self._mark_heads_ready(tuple(self._head_states))
             if self.ledger is not None: self.ledger.witness('compute')('compute_stream_waited')
 
     def close(self):
-        if self.closed: return
-        if any(s.consuming or (s.busy and not self.quarantined) for s in self._slots):
-            raise RuntimeError('cannot close while transfer tickets are active')
-        self.synchronize()   # no release if either stream has unknown completion
-        self.closed=True
-        self.cache.clear(); self._slots.clear(); self.cache_buffers.clear()
+        with self._lock:
+            if self.closed: return
+            if self._head_readers or any(s.consuming or (s.busy and not self.quarantined) for s in self._slots):
+                raise RuntimeError('cannot close while transfer tickets are active')
+            self.synchronize()   # no release if either stream has unknown completion
+            self.closed=True
+            self.cache.clear(); self._slots.clear(); self.cache_buffers.clear()
+            self._head_states.clear(); self._head_slab=None; self._head_bound=None
 
     def _ensure(self):
         if self.closed or self.quarantined:
@@ -226,6 +258,9 @@ class _Transport:
         return self.ledger.copy(rec,call,blocking=blocking)
 
     def submit(self, items, group, *, prefetch=False, expert=None):
+        return self._submit(items,group,prefetch=prefetch,expert=expert)
+
+    def _submit(self, items, group, *, prefetch=False, expert=None, head_start=None):
         self._ensure()
         items=list(items)
         if not items or len(dict(items))!=len(items): raise ValueError("empty or duplicate pack")
@@ -245,8 +280,11 @@ class _Transport:
             self._cursor=(idx+1)%len(self._slots); s.busy=True; s.generation+=1
         offset=0; layout=[]
         try:
-            record=(self.ledger.op(group,'H2D',n,'copy',slot=idx,generation=s.generation,
+            target=s.dev if head_start is None else self._head_destination(head_start,items,n)
+            tag=group if head_start is None else 'lm_head_resident_init'
+            record=(self.ledger.op(tag,'H2D',n,'copy',slot=idx,generation=s.generation,
                                    prefetch=prefetch,expert=expert) if self.ledger is not None else None)
+            if record is not None and head_start is not None: record["head_start"]=head_start
             if s.ready is not None:
                 s.ready.synchronize()  # pre-existing host-slot safety wait
                 if self.ledger is not None:
@@ -257,18 +295,26 @@ class _Transport:
                 s.host[offset:offset+raw.numel()].copy_(raw)
                 layout.append((name,offset,raw.numel(),tuple(t.shape),t.dtype))
                 offset+=raw.numel()
+            def enqueue(async_copy):
+                if head_start is not None:
+                    self._head_states[head_start]=('attempted',n)
+                def issue():
+                    return target[:n].copy_(s.host[:n],non_blocking=async_copy)
+                if record is None: issue()
+                else: self.ledger.copy(record,issue)
+                if head_start is not None:
+                    self.counters['resident_head_init_submitted_bytes']+=n
+                    self._head_states[head_start]=('submitted',n)
             if self.copy is not None:
                 with torch.cuda.stream(self.copy):
                     if s.reuse is not None: self.copy.wait_event(s.reuse)
-                    if record is None: s.dev[:n].copy_(s.host[:n],non_blocking=True)
-                    else: self.ledger.copy(record,lambda:s.dev[:n].copy_(s.host[:n],non_blocking=True))
+                    enqueue(True)
                     s.ready=self.fence(self.copy)
                     s.ready_record=record
-            elif record is None: s.dev[:n].copy_(s.host[:n])
-            else: self.ledger.copy(record,lambda:s.dev[:n].copy_(s.host[:n]))
+            else: enqueue(False)
             self.counters[group+"_planned_bytes"]+=n
             self.counters["h2d_submitted_bytes" if self.copy else "simulated_copy_bytes"]+=n
-            ticket=_Ticket(self,s,s.generation,tuple(layout),record)
+            ticket=_Ticket(self,s,s.generation,tuple(layout),record,target if head_start is not None else None)
             s.ticket=ticket
             return ticket
         except BaseException:
@@ -288,7 +334,8 @@ class _Transport:
         try:
             if self.compute is not None: self.compute.wait_event(s.ready)
             # Callers perform all work on compute stream until release.
-            views={key:s.dev[o:o+n].view(dt).reshape(shape) for key,o,n,shape,dt in layout}
+            data=s.dev if ticket.destination is None else ticket.destination
+            views={key:data[o:o+n].view(dt).reshape(shape) for key,o,n,shape,dt in layout}
             if ticket.record is not None: self.ledger.use(ticket.record)
             yield views
             s.reuse=self.fence(self.compute)
@@ -301,6 +348,94 @@ class _Transport:
 
     def pack(self,items,group):
         return self.consume(self.submit(items,group))
+
+    def bind_head(self,executor,head):
+        if (not self.plan.resident_head_tiles or self._head_bound is not None or
+                executor is not self.checkpoint or not head.is_contiguous() or head.device.type!='cpu'):
+            raise ValueError('invalid or repeated fixed-head binding')
+        # A synthetic dictionary is mutable: bind the exact tensor and mutation version.
+        # A production mmap is identified by the checked store/handle+lifetime and file extent;
+        # safe_open may return a new Tensor wrapper for the same immutable file slice.
+        store=executor.index.store
+        if type(store) is dict:
+            marker=head._version
+        else:
+            marker=store._tensors['lm_head.weight']
+        self._head_bound=(executor,store,marker,head,self._head_slab,self.device,self._head_slab.data_ptr())
+
+    def check_head(self,head):
+        executor,store,marker,original,slab,device,address=self._head_bound
+        if (executor is not self.checkpoint or store is not executor.index.store or
+                self.device!=device or self._head_slab is not slab or slab.device!=device or
+                slab.numel()!=self.plan.resident_head_bytes or slab.dtype!=torch.uint8 or slab.data_ptr()!=address or
+                tuple(head.shape)!=tuple(original.shape) or head.dtype!=original.dtype or
+                head.device.type!='cpu' or not head.is_contiguous() or
+                (type(store) is dict and (head is not original or head._version!=marker)) or
+                (type(store) is not dict and store._tensors['lm_head.weight'] is not marker)):
+            raise RuntimeError('resident LM head source/layout/owner/device changed')
+
+    def _head_destination(self,start,items,n):
+        # This method only accepts the configured prefix of the identity-bound head.
+        head=self._head_bound[3]
+        end=min(start+self.plan.head_rows,head.shape[0])
+        row=head.shape[1]*head.element_size()
+        if (self._head_states.get(start)!=('loading',n) or type(start) is not int or
+                not 0<=start<self.plan.resident_head_tiles*self.plan.head_rows or
+                start%self.plan.head_rows or n!=(end-start)*row or
+                len(items)!=1 or items[0][0]!='head' or items[0][1].data_ptr()!=head[start:].data_ptr() or
+                start*row+n>self._head_slab.numel()):
+            raise RuntimeError('invalid or duplicate fixed-head destination')
+        return self._head_slab[start*row:start*row+n]
+
+    @contextmanager
+    def head_pack(self,head,start):
+        self._ensure()
+        self.check_head(head)
+        # Always slice the original bound storage; the checked view above proves the
+        # backing has not changed. There is no change in tile width, tail or dtype.
+        head=self._head_bound[3]
+        tile=head[start:start+self.plan.head_rows]
+        size=tile.numel()*tile.element_size()
+        if type(start) is not int or not 0<=start<head.shape[0] or start%self.plan.head_rows:
+            raise ValueError('unaligned or out-of-bounds head tile')
+        if start>=self.plan.resident_head_tiles*self.plan.head_rows:
+            with self.pack([('head',tile)],'lm_head') as pack: yield pack
+            return
+        with self._lock:
+            self._ensure()
+            state=self._head_states.get(start)
+            if state is None:
+                self._head_states[start]=('loading',size)
+            elif state!=('ready',size):
+                raise RuntimeError('fixed-head copy has no completion proof')
+            self._head_readers+=1
+        try:
+            if state is None:
+                ticket=self._submit([('head',tile)],'lm_head',head_start=start)
+                if self.compute is None: self._mark_heads_ready((start,))
+                with self.consume(ticket) as pack: yield pack
+            else:
+                offset=start*head.shape[1]*head.element_size()
+                view=self._head_slab[offset:offset+size].view(tile.dtype).reshape(tile.shape)
+                self.counters['resident_head_hit_bytes']+=size
+                if self.ledger is not None: self.ledger.resident_hit(start,size)
+                yield {'head':view}
+        except BaseException:
+            self.quarantined=True
+            raise
+        finally:
+            with self._lock: self._head_readers-=1
+
+    def head_snapshot(self):
+        unconfirmed=sum(n for status,n in self._head_states.values() if status in ('attempted','submitted'))
+        return dict(mode=self.mode,configured_tiles=self.plan.resident_head_tiles,
+                    budget_bytes=self.plan.resident_head_bytes,
+                    live_payload_bytes=self._head_slab.numel() if self._head_slab is not None else 0,
+                    peak_payload_allocation_bytes=self.plan.resident_head_bytes, # not allocator/card peak
+                    init_submitted_bytes=self.counters['resident_head_init_submitted_bytes'],
+                    init_completed_bytes=self.counters['resident_head_init_completed_bytes'],
+                    hits_bytes=self.counters['resident_head_hit_bytes'],awaiting_proof_bytes=unconfirmed,
+                    unknown_bytes=unconfirmed if self.quarantined else 0)
 
     def expert_groups(self,weights,layer,ids,*,logical_count=None):
         """Yield packs in routing order. Prefetch next miss before current math."""

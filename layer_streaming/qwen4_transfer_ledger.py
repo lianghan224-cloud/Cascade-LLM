@@ -12,7 +12,7 @@ from uuid import uuid4
 SIZE_FIELDS = ('planned_bytes', 'submitted_bytes', 'completed_bytes', 'unknown_bytes',
                'unsubmitted_bytes', 'cpu_alias_bytes', 'unused_prefetch_bytes',
                'submitted_copies', 'completed_copies', 'logical_expert_bytes',
-               'unique_expert_bytes', 'hit_bytes', 'miss_bytes', 'expert_reloads')
+               'unique_expert_bytes', 'hit_bytes', 'miss_bytes', 'expert_reloads','resident_hit_bytes')
 
 
 class TransferLedger:
@@ -129,6 +129,15 @@ class TransferLedger:
             stats.update(logical_expert_bytes=rec['logical_expert_bytes'],
                          unique_expert_bytes=rec['unique_expert_bytes'])
         return rec
+
+    def resident_hit(self,start,n):
+        if self.context is None: raise RuntimeError('resident head hit outside a step')
+        if self.detail:
+            self.routes.append(dict(kind='resident_hit',layer=-1,group='lm_head_resident_hit',
+                direction='logical',domain='reuse',slot=None,slot_generation=None,ticket=None,
+                head_start=start,resident_hit_bytes=n))
+        else:
+            self.running['lm_head_resident_hit','logical','reuse']['resident_hit_bytes']+=n
 
     def access(self, rec, eid, hit):
         k='hit' if hit else 'miss'
