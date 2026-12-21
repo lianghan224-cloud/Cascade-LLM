@@ -37,6 +37,19 @@ def load_local_model_config(checkpoint):
     return SimpleNamespace(**values)
 
 
+def check_entry_discovery(checkpoint, first, loaded):
+    """Reconcile metadata discovery with the later local/HF config load.
+
+    Compare the two raw discoveries, not raw config vs HF-expanded defaults.
+    This checks the config only; it is not a checksum of model weight shards.
+    """
+    from .timing import config_fingerprint
+    fresh = resolve_model(checkpoint)
+    if (fresh.family is not first.family or resolve_model(loaded).family is not first.family
+            or config_fingerprint(fresh.config) != config_fingerprint(first.config)):
+        raise ValueError("checkpoint config or model registration changed during entry resolution")
+
+
 def require_qualified_streaming_model(config):
     """Refuse unqualified Qwen4 execution before tokenizer/provider initialization."""
     try:

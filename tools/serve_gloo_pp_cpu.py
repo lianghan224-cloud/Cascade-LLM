@@ -44,7 +44,7 @@ from layer_streaming.pipeline_n_runtime import (  # noqa: E402
 )
 from layer_streaming.service import BatchDemandPolicy, StreamingBatchService, make_http_server  # noqa: E402
 from layer_streaming.chat import collect_stop_token_ids  # noqa: E402
-from layer_streaming.model_config import load_local_model_config  # noqa: E402
+from layer_streaming.model_config import check_entry_discovery, load_local_model_config  # noqa: E402
 from layer_streaming.moe.adapters import OlmoeModelAdapter  # noqa: E402
 from layer_streaming.moe.olmoe_engine import (  # noqa: E402
     OlmoeStreamingEngine, phased_olmoe_workspace, plan_olmoe_streaming,
@@ -341,6 +341,11 @@ def main(argv=None, *, on_listening=None):
     # families must not trigger a Transformers config loader or executor.
     entry_config = (load_local_model_config(args.checkpoint)
                     if "serve" in spec.family.public_entries else None)
+    if entry_config is not None:
+        try:
+            check_entry_discovery(args.checkpoint, spec, entry_config)
+        except ValueError as error:
+            parser.error(str(error))
     decision = resolve_backend_plan(entry_config if entry_config is not None else spec, "serve", device=args.device, plan_only=args.plan_only,
                             phased=args.native_phased_decode, prefill=args.kv_prefill_backend,
                             decode=args.native_phased_decode or args.kv_attention_backend, width=args.max_batch_size,

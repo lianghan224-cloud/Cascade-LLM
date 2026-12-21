@@ -124,6 +124,31 @@ class RegisteredEntryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"registration"):
             pick(impostor)
 
+    def test_real_serve_cli_rejects_model_or_raw_config_change_before_resources(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from tools import serve_gloo_pp_cpu as cli
+        with TemporaryDirectory() as root:
+            path=Path(root)/"config.json"
+            original={"model_type":"llama","hidden_size":64}
+            for mutate in ("different_model","same_family_different_values"):
+                path.write_text(json.dumps(original))
+                def load(_):
+                    if mutate=="different_model":
+                        return SimpleNamespace(model_type="qwen3")
+                    path.write_text(json.dumps(dict(original,hidden_size=128)))
+                    return SimpleNamespace(**original)
+                errors=StringIO()
+                with patch.object(cli,"load_local_model_config",side_effect=load), \
+                     patch.object(cli.CheckpointManifest,"from_path") as shards, \
+                     patch.object(cli,"require_visible_cuda") as devices, redirect_stderr(errors), \
+                     self.assertRaises(SystemExit) as ex:
+                    cli.main(["--checkpoint",root,"--mode","single","--plan-only","--device","cuda"])
+                self.assertEqual(ex.exception.code,2)
+                self.assertIn("checkpoint config or model registration changed",errors.getvalue())
+                shards.assert_not_called()
+                devices.assert_not_called()
+
     def test_metadata_only_never_acquires_phased_execution(self):
         q4={"model_type":"qwen4_moe","text_config":{"model_type":"qwen4_moe_text"}}
         p=resolve_backend_plan(q4,"serve",plan_only=True)

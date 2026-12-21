@@ -274,6 +274,11 @@ def main():
         except ValueError as error:
             raise SystemExit(str(error)) from error
     config = load_local_model_config(args.checkpoint)
+    from layer_streaming.model_config import check_entry_discovery
+    try:
+        check_entry_discovery(args.checkpoint, spec, config)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     if args.provider == "cutlass" and not args.metadata_only:
         from layer_streaming.providers.cutlass import (
             load_cutlass_w8a16_provider,
