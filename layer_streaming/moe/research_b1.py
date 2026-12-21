@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 
-from ..entry_binding import decide_entry
+from ..backend_plan import resolve_backend_plan
 from ..model_config import load_local_model_config
 from .olmoe_engine import _plan_moe_streaming
 from .research import REFERENCE, Qwen3MoeResearchStreamingEngine, Qwen3MoeModelAdapter, geometry
@@ -27,7 +27,7 @@ class Limits:
 
 def prepare(checkpoint, tokens, continuation, limits, prefill_backend, decode_backend, *, config_only=False):
     config = load_local_model_config(checkpoint)
-    binding = decide_entry(config, "qwen3_moe_private_b1", device="cuda:0", width=1,
+    binding = resolve_backend_plan(config, "qwen3_moe_private_b1", device="cuda:0", width=1,
                            prefill=prefill_backend, decode=decode_backend).require()
     g = geometry(config)
     if (not tokens or not all(type(x) is int and 0 <= x < g.vocab_size for x in [*tokens, *continuation])

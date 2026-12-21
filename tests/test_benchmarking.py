@@ -302,19 +302,19 @@ class AlphaBenchmarkTest(unittest.TestCase):
         peak = metrics(10)
         with patch.multiple(
             benchmark, build_static_transformer_placement=Mock(),
-            build_backend_phase_plan=Mock(), MemoryPlanner=Mock(),
+            MemoryPlanner=Mock(),
             open_dense_streaming_resources=Mock(),
             PagedKVRuntime=Mock(return_value=nullcontext(manager)), compute_dtype=Mock(),
             execute_request=Mock(return_value=([{"backends": ["bf16_linear"]}], [], 10, [10])),
             make_metrics=Mock(return_value=peak),
-        ), patch.object(benchmark, "effective_policy_report",
+        ), patch("layer_streaming.backend_capability.build_backend_phase_plan") as build_backend_phase_plan, patch.object(benchmark, "effective_policy_report",
                         return_value={"values": {"vocab_chunk_bytes": 4 << 20}}), patch.object(
             benchmark, "resource_config", return_value={},
         ), patch("layer_streaming.policy_resolution.resolve_execution_policy",
                  return_value=SimpleNamespace(vocab_chunk_bytes=4 << 20)) as resolve_policy, patch.object(
             benchmark.torch.cuda, "synchronize",
         ), patch.object(benchmark.torch.cuda, "reset_peak_memory_stats"):
-            benchmark.build_backend_phase_plan.return_value.as_dict.return_value = {"decode": "bf16_linear"}
+            build_backend_phase_plan.return_value.as_dict.return_value = {"decode": "bf16_linear"}
             benchmark.build_static_transformer_placement.return_value.as_dict.return_value = {"budget_bytes": 0}
             result = benchmark.benchmark_case(self.case, config, adapter, args)
         resolve_policy.assert_called_once()

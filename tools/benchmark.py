@@ -36,7 +36,6 @@ from layer_streaming import (  # noqa: E402
     PagedKVRuntime,
     MemoryPlanner,
     adapter_for_config,
-    build_backend_phase_plan,
     build_static_transformer_placement,
     hardware_metadata,
     median_metrics,
@@ -252,6 +251,7 @@ def execute_request(
     manager,
     config,
     args,
+    *, backend_plan=None,
 ):
     state = manager.create_request(args.prefill_tokens + args.decode_tokens)
     cache = RequestKVCacheV1(manager, state)
@@ -261,8 +261,8 @@ def execute_request(
     vocab_profiles = []
     decode_latencies = []
     try:
-        from layer_streaming.entry_binding import decide_entry
-        executor_type = decide_entry(config, "benchmark", width=1).factory()
+        from layer_streaming.backend_plan import resolve_backend_plan
+        executor_type = (backend_plan or resolve_backend_plan(config, "benchmark", width=1)).factory()
         executor = executor_type(
             config, resident, vocab_runtime=vocab, kv_cache=cache,
             top_k=min(10, config.vocab_size), return_full_logits=False,
@@ -451,8 +451,9 @@ def make_metrics(
 
 
 def benchmark_case(case, config, adapter, args):
-    from layer_streaming.entry_binding import decide_entry
-    policy = decide_entry(config, "benchmark", width=1).policy(
+    from layer_streaming.backend_plan import resolve_backend_plan
+    decision = resolve_backend_plan(config, "benchmark", device=args.device, width=1)
+    policy = decision.policy(
         config,
         granularity=case.granularity,
         weight_store=case.weight_store,
@@ -485,7 +486,7 @@ def benchmark_case(case, config, adapter, args):
             samples=(),
             median=None,
         )
-    backend_phase_plan = build_backend_phase_plan(
+    decision = decision.with_linear(
         plan,
         BackendSelection(
             prefill=case.backend_requested,
@@ -495,6 +496,7 @@ def benchmark_case(case, config, adapter, args):
         prefill_m_values=(args.prefill_tokens,),
         decode_m_values=(1,),
     )
+    backend_phase_plan = decision.linear_for(plan, device=args.device)
     geometry = adapter.build_geometry(config)
     preflight = MemoryPlanner(
         plan,
@@ -589,7 +591,7 @@ def benchmark_case(case, config, adapter, args):
                     vocab,
                     manager,
                     config,
-                    args,
+                    args, backend_plan=decision,
                 )
             for _ in range(args.repeats):
                 torch.cuda.reset_peak_memory_stats(args.device)
@@ -599,7 +601,7 @@ def benchmark_case(case, config, adapter, args):
                     vocab,
                     manager,
                     config,
-                    args,
+                    args, backend_plan=decision,
                 )
                 profiles, vocab_profiles, ttft_ms, decode_latencies = result
                 samples.append(
@@ -788,10 +790,10 @@ def main():
         raise SystemExit("warmup must be non-negative and chunk size positive")
     if args.baseline_factor and args.baseline is None:
         raise SystemExit("--baseline-factor requires --baseline")
-    from layer_streaming.entry_binding import decide_entry
+    from layer_streaming.backend_plan import resolve_backend_plan
     for checkpoint in args.checkpoint:
         try:
-            decide_entry(checkpoint, "benchmark").require()
+            resolve_backend_plan(checkpoint, "benchmark").require()
         except ValueError as error:
             raise SystemExit(str(error)) from error
     if not torch.cuda.is_available():
