@@ -223,6 +223,11 @@ def main(argv=None):
                 report['transfer_ledger']=binding._transport.ledger.summary()
             report['transfer_counters']=dict(binding._transport.counters)
             report['transfer_by_layer']={str(k):dict(v) for k,v in binding._transport.by_layer.items()}
+        if binding._transport.ledger is not None:
+            binding._transport.ledger.require_valid()
+            if not a.timing:
+                report["transfer_artifacts_sha256"]={name:sha256(a.output/name)
+                    for name in ("transfers.jsonl","bytes_by_step.csv")}
         if checkpoint_identity(root)!=identity:
             raise RuntimeError('checkpoint identity changed during execution')
         if a.timing:

@@ -171,7 +171,6 @@ class TransferLedgerTests(unittest.TestCase):
         confirm=lg.witness('copy')
         b=lg.op('mock','H2D',9,'copy');lg.copy(b,lambda:None)
         confirm('mock_prior_event')
-        with self.assertRaisesRegex(RuntimeError,'compute'): raise RuntimeError('compute')
         lg.finish(False)
         r=lg.summary()['groups'][0]
         self.assertEqual((r['completed_bytes'],r['unknown_bytes']),(5,9))
@@ -184,3 +183,57 @@ class TransferLedgerTests(unittest.TestCase):
             lg.finish(True)
             self.assertEqual(list(Path(d).iterdir()),[])
             self.assertEqual(lg.summary()['groups'][0]['completed_bytes'],4)
+    def test_post_publication_sink_failure_does_not_retry_or_leave_owners(self):
+        class BrokenSink:
+            def open(self,*a,**k): raise OSError('diagnostic disk is full')
+        cfg,w=fixture()
+        with tempfile.TemporaryDirectory() as d:
+            counts=[]
+            b=Qwen4ResearchSim(cfg,w,plan(cfg),device='sim',
+                               logits_sink=lambda rid,pos,t:counts.append((rid,pos,t.size(1))))
+            lg=b._transport.ledger=TransferLedger('sim',output=d,detail=True)
+            lg._json=BrokenSink()
+            sched=ContinuousBatchScheduler(None,b,b,max_active=1,max_batch_size=1,
+                prefill_chunk_tokens=4,hybrid_binding=b,hybrid_mode='research')
+            req=sched.submit(9,[2,5],SamplingConfig(top_k=1,max_new_tokens=2,temperature=0))
+            while req.status!='finished': sched.step()
+            sched.retire(9);sched.close()
+            self.assertEqual(counts,[(9,0,2),(9,2,1)])
+            self.assertEqual(b.pool.snapshot()['allocated_pages'],0)
+            self.assertFalse(b.coordinator.snapshot()['owners'])
+            self.assertEqual(lg.steps,2)
+            self.assertFalse(lg.summary()['complete_evidence'])
+            with self.assertRaisesRegex(RuntimeError,'diagnostic disk is full'): lg.require_valid()
+
+    def test_success_cannot_certify_unresolved_submission(self):
+        lg=TransferLedger('cuda');lg.begin(2,'decode',8,1)
+        r=lg.op('mock','H2D',9,'copy');lg.copy(r,lambda:None)
+        lg.finish(True)
+        self.assertEqual(lg.summary()['groups'][0]['unknown_bytes'],9)
+        with self.assertRaisesRegex(RuntimeError,'unresolved transfers'): lg.require_valid()
+
+    def test_stream_consumer_failure_preserves_actual_copy_not_model_completion(self):
+        cfg,_=fixture();tr=make_transport(plan(cfg).transfer,device='sim')
+        lg=tr.ledger=TransferLedger('sim');lg.begin(2,'decode',8,1)
+        with self.assertRaisesRegex(RuntimeError,'failure after copy'):
+            with tr.pack([('x',torch.arange(3))],'fixture'):
+                raise RuntimeError('failure after copy')
+        self.assertTrue(tr.quarantined)
+        lg.finish(False);tr.close()
+        self.assertEqual(lg.failed_steps,1)
+        self.assertEqual(lg.summary()['groups'][0]['completed_bytes'],24)
+        self.assertEqual(lg.summary()['groups'][0]['unknown_bytes'],0)
+    def test_summary_matches_diagnostics_for_whole_scheduler_instance(self):
+        cfg,w=fixture()
+        sums=[]
+        with tempfile.TemporaryDirectory() as d:
+            for detail in (False,True):
+                b=Qwen4ResearchSim(cfg,w,plan(cfg,prefetch=True,expert_cache_entries=8),device='sim')
+                ledger=b._transport.ledger=TransferLedger('sim',output=d,detail=detail)
+                sched=ContinuousBatchScheduler(None,b,b,max_active=1,max_batch_size=1,
+                    prefill_chunk_tokens=4,hybrid_binding=b,hybrid_mode='research')
+                req=sched.submit(1,[2,5,0,3,7],SamplingConfig(top_k=1,max_new_tokens=3,temperature=0))
+                while req.status!='finished': sched.step()
+                sched.retire(1);sched.close();ledger.require_valid()
+                sums.append(ledger.summary()['groups'])
+        self.assertEqual(sums[0],sums[1])

@@ -289,7 +289,7 @@ class _Transport:
             if self.compute is not None: self.compute.wait_event(s.ready)
             # Callers perform all work on compute stream until release.
             views={key:s.dev[o:o+n].view(dt).reshape(shape) for key,o,n,shape,dt in layout}
-            if ticket.record is not None: ticket.record["consumed"]=True
+            if ticket.record is not None: self.ledger.use(ticket.record)
             yield views
             s.reuse=self.fence(self.compute)
             with self._lock:
@@ -336,7 +336,7 @@ class _Transport:
                 if key in self.seen:
                     self.counters["expert_reloads"]+=1
                     ledger["expert_reloads"]+=1
-                    if detail is not None: route["expert_reloads"]+=1
+                    if detail is not None: detail.reload(route)
                 self.seen.add(key)
                 if self.cache_buffers:
                     ci=self.free.pop() if self.free else self.cache.popitem(last=False)[1][0]
