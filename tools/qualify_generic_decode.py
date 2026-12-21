@@ -81,9 +81,9 @@ def checkpoint(p, model, verify):
     return actual, stamps
 
 
-def trajectory(case,vocab,step):
+def trajectory(case,vocab,step,completed=None):
     import torch
-    rows,logs,tokens=[],[],[]
+    rows,logs,tokens=[] if completed is None else completed,[],[]
     chunk=list(case["prompt"])
     count=1+len(case["forced"]) if case["mode"]=="forced" else case["greedy_steps"]
     used=0
@@ -141,7 +141,7 @@ def gpu(torch):
     torch.cuda.set_device(0)
     return torch.device("cuda:0")
 
-def hf_capture(torch, device, case, checkpoint_dir, traces, provenance):
+def hf_capture(torch, device, case, checkpoint_dir, traces, provenance, completed):
     import inspect
     import transformers
     from transformers import AutoModelForCausalLM
@@ -183,10 +183,10 @@ def hf_capture(torch, device, case, checkpoint_dir, traces, provenance):
                 traces[f"{i}/layer2/{name}"]=t.detach().cpu().reshape(len(chunk),-1).contiguous()
         return out.logits
     with hf_taps(model,current,traces):
-        return trajectory(case,PROFILES[case["model"]][-1],step)
+        return trajectory(case,PROFILES[case["model"]][-1],step,completed)
 
 
-def cascade_capture(torch,device,case,p,arm,traces,provenance):
+def cascade_capture(torch,device,case,p,arm,traces,provenance,completed):
     from layer_streaming import KVPolicy,adapter_for_config
     from layer_streaming.entry_binding import decide_entry
     from layer_streaming.model_config import load_local_model_config,check_entry_discovery
@@ -205,6 +205,7 @@ def cascade_capture(torch,device,case,p,arm,traces,provenance):
     adapter.validate_checkpoint(p,cfg,policy).raise_for_error()
     n,h,k,v=PROFILES[which][1:]
     cap=len(case["prompt"])+(len(case["forced"]) if case["mode"]=="forced" else case["greedy_steps"]-1)
+    if arm=="native" and cap>64: raise ValueError("Native short control accepts at most 64 visible tokens")
     provider=GENERIC if arm=="generic" else ("native_flash_sdpa_decode_mha" if which=="olmoe" else "native_flash_sdpa_decode")
     prefill="reference_paged_exact" if arm=="generic" else "gather_sdpa_prefill"
     # Native control intentionally has a different Prefill, and is not Generic evidence.
@@ -244,12 +245,16 @@ def cascade_capture(torch,device,case,p,arm,traces,provenance):
             from tools.generic_decode_route import GenericDecodeWitness
             witness=stack.enter_context(GenericDecodeWitness(prefill_provider=prefill,layer_count=n))
         def step(i,chunk,total):
+            from layer_streaming.batch_schedule import WorkItemMeta
             step_no[0]=i
+            request.work_item_meta=WorkItemMeta.capture("decode" if i else "prefill",(request.state,),
+                    (len(chunk),),positions=(tuple(range(total-len(chunk),total)),))
+            request.work_item_meta.check_live((request.state,))
             ctx=witness.step("decode" if i else "prefill",i,len(chunk),total) if witness else nullcontext()
             with ctx:
                 state=executor.finish(engine.run(executor,executor.begin(torch.tensor([chunk],device=device))))
             return state.logits
-        answer=trajectory(case,v,step)
+        answer=trajectory(case,v,step,completed)
         stats=kv.quiesce()
         actual=stats["actual_attention_execution_summary"]
         provenance["actual_execution"]=actual
@@ -393,6 +398,31 @@ def compare(a):
                 first_observed_stage_difference=first_stage,first_observed_stage_outside=first_stage_outside,
                 same_input_trajectory=same_inputs,b1_bitwise=bitwise,reference_gpu_environment_match=compatible,
                 generic_raw_sha256=c["raw_sha256"],hf_raw_sha256=h["raw_sha256"],rows=rows,layer2_router=route_rows)
+    if a.native_control:
+        m,z=artifact(a.native_control,{"native"})
+        pname="native_flash_sdpa_decode_mha" if model=="olmoe" else "native_flash_sdpa_decode"
+        if (m["case"]!=case or m["weights"]!=expected or m["device"]!="cuda:0" or m.get("sm")!=[8,6]
+            or m.get("requested")!=pname or m.get("requested_prefill")!="gather_sdpa_prefill"
+            or m.get("source")!=c["source"] or m.get("torch")!=c["torch"]):
+            raise ValueError("Native control identity mismatch")
+        counts={"full_prefill":0,"decode":0}
+        for row in m["actual_execution"]["executions"]:
+            phase=row["workload"]; want=pname if phase=="decode" else "gather_sdpa_prefill"
+            if (phase not in counts or row["requested"]!=pname or row["selected"]!=want or row["returned_provider"]!=want
+                or row["status"]!="completed" or row["completion_source"]!="cuda_event" or row.get("fallback_reason") is not None
+                or row.get("error") is not None or (phase=="decode" and row.get("native_op")!="aten::_scaled_dot_product_flash_attention")):
+                raise ValueError("Native control lacks actual completed calls")
+            counts[phase]+=row["count"]
+        if counts!={"full_prefill":PROFILES[model][1],"decode":(len(m["steps"])-1)*PROFILES[model][1]}:
+            raise ValueError("Native control layer count mismatch")
+        control={"raw_sha256":m["raw_sha256"],"role":"control_only_different_prefill","steps":[]}
+        for ms,cs,hs in zip(m["steps"],c["steps"],h["steps"]):
+            if not ms["input_ids"]==cs["input_ids"]==hs["input_ids"]: break
+            lo,hi=ms["start"],ms["stop"]
+            control["steps"].append({"index":ms["index"],"start":lo,"stop":hi,
+                    "generic_vs_native":row_gates(x["logits"][lo:hi],z["logits"][lo:hi],case["extra_gates"]),
+                    "native_vs_hf":row_gates(z["logits"][lo:hi],y["logits"][lo:hi],case["extra_gates"])})
+        result["native_control"]=control
     dump(a.output/"comparison.json",result)
     return 0 if status=="SAMPLE_PASS" else 2
 
@@ -409,12 +439,14 @@ def main(argv=None):
     p.add_argument("--candidate",type=Path)
     p.add_argument("--reference",type=Path)
     p.add_argument("--repeat",type=Path)
+    p.add_argument("--native-control",type=Path)
     p.add_argument("--output",required=True,type=Path)
     a=p.parse_args(argv)
     a.output.mkdir(parents=True,exist_ok=False)
     base=dict(schema=1,status="INCOMPLETE",arm=a.arm,GPU="GPU_NOT_RUN")
     def save(): dump(a.output/"report.json",base)
     save()
+    completed=[]; traces={}
     try:
         if a.arm=="compare":
             if not a.candidate or not a.reference: p.error("compare requires --candidate and --reference")
@@ -445,12 +477,11 @@ def main(argv=None):
                     torch=str(torch.__version__),transformers=str(transformers.__version__),cuda_build=torch.version.cuda,
                     GPU="GPU_NOT_RUN" if dev.type=="cpu" else "EXECUTED_UNQUALIFIED")
         save()
-        traces={}
         with torch.inference_mode():
             if a.arm.startswith("hf-"):
-                raw,steps,generated=hf_capture(torch,dev,case,a.checkpoint,traces,base)
+                raw,steps,generated=hf_capture(torch,dev,case,a.checkpoint,traces,base,completed)
             else:
-                raw,steps,generated=cascade_capture(torch,dev,case,a.checkpoint,a.arm,traces,base)
+                raw,steps,generated=cascade_capture(torch,dev,case,a.checkpoint,a.arm,traces,base,completed)
         if stamps()!=before: raise ValueError("checkpoint changed during execution")
         save_file({"logits":raw,**traces},str(a.output/"raw.safetensors"))
         base.update(raw_sha256=digest(a.output/"raw.safetensors"),steps=steps,generated_ids=generated)
@@ -458,6 +489,13 @@ def main(argv=None):
         base.update(status="CAPTURED_NOT_QUALIFIED")
         save(); return 0
     except Exception as exc:
+        # Never certify a partial trajectory; keep recoverable CPU copies from completed returns.
+        if completed and not (a.output/"raw.safetensors").exists():
+            try:
+                save_file({"unqualified_completed_rows":torch.cat(completed),**traces},str(a.output/"partial.safetensors"))
+                base["partial_sha256"]=digest(a.output/"partial.safetensors")
+            except Exception as retention_error:
+                base["partial_retention_error"]=str(retention_error)
         base.update(error=type(exc).__name__+": "+str(exc))
         save(); raise
 
