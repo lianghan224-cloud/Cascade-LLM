@@ -50,7 +50,7 @@ from layer_streaming.config_cli import (  # noqa: E402
 )
 from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.model_config import (  # noqa: E402
-    load_local_model_config, require_dense_executor,
+    load_local_model_config, require_dense_executor, require_qualified_streaming_model,
 )
 from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 
@@ -492,6 +492,7 @@ def main():
     if args.vocab_chunk_mib is not None and args.vocab_chunk_mib <= 0:
         raise SystemExit("--vocab-chunk-mib must be positive")
     config = load_local_model_config(args.checkpoint)
+    require_qualified_streaming_model(config)
     def reject_unconnected(allowed, label):
         ignored = sorted(name for name, source in args._option_sources.items()
                          if source in {"cli", "config"} and name not in allowed)

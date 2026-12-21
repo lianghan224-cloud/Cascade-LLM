@@ -708,6 +708,12 @@
     "layer_streaming/qwen35_text_weights.py": {
       "executable": false
     },
+    "layer_streaming/qwen4_text_cpu.py": {
+      "executable": false
+    },
+    "layer_streaming/qwen4_text_weights.py": {
+      "executable": false
+    },
     "layer_streaming/reference_server.py": {
       "executable": false
     },
@@ -1336,6 +1342,12 @@
       "executable": false
     },
     "tests/test_qwen3_rope_initialization.py": {
+      "executable": false
+    },
+    "tests/test_qwen4_text_cpu.py": {
+      "executable": false
+    },
+    "tests/test_qwen4_text_preflight.py": {
       "executable": false
     },
     "tests/test_qwen_single_cuda_service.py": {

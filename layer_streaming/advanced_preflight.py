@@ -15,6 +15,9 @@ def advanced_model_requirements(config):
     This function reads config metadata only; it never opens checkpoint shards.
     """
     model_type = str(_value(config, "model_type", ""))
+    if model_type in {"qwen4_moe", "qwen4_moe_text"}:
+        return ("Gated DeltaNet and sparse indexer request state", "per-layer n-gram embeddings",
+                "hyper-connections", "routed and shared MoE experts")
     if model_type in {"deepseek_v2", "deepseek_v3"}:
         for name in ("kv_lora_rank", "qk_nope_head_dim", "qk_rope_head_dim",
                      "v_head_dim", "n_routed_experts", "num_experts_per_tok"):
