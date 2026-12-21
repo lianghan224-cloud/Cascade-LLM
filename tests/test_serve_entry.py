@@ -24,9 +24,13 @@ class ServeEntryTest(unittest.TestCase):
         )
         with TemporaryDirectory() as directory:
             checkpoint = Path(directory)
-            LlamaForCausalLM(config).to(torch.bfloat16).save_pretrained(
-                checkpoint, safe_serialization=True,
-            )
+            # Write the actual tiny HF model state without importing Dynamo's
+            # CUDA device interface through accelerate.unwrap_model just to save.
+            from safetensors.torch import save_file
+            model = LlamaForCausalLM(config).to(torch.bfloat16)
+            config.architectures = [type(model).__name__]
+            config.save_pretrained(checkpoint)
+            save_file(model.state_dict(), str(checkpoint / "model.safetensors"), metadata={"format":"pt"})
             out = StringIO()
             with redirect_stdout(out):
                 main(["--checkpoint", str(checkpoint), "--mode", "single",
