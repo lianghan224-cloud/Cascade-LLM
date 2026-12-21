@@ -4,10 +4,10 @@ from importlib import import_module
 import json
 from threading import RLock
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Mapping
 
-def value(config, name, default=None):
-    return config.get(name, default) if isinstance(config, Mapping) else getattr(config, name, default)
+from .model_contracts import Family, HeadGeometry, LayerSpec, undeclared, validate_layer, value
+from .model_families import BUILTIN_FAMILIES
 
 def raw_config(source):
     if isinstance(source, (str, Path)):
@@ -19,44 +19,46 @@ def raw_config(source):
         return data
     return source
 
-@dataclass(frozen=True)
-class Family:
-    model_type: str
-    architectures: tuple
-    factory: object
-    executor_kind: str
-    origin: str = "cascade-llm-core"
+_BUILTINS = {family.model_type: family for family in BUILTIN_FAMILIES}
 
-def _family(model, architectures, target=None, executor="unsupported"):
-    return Family(model, tuple(architectures.split()), target, executor)
 
-_BUILTINS = {r.model_type:r for r in (
-    _family("llama", "LlamaForCausalLM", ".adapter:LlamaModelAdapter", "dense_llama"),
-    _family("qwen3", "Qwen3ForCausalLM", ".qwen3:Qwen3ModelAdapter", "dense_qwen3"),
-    _family("olmoe", "OlmoeForCausalLM", ".moe.adapters:OlmoeModelAdapter", "moe_olmoe"),
-    _family("mixtral", "MixtralForCausalLM", ".moe.adapters:MixtralModelAdapter", "moe_research"),
-    _family("qwen3_moe", "Qwen3MoeForCausalLM", ".moe.adapters:Qwen3MoeModelAdapter", "moe_research"),
-    _family("qwen4_moe", "Qwen4MoeForConditionalGeneration", executor="hybrid_cpu_reference"),
-    _family("qwen4_moe_text", "Qwen4MoeForCausalLM Qwen4MoeTextForCausalLM", executor="hybrid_cpu_reference"),
-    _family("qwen3_5", "Qwen3_5ForConditionalGeneration"),
-    _family("qwen3_5_moe", "Qwen3_5MoeForConditionalGeneration"),
-    _family("deepseek_v2", "DeepseekV2ForCausalLM"),
-    _family("deepseek_v3", "DeepseekV3ForCausalLM"),
-)}
+def builtin_families():
+    return BUILTIN_FAMILIES
+
+
+def registered_family(model_type):
+    """Return registered metadata only; never infer identity or execution."""
+    if not isinstance(model_type, str):
+        return None
+    with _LOCK:
+        return _EXTENSIONS.get(model_type) or _BUILTINS.get(model_type)
+
+
 _EXTENSIONS = {}
 _LOCK = RLock()
 
-def register_many(model_types, factory, origin=None, *, architectures=()):
+def register_many(model_types, factory, origin=None, *, architectures=(), layer_semantics=None,
+                  independent_attention_width=False):
     """Atomic: no partial registration when any key collides."""
     if not callable(factory):
         raise TypeError("adapter factory must be callable")
-    names = tuple(str(item).strip().lower() for item in model_types)
+    if isinstance(model_types, str):
+        raise ValueError("model_type keys must be a collection")
+    raw_names = tuple(model_types)
+    if not all(isinstance(n, str) for n in raw_names):
+        raise ValueError("model_type keys must be strings")
+    names = tuple(n.strip().lower() for n in raw_names)
     if not names or not all(names) or len(set(names)) != len(names):
         raise ValueError("model_type keys must be nonempty and unique")
     if (not isinstance(architectures,(list,tuple)) or
             any(not isinstance(a,str) or not a for a in architectures) or len(set(architectures))!=len(architectures)):
         raise ValueError("invalid architecture aliases")
     aliases = tuple(architectures)
+    if len(names) > 1 and aliases:
+        raise ValueError("architecture alias conflict: one alias cannot identify multiple families")
+    semantics = undeclared if layer_semantics is None else layer_semantics
+    if not callable(semantics) or type(independent_attention_width) is not bool:
+        raise TypeError("invalid external model semantics")
     provided_origin = origin
     origin = origin or getattr(factory, "__module__", "external")
     with _LOCK:
@@ -67,11 +69,18 @@ def register_many(model_types, factory, origin=None, *, architectures=()):
         for name in names:
             existing = _BUILTINS.get(name) or _EXTENSIONS.get(name)
             if not existing:
-                pending[name] = Family(name, aliases, factory, "external", origin)
+                pending[name] = Family(name, aliases, factory, "external", origin,
+                                       layer_semantics=semantics,
+                                       independent_attention_width=independent_attention_width,
+                                       route="external", public_entries=("serve",), execution_style="external",
+                                       phased_route="phased", metadata_only_serve=False)
                 continue
-            if existing.factory is factory and existing.origin == origin and existing.architectures == aliases:
+            if (existing.factory is factory and existing.origin == origin and existing.architectures == aliases
+                    and existing.layer_semantics is semantics
+                    and existing.independent_attention_width == independent_attention_width):
                 continue
             if (name in _BUILTINS and isinstance(existing.factory, str)
+                    and layer_semantics is None and not independent_attention_width
                     and provided_origin in (None, existing.origin) and (not aliases or aliases == existing.architectures)):
                 module, symbol = existing.factory.split(":")
                 if factory is getattr(import_module(module, __package__), symbol):
@@ -83,28 +92,6 @@ def unregister(model_type):
     with _LOCK:
         old = _EXTENSIONS.pop(str(model_type).strip().lower(), None)
     return old.factory if old else None
-
-@dataclass(frozen=True)
-class HeadGeometry:
-    query_heads: Optional[int] = None
-    key_value_heads: Optional[int] = None
-    head_dim: Optional[int] = None
-    value_heads: Optional[int] = None
-    value_dim: Optional[int] = None
-    index_heads: Optional[int] = None
-    index_kv_heads: Optional[int] = None
-    index_dim: Optional[int] = None
-
-@dataclass(frozen=True)
-class LayerSpec:
-    index: int
-    attention: str
-    ffn: str
-    qk_norm: str
-    rope: str
-    residual: str
-    state_kinds: tuple
-    heads: HeadGeometry = HeadGeometry()
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -122,8 +109,8 @@ class ModelSpec:
     def origin(self): return self.family.origin
     @property
     def missing(self):
-        from .advanced_preflight import advanced_model_requirements
-        return tuple(advanced_model_requirements(self.config) or ())
+        get = self.family.requirements
+        return tuple(get(self.config)) if get is not None else ()
     def adapter(self):
         from .adapter import ModelAdapter
         factory = self.family.factory
@@ -142,40 +129,14 @@ class ModelSpec:
         n = value(t, "num_hidden_layers", 0)
         if type(n) is not int or not 0 <= n <= 4096:
             raise ValueError("num_hidden_layers must be a bounded nonnegative integer")
-        family = self.model_type
-        q4 = family in ("qwen4_moe", "qwen4_moe_text")
         types = value(t, "layer_types")
         if types is not None and (not isinstance(types, (list, tuple)) or len(types) != n):
             raise ValueError("layer_types must match num_hidden_layers")
         result = []
         for i in range(n):
             declared = types[i] if types else None
-            if q4:
-                if declared == "linear_attention":
-                    heads = HeadGeometry(key_value_heads=value(t,"linear_num_key_heads"),
-                                         head_dim=value(t,"linear_key_head_dim"),value_heads=value(t,"linear_num_value_heads"),
-                                         value_dim=value(t,"linear_value_head_dim"))
-                    att, states = "gated_deltanet", ("delta_recurrent", "conv_history")
-                elif declared in ("full_attention", "indexed_attention"):
-                    heads = HeadGeometry(value(t,"num_attention_heads"),value(t,"num_key_value_heads"),value(t,"head_dim"),
-                                         index_heads=value(t,"indexer_n_heads"),index_kv_heads=value(t,"indexer_kv_heads"),
-                                         index_dim=value(t,"indexer_head_dim"))
-                    att, states = "indexed_qsa", ("paged_kv", "sparse_index", "tail")
-                else:
-                    raise ValueError("unknown Qwen4 layer type at {}".format(i))
-                if i+1 in value(t, "ple_layer_ids", ()):
-                    states += ("ngram_history", "ple_conv")
-                result.append(LayerSpec(i,att,"routed_and_shared_moe","operator_specific","none" if att=="gated_deltanet" else "partial_rotary","hyper_connections",states,heads))
-            elif self.family.factory and self.executor_kind != "external":
-                q, kv = value(t,"num_attention_heads"), value(t,"num_key_value_heads")
-                att = "mha" if q is not None and q == (kv if kv is not None else q) else "gqa"
-                axis = {"qwen3":"per_head","qwen3_moe":"per_head","olmoe":"projection_width"}.get(family,"none")
-                width = value(t,"head_dim") or (value(t,"hidden_size",0)//q if q else None)
-                heads = HeadGeometry(q,kv if kv is not None else q,width)
-                result.append(LayerSpec(i,att,"dense" if self.executor_kind.startswith("dense_") else "routed_moe",
-                                        axis,"rotary","residual_add",("paged_kv",),heads))
-            else:
-                result.append(LayerSpec(i,declared or "undeclared","undeclared","undeclared","undeclared","undeclared",()))
+            layer = self.family.layer_semantics(t, i, declared)
+            result.append(validate_layer(layer, i))
         return tuple(result)
 
 def resolve_model(config_or_checkpoint, task="text"):
@@ -191,17 +152,19 @@ def resolve_model(config_or_checkpoint, task="text"):
     if name is not None and (not isinstance(name,str) or not name.strip()):
         raise ValueError("invalid model_type")
     # Config keys are exact, including case; no substring or prefix inference.
-    if name is None:
-        candidates = [f for f in (*_BUILTINS.values(), *_EXTENSIONS.values()) if arch and all(a in f.architectures for a in arch)]
-        family = candidates[0] if len(candidates)==1 else None
-    else:
-        family = _EXTENSIONS.get(name) or _BUILTINS.get(name)
+    with _LOCK:
+        if name is None:
+            candidates = [f for f in (*_BUILTINS.values(), *_EXTENSIONS.values())
+                          if arch and all(a in f.architectures for a in arch)]
+            family = candidates[0] if len(candidates) == 1 else None
+        else:
+            family = _EXTENSIONS.get(name) or _BUILTINS.get(name)
     if not family:
         raise ValueError("no ModelAdapter is registered for {!r} (architectures={!r})".format(name, tuple(arch)))
     if any(a not in family.architectures for a in arch):
         raise ValueError("architecture conflicts with model_type {}: {}".format(family.model_type, arch))
-    if family.model_type == "qwen4_moe" and value(value(config,"text_config"),"model_type") != "qwen4_moe_text":
-        raise ValueError("Qwen4 wrapper requires qwen4_moe_text text_config")
+    if family.validate_identity is not None:
+        family.validate_identity(config)
     if name is None:
         if isinstance(config, Mapping):
             config = dict(config, model_type=family.model_type)
@@ -212,15 +175,14 @@ def resolve_model(config_or_checkpoint, task="text"):
     return ModelSpec(family, config, task, tuple(arch))
 
 def require_entry(spec, command):
-    modes = {"run":("dense_llama","dense_qwen3","moe_olmoe"),
-             "serve":("dense_llama","dense_qwen3","moe_olmoe","external"),
-             "benchmark":("dense_llama","dense_qwen3"),
-             "chat":("dense_llama",), "reference_compare":("dense_llama",)}
-    if spec.executor_kind not in modes[command]:
-        if spec.model_type in ("qwen4_moe","qwen4_moe_text"):
-            raise ValueError("Qwen4 fused/streaming runtime is not qualified for {}; explicit research only, no production profile".format(command))
+    if not isinstance(spec, ModelSpec) or resolve_model(spec.config, task=spec.task).family is not spec.family:
+        raise ValueError("model declaration is no longer registered for this config")
+    if command not in spec.family.public_entries:
+        if spec.family.rejection:
+            raise ValueError(spec.family.rejection.format(command))
         raise ValueError("{} does not support model_type {!r}; executor={}{}".format(
             command, spec.model_type, spec.executor_kind, "; requires "+", ".join(spec.missing) if spec.missing else ""))
+
 
 def inspect_checkpoint(checkpoint, **options):
     from .model_inspection import inspect_checkpoint as inspect

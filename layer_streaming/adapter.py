@@ -242,8 +242,10 @@ class ModelGeometry:
         for name in integer_fields:
             if int(getattr(self, name)) <= 0:
                 raise ValueError("{} must be positive".format(name))
+        from .model_registry import registered_family
+        family = registered_family(self.model_type)
         if (
-            self.model_type not in {"qwen3", "qwen3_moe"}
+            not (family and family.independent_attention_width)
             and self.hidden_size != self.num_attention_heads * self.head_dim
         ):
             raise ValueError(
@@ -786,10 +788,12 @@ def validate_safetensors_checkpoint(checkpoint, expected_specs):
     )
 
 
-def register_model_adapter(model_type, factory, replace=False, *, architectures=(), origin=None):
+def register_model_adapter(model_type, factory, replace=False, *, architectures=(), origin=None,
+                           layer_semantics=None, independent_attention_width=False):
     """Public v1 entry point. Collision is never a silent registration."""
     from .model_registry import register_many
-    register_many((model_type,), factory,origin,architectures=architectures)
+    register_many((model_type,), factory, origin, architectures=architectures,
+                  layer_semantics=layer_semantics, independent_attention_width=independent_attention_width)
 
 
 def unregister_model_adapter(model_type):

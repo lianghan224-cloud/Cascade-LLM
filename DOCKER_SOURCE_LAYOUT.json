@@ -525,7 +525,16 @@
     "layer_streaming/model_config.py": {
       "executable": false
     },
+    "layer_streaming/model_contracts.py": {
+      "executable": false
+    },
+    "layer_streaming/model_families.py": {
+      "executable": false
+    },
     "layer_streaming/model_inspection.py": {
+      "executable": false
+    },
+    "layer_streaming/model_inspection_hooks.py": {
       "executable": false
     },
     "layer_streaming/model_registry.py": {
@@ -757,6 +766,9 @@
       "executable": false
     },
     "layer_streaming/reporting.py": {
+      "executable": false
+    },
+    "layer_streaming/research_entry.py": {
       "executable": false
     },
     "layer_streaming/runtime.py": {
@@ -999,6 +1011,9 @@
     "tests/test_compare_step_topk.py": {
       "executable": false
     },
+    "tests/test_compatibility_extension_audit.py": {
+      "executable": false
+    },
     "tests/test_compatibility_report.py": {
       "executable": false
     },
@@ -1198,6 +1213,9 @@
       "executable": false
     },
     "tests/test_model_arch_hybrid.py": {
+      "executable": false
+    },
+    "tests/test_model_compat_plugin.py": {
       "executable": false
     },
     "tests/test_moe_adapter.py": {
@@ -1438,6 +1456,12 @@
       "executable": false
     },
     "tests/test_reference_service_http.py": {
+      "executable": false
+    },
+    "tests/test_registered_family_semantics.py": {
+      "executable": false
+    },
+    "tests/test_registered_model_entry.py": {
       "executable": false
     },
     "tests/test_replay_validation_service.py": {

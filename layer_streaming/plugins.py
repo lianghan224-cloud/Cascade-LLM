@@ -96,11 +96,13 @@ def _load_adapter(entry_point):
     creator = getattr(plugin, "create_adapter", None)
     if not model_types or not callable(creator):
         raise TypeError("adapter plugin must expose model_types/create_adapter")
-    from .plugin_builtins import LlamaAdapterPlugin
-    if type(plugin) is not LlamaAdapterPlugin or model_types != ("llama",):
+    from .plugin_builtins import is_core_model_adapter_plugin
+    if not is_core_model_adapter_plugin(plugin):
         register_many(model_types, creator, "{}:{}".format(
             _distribution_name(entry_point), entry_point.name),
-            architectures=getattr(plugin,"architectures",()))
+            architectures=getattr(plugin,"architectures",()),
+            layer_semantics=getattr(plugin, "layer_semantics", None),
+            independent_attention_width=getattr(plugin, "independent_attention_width", False))
     # The packaged exact built-in factory is already registered by core.
     return str(getattr(plugin, "name", entry_point.name))
 

@@ -62,6 +62,11 @@ class Llama31DecodeExecutor:
     prefill, and subsequent one-token decode calls.
     """
 
+    # Q heads need not span hidden_size for executors admitting an explicit
+    # projection width. Model subclasses own the semantic differences.
+    _independent_attention_width = False
+    _host_llama3_rope = True
+
     def __init__(
         self,
         config,
@@ -94,7 +99,7 @@ class Llama31DecodeExecutor:
             ) from error
 
         if (
-            getattr(config, "model_type", "llama") != "qwen3"
+            not self._independent_attention_width
             and config.hidden_size % config.num_attention_heads
         ):
             raise ValueError("hidden size is not divisible by attention heads")
@@ -180,7 +185,7 @@ class Llama31DecodeExecutor:
 
     def _build_rotary_embedding(self, factory, device):
         scaling = getattr(self.config, "rope_scaling", None)
-        if (getattr(self.config, "model_type", None) == "llama"
+        if (self._host_llama3_rope
                 and isinstance(scaling, Mapping)
                 and scaling.get("rope_type", scaling.get("type")) == "llama3"):
             # HF initializes the static Llama 3 frequencies in FP32 on the

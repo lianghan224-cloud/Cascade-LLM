@@ -14,17 +14,20 @@ def load_local_model_config(checkpoint):
     spec = resolve_model(values)
     if not value_had_type:
         values["model_type"] = spec.model_type
-    if spec.executor_kind in {"hybrid_cpu_reference", "unsupported", "external"}:
+    loader = spec.family.config_loader
+    if loader == "metadata":
         # Local metadata only; never import model code or alias to Qwen3.
         return SimpleNamespace(**values)
-    if values.get("model_type") not in {"qwen3", "qwen3_moe"}:
+    if loader == "auto":
         if not value_had_type:
             payload = dict(values)
             del payload["model_type"]
             payload["_name_or_path"] = str(checkpoint)
             return AutoConfig.for_model(spec.model_type, **payload)
         return AutoConfig.from_pretrained(checkpoint, local_files_only=True)
-    # Read Qwen metadata locally until native config support is qualified.
+    if loader != "qwen_dense_metadata":
+        raise ValueError("unregistered config loader: {}".format(loader))
+    # Existing local Qwen Dense metadata reader; never execute checkpoint code.
     hidden = _required_int(values, "hidden_size")
     heads = _required_int(values, "num_attention_heads")
     values.setdefault("rope_scaling", None)
@@ -32,6 +35,19 @@ def load_local_model_config(checkpoint):
         values["head_dim"] = hidden // heads
     values["_name_or_path"] = str(checkpoint)
     return SimpleNamespace(**values)
+
+
+def check_entry_discovery(checkpoint, first, loaded):
+    """Reconcile metadata discovery with the later local/HF config load.
+
+    Compare the two raw discoveries, not raw config vs HF-expanded defaults.
+    This checks the config only; it is not a checksum of model weight shards.
+    """
+    from .timing import config_fingerprint
+    fresh = resolve_model(checkpoint)
+    if (fresh.family is not first.family or resolve_model(loaded).family is not first.family
+            or config_fingerprint(fresh.config) != config_fingerprint(first.config)):
+        raise ValueError("checkpoint config or model registration changed during entry resolution")
 
 
 def require_qualified_streaming_model(config):
@@ -44,5 +60,5 @@ def require_qualified_streaming_model(config):
 
 def require_dense_executor(config):
     spec = resolve_model(config)
-    if spec.executor_kind not in {"dense_llama", "dense_qwen3"}:
+    if spec.family.execution_style != "dense":
         raise ValueError("run/benchmark Dense executor does not support model_type {!r}".format(spec.model_type))

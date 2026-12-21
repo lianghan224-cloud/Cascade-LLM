@@ -253,7 +253,7 @@ def main():
     from layer_streaming.model_registry import inspect_checkpoint, require_entry, resolve_model
     spec = resolve_model(args.checkpoint)
     compatibility = inspect_checkpoint(args.checkpoint) if args.metadata_only else None
-    if args.metadata_only and (spec.executor_kind in {"moe_research", "hybrid_cpu_reference", "unsupported"}
+    if args.metadata_only and (spec.family.metadata_only_serve
                                or compatibility["structural"]["status"] != "headers_valid"
                                or compatibility["tokenizer"]["status"] != "metadata_present"):
         # Never instantiate a tokenizer/provider or allocate GPU for an unavailable executor.
@@ -274,6 +274,11 @@ def main():
         except ValueError as error:
             raise SystemExit(str(error)) from error
     config = load_local_model_config(args.checkpoint)
+    from layer_streaming.model_config import check_entry_discovery
+    try:
+        check_entry_discovery(args.checkpoint, spec, config)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     if args.provider == "cutlass" and not args.metadata_only:
         from layer_streaming.providers.cutlass import (
             load_cutlass_w8a16_provider,
@@ -369,12 +374,13 @@ def main():
     comparison = None
     ok = validation.ok and tokenizer_status["ok"] and preflight.ok
     if not args.metadata_only and ok:
-        if config.model_type != "llama":
-            raise SystemExit(
-                "reference comparison for {} requires a supported HF model path".format(
-                    config.model_type
-                )
-            )
+        loaded_spec = resolve_model(config)
+        if loaded_spec.family is not spec.family:
+            raise SystemExit("checkpoint model family changed before reference comparison")
+        try:
+            require_entry(loaded_spec, "reference_compare")
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
         if not torch.cuda.is_available():
             raise SystemExit("CUDA is required unless --metadata-only is set")
         device = torch.device(args.device)

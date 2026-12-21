@@ -6,6 +6,8 @@ from .entry_binding import ExecutionBinding
 from .model_registry import resolve_model
 from .timing import config_fingerprint
 
+_PLAN_AUTHORITY = object()
+
 
 def _fingerprint(config):
     serialize = getattr(config, "to_dict", None)
@@ -25,6 +27,7 @@ class BackendPlan:
     _storage_fingerprint: str | None = field(default=None, repr=False)
     _factory_descriptor: object = field(default=None, repr=False)
     _executor_factory: object = field(default=None, repr=False, compare=False)
+    _admission: object = field(default=None, repr=False, compare=False)
 
     @property
     def spec(self):
@@ -52,6 +55,8 @@ class BackendPlan:
 
     def require(self):
         self.binding.require()
+        if not callable(self._admission) or self._admission(self) is not _PLAN_AUTHORITY:
+            raise ValueError("modified or unregistered backend plan is not supported")
         if (_fingerprint(self.spec.config) != self.config_sha256
                 or resolve_model(self.spec.config).family is not self.spec.family):
             raise ValueError("backend plan model config or registration changed")
@@ -69,12 +74,28 @@ class BackendPlan:
             raise ValueError("registered executor object changed after backend resolution")
         return factory
 
-    def policy(self, config, **options):
+    def require_config(self, config):
         self.require()
         if (resolve_model(config).family is not self.spec.family
                 or _fingerprint(config) != self.config_sha256):
             raise ValueError("backend plan does not describe this model config")
+        return self
+
+    def policy(self, config, **options):
+        self.require_config(config)
         return self.binding.policy(config, **options)
+
+    def legacy_rank_factory(self, config, *, device, numerics):
+        """Construct only the registered rank path and retain exact live identity."""
+        self.require_config(config)
+        self._check_device(device)
+        family = self.spec.family
+        expected = "aligned" if numerics == "aligned_bf16" else family.route
+        if (self.plan_only or self.binding.task != "serve" or self.route != family.route
+                or family.serve_assembly != "dense_rank" or self.executor != expected
+                or (numerics == "aligned_bf16" and not family.allow_aligned)):
+            raise ValueError("no registered legacy Dense rank assembly for this model and plan")
+        return self.factory()
 
     def with_linear(self, execution_plan, selection, *, device,
                     prefill_m_values, decode_m_values=(1,), **phase_constraints):
@@ -90,8 +111,8 @@ class BackendPlan:
             prefill_m_values=prefill_m_values, decode_m_values=decode_m_values,
             **phase_constraints,
         )
-        return replace(self, device=actual_device, linear=phase, _execution_plan=execution_plan,
-                       _storage_fingerprint=config_fingerprint(execution_plan.as_dict()))
+        return _seal(replace(self, device=actual_device, linear=phase, _execution_plan=execution_plan,
+                             _storage_fingerprint=config_fingerprint(execution_plan.as_dict())))
 
     def _check_device(self, device):
         if self.device is not None:
@@ -110,7 +131,8 @@ class BackendPlan:
     def with_phased_service(self, registry, *, prefill, decode):
         """Reuse the existing exact registry/provider and model qualification."""
         self.require()
-        if self.binding.task != "serve":
+        if (self.binding.task != "serve" or not self.spec.family.phased_route
+                or self.binding.route == "metadata"):
             raise ValueError("phased service requires a serve binding")
         if ((self.binding.prefill is not None and self.binding.prefill != prefill)
                 or (self.binding.decode is not None and self.binding.decode != decode)):
@@ -119,7 +141,7 @@ class BackendPlan:
         service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill)
         if self.width is not None and self.width not in service.capability.decode_widths:
             raise ValueError("backend plan width is not supported by the phased service")
-        return replace(self, service=service)
+        return _seal(replace(self, service=service))
 
     def qualify_service_model(self, config, *, device, expected_adapter_type=None):
         self.require()
@@ -142,6 +164,29 @@ class BackendPlan:
                 "linear": None if self.linear is None else self.linear.as_dict(),
                 "attention_workspace_bytes": None if self.service is None else
                     self.service.decode_workspace_bytes + self.service.prefill_workspace_bytes}
+
+
+def _seal(plan):
+    """Tie each derived receipt to the exact validated live objects and scope.
+
+    Only resolution and the two validating with_* operations mint a receipt.
+    Like the scheduler's binding this catches accidental in-process substitution;
+    it is not a security boundary against arbitrary trusted Python.
+    """
+    identities = (plan.binding, plan.linear, plan.service, plan._execution_plan,
+                  plan._executor_factory)
+    facts = (plan.config_sha256, plan.device, plan.plan_only, plan._storage_fingerprint,
+             plan._factory_descriptor)
+    def verify(other):
+        observed = (other.binding, other.linear, other.service, other._execution_plan,
+                    other._executor_factory)
+        if (all(left is right for left, right in zip(identities, observed))
+                and type(other.plan_only) is bool
+                and facts == (other.config_sha256, other.device, other.plan_only,
+                              other._storage_fingerprint, other._factory_descriptor)):
+            return _PLAN_AUTHORITY
+        return None
+    return replace(plan, _admission=verify)
 
 
 def _concrete_device(device):
@@ -168,6 +213,6 @@ def resolve_backend_plan(model, task, *, device=None, plan_only=False, **options
     descriptor = _FACTORIES.get(binding.executor)
     factory = (binding.factory() if descriptor is not None and not binding.reason
                and not plan_only else None)
-    return BackendPlan(binding, _fingerprint(binding.spec.config),
-                       None if device is None else str(device), plan_only,
-                       _factory_descriptor=descriptor, _executor_factory=factory)
+    return _seal(BackendPlan(binding, _fingerprint(binding.spec.config),
+                             None if device is None else str(device), plan_only,
+                             _factory_descriptor=descriptor, _executor_factory=factory))

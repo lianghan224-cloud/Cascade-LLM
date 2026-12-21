@@ -79,6 +79,21 @@
       "test_qwen4_artifact_gates",
       "test_benchmark_request_lifecycle"
     ],
+    "model_compat": [
+      "test_registered_family_semantics",
+      "test_registered_model_entry",
+      "test_compatibility_extension_audit",
+      "test_model_compat_plugin",
+      "test_cli",
+      "test_adapter_geometry",
+      "test_phase2_adapter_config_contract",
+      "test_qwen3_adapter",
+      "test_qwen3_moe_adapter",
+      "test_moe_adapter",
+      "test_mixtral_adapter",
+      "test_batch_service_plan",
+      "test_serve_entry"
+    ],
     "backend_plan": [
       "test_backend_plan",
       "test_native_route_ledger",

@@ -6,7 +6,6 @@ from time import perf_counter
 
 import torch
 
-from .llama31 import Llama31DecodeExecutor
 from .mixed_runtime import MixedDtypeRuntime, MixedResidentDeviceArena
 from .mixed_vocab import MixedVocabStreamingRuntime
 from .multi_dtype_store import MultiDtypeWeightStore
@@ -166,7 +165,6 @@ class DenseRankStreamingEngine:
             requestwise_linear=requestwise_linear, numerics=numerics,
         )
         self.device = torch.device(device)
-        executor_type = Llama31DecodeExecutor
         if phased_model is not None:
             # Use the trusted adapter receipt, not a caller-supplied executor class.
             from .batch_service_plan import _QualifiedModel
@@ -175,15 +173,22 @@ class DenseRankStreamingEngine:
                     or phased_model.dense_numerics.stream_lm_head != plan.vocab.stream_lm_head):
                 raise ValueError("phased model does not match the Dense rank and vocabulary policy")
             executor_type = phased_model.dense_numerics.executor_type
+        else:
+            # The legacy rank also resolves a real model declaration. It must never
+            # silently construct the Llama executor for a different family.
+            from .backend_plan import resolve_backend_plan
+            rank_entry = backend_plan or resolve_backend_plan(config, "serve", device=self.device,
+                                                               aligned=numerics == "aligned_bf16")
+            executor_type = rank_entry.legacy_rank_factory(config, device=self.device, numerics=numerics)
         if self.device.type != "cuda":
             raise ValueError("DenseRankStreamingEngine requires CUDA")
         # Only the explicitly selected phased service installs this sidecar.
         # The qualified model receipt and actual rank-local storage are unchanged.
         self.backend_plan = backend_plan
         linear_phase_plan = None
-        if backend_plan is not None:
+        if backend_plan is not None and phased_model is not None:
             from .backend_capability import BackendSelection
-            if phased_model is None or backend_plan.service is not phased_model._service:
+            if backend_plan.service is not phased_model._service:
                 raise ValueError("rank received a different backend service plan")
             names = {tensor.backend for unit in self.local_plan.units for tensor in unit.tensors if tensor.backend}
             if len(names) != 1:
@@ -220,9 +225,6 @@ class DenseRankStreamingEngine:
             self.runtime = opened.runtime
             self.vocab_runtime = opened.vocab_runtime
             self.timings_seconds.update(opened.timings_seconds)
-            if numerics == "aligned_bf16":
-                from .aligned_bf16 import AlignedLlamaBF16
-                executor_type = AlignedLlamaBF16
             self.executor = self.stack.enter_context(executor_type(
                 config, self.resident, vocab_runtime=self.vocab_runtime,
                 kv_cache=kv_runtime, top_k=top_k,

@@ -504,7 +504,7 @@ def main():
                 label, ", ".join(ignored)))
 
     if args.expert_cache_mib != 0 and (args.device == "cpu"
-                                       or decision.route != "olmoe"):
+                                       or decision.spec.family.execution_style != "expert_stream"):
         raise SystemExit("--expert-cache-mib applies only to OLMoE CUDA streaming")
     if decision.route == "cpu_reference":
         reject_unconnected({"checkpoint", "prompt", "max_new_tokens", "top_k",
@@ -522,7 +522,7 @@ def main():
             args.output.write_text(rendered + "\n", encoding="utf-8")
         print(rendered)
         return
-    if decision.route == "olmoe":
+    if decision.spec.family.execution_style == "expert_stream":
         reject_unconnected({"checkpoint", "prompt", "max_new_tokens", "top_k",
                             "device", "output", "granularity", "weight_store",
                             "slots", "prefetch_depth", "vocab_mode",

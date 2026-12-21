@@ -4,23 +4,25 @@ A binding selects an assembly, not a qualification. Device/shape/budget gates in
 selected assembly still apply. Explicit phased services must bind their registered
 provider and actual model; an external adapter is never a fallback dense executor.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 
-from .model_registry import ModelSpec, require_entry, resolve_model
+from .model_registry import ModelSpec, builtin_families, require_entry, resolve_model
+from .research_entry import PRIVATE_B1
 
+
+_ALIGNED = ("layer_streaming.aligned_bf16", "AlignedLlamaBF16")
+_CPU_REF = ("layer_streaming.cpu_reference", "run_cpu_reference")
+_ENTRY_AUTHORITY = object()
 
 _FACTORIES = {
-    "llama": ("layer_streaming.llama31", "Llama31DecodeExecutor"),
-    "qwen3": ("layer_streaming.qwen3", "Qwen3DecodeExecutor"),
-    "olmoe": ("layer_streaming.moe.olmoe_engine", "OlmoeStreamingEngine"),
-    "aligned": ("layer_streaming.aligned_bf16", "AlignedLlamaBF16"),
-    "qwen3_moe_private_b1": ("layer_streaming.moe.research", "Qwen3MoeResearchStreamingEngine"),
-    "qwen4_cuda_private_b1": ("layer_streaming.qwen4_streaming_binding", "Qwen4ResearchCUDA"),
-    "qwen4_sim_private_b1": ("layer_streaming.qwen4_streaming_binding", "Qwen4ResearchSim"),
-    "cpu_reference": ("layer_streaming.cpu_reference", "run_cpu_reference"),
+    **{family.route: family.executor_factory for family in builtin_families()
+       if family.executor_factory is not None},
+    "aligned": _ALIGNED,
+    **{key: descriptor for profile in PRIVATE_B1.values() for _, key, descriptor in profile.devices},
+    "cpu_reference": _CPU_REF,
 }
-_ASSEMBLIES = {"dense_llama": "llama", "dense_qwen3": "qwen3", "moe_olmoe": "olmoe"}
+
 
 
 @dataclass(frozen=True)
@@ -34,17 +36,26 @@ class ExecutionBinding:
     width: object
     constraints: tuple
     reason: str = ""
+    _descriptor: tuple | None = field(default=None, repr=False, compare=False)
+    _admission: object = field(default=None, repr=False, compare=False)
 
     def require(self):
         if self.reason:
             raise ValueError(self.reason)
+        if not callable(self._admission) or self._admission(self) is not _ENTRY_AUTHORITY:
+            raise ValueError("modified or unregistered entry decision is not supported")
+        if resolve_model(self.spec.config, task=self.spec.task).family is not self.spec.family:
+            raise ValueError("entry model config or registration changed")
         return self
 
     def factory(self):
         self.require()
-        if self.executor not in _FACTORIES:
+        descriptor = self._descriptor
+        if descriptor is None:
             raise ValueError("this binding requires its registered executor, not a direct constructor")
-        module, symbol = _FACTORIES[self.executor]
+        if _FACTORIES.get(self.executor) != descriptor:
+            raise ValueError("registered executor changed before construction")
+        module, symbol = descriptor
         return getattr(import_module(module), symbol)
 
     def policy(self, config, **options):
@@ -57,41 +68,55 @@ class ExecutionBinding:
 def decide_entry(model, task, *, device=None, plan_only=False, phased=None, prefill=None,
                  decode=None, width=None, aligned=False):
     spec = model if isinstance(model, ModelSpec) else resolve_model(model)
-    route = _ASSEMBLIES.get(spec.executor_kind, spec.executor_kind)
-    def bind(route, executor=None, constraints=(), reason=""):
-        return ExecutionBinding(spec, task, route, executor or route, prefill, decode,
-                                width, tuple(constraints), reason)
+    family = spec.family
+    if isinstance(model, ModelSpec) and resolve_model(spec.config, task=spec.task).family is not family:
+        raise ValueError("model registration no longer matches the entry")
+    route = family.route
+    def bind(route, executor=None, constraints=(), reason="", descriptor=None):
+        executor = executor or route
+        constraints = tuple(constraints)
+        # The binding may be inspected, never used as a caller-editable factory
+        # credential. No references to device objects, model weights or itself.
+        def verify(candidate):
+            if (candidate.spec is spec and candidate.task == task and candidate.route == route
+                    and candidate.executor == executor and candidate.prefill == prefill
+                    and candidate.decode == decode and type(candidate.width) is type(width)
+                    and candidate.width == width and candidate.constraints == constraints
+                    and candidate.reason == reason and candidate._descriptor == descriptor):
+                return _ENTRY_AUTHORITY
+            return None
+        return ExecutionBinding(spec, task, route, executor, prefill, decode, width,
+                                constraints, reason, descriptor, verify)
 
     if task in ("identify", "plan"):
         return bind("metadata", constraints=("no model execution",))
-    if task == "qwen4_private_b1":
-        import re
-        if (spec.model_type != "qwen4_moe" or width != 1 or
-                type(device) is not str or (device != "sim" and not re.fullmatch(r"cuda:[0-9]+",device)) or
-                (prefill,decode) != ("qwen4_hybrid_qsa_paged", "qwen4_hybrid_qsa_paged")):
-            return bind("rejected", reason="Qwen4 private B1 requires explicit simulator or CUDA and hybrid QSA route")
-        kind = "qwen4_sim_private_b1" if device == "sim" else "qwen4_cuda_private_b1"
-        return bind(kind, constraints=("unquantized BF16", "B1 research only", "no fallback"))
-    if task == "qwen3_moe_private_b1":
-        if (spec.model_type != "qwen3_moe" or width != 1 or device not in ("cuda", "cuda:0")
-                or (prefill, decode) != ("reference_paged_exact", "reference_paged_exact")):
-            return bind("rejected", reason="private Qwen3-MoE requires explicit CUDA B1 and reference_paged_exact for both phases")
-        return bind("qwen3_moe_private_b1", constraints=("unquantized BF16", "private KV", "no fallback"))
+    if task in PRIVATE_B1:
+        profile = PRIVATE_B1[task]
+        chosen = profile.select(family.private_entry, task, device, width, prefill, decode)
+        if chosen is None:
+            return bind("rejected", reason=profile.rejection)
+        return bind(chosen, constraints=profile.constraints,
+                    descriptor=next(d for _, key, d in profile.devices if key == chosen))
     if task not in ("run", "chat", "benchmark", "serve", "reference_compare"):
         raise ValueError("unknown entry: " + task)
-    if task == "serve" and plan_only and spec.executor_kind in ("moe_research","hybrid_cpu_reference","unsupported"):
+    if task == "serve" and plan_only and family.metadata_only_serve:
         return bind("metadata", constraints=("no model execution",))
     try:
         require_entry(spec, task)
     except ValueError as exc:
         return bind("rejected", reason=str(exc))
-    if task == "serve" and spec.executor_kind == "external" and phased is None:
+    if task == "serve" and family.serve_assembly is None and phased is None:
         return bind("rejected", reason="external adapter requires an explicit phased provider and verified executor binding")
+    if aligned and (not family.allow_aligned or task not in ("run", "serve") or phased is not None):
+        return bind("rejected", reason="aligned profile is not supported by this model and entry")
     if task == "serve" and phased is not None:
-        return bind("olmoe" if route == "olmoe" else "phased", executor="registered_phased",
+        if not family.phased_route:
+            return bind("rejected", reason="model has no registered phased service assembly")
+        return bind(family.phased_route, executor="registered_phased",
                     constraints=("verified provider + model binding required",))
     if task == "run" and device == "cpu":
-        return bind("cpu_reference", constraints=("reference only",))
+        return bind("cpu_reference", constraints=("reference only",), descriptor=_CPU_REF)
     if aligned:
-        return bind(route, executor="aligned", constraints=("aligned profile must pass check_plan",))
-    return bind(route)
+        return bind(route, executor="aligned", constraints=("aligned profile must pass check_plan",),
+                    descriptor=_ALIGNED)
+    return bind(route, descriptor=family.executor_factory)

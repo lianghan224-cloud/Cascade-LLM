@@ -744,11 +744,14 @@ class Qwen3MoeModelAdapter(OlmoeModelAdapter):
 
 
 def moe_adapter_for_config(config):
-    model_type = str(_config_value(config, "model_type", "")).lower()
-    if model_type == "olmoe":
-        return OlmoeModelAdapter()
-    if model_type == "mixtral":
-        return MixtralModelAdapter()
-    if model_type == "qwen3_moe":
-        return Qwen3MoeModelAdapter()
+    from ..model_registry import resolve_model
+    model_type = _config_value(config, "model_type")
+    try:
+        spec = resolve_model(config)
+    except ValueError as error:
+        raise ValueError("no MoE adapter is registered for {!r}".format(model_type)) from error
+    if spec.family.factory is not None:
+        adapter = spec.adapter()
+        if isinstance(adapter, OlmoeModelAdapter):
+            return adapter
     raise ValueError("no MoE adapter is registered for {!r}".format(model_type))

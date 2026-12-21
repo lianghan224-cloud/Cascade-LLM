@@ -17,11 +17,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import torch  # noqa: E402
 import torch.distributed as dist  # noqa: E402
-from transformers import AutoTokenizer, LlamaConfig  # noqa: E402
+from transformers import AutoTokenizer  # noqa: E402
 
 from layer_streaming import (  # noqa: E402
     ContinuousBatchScheduler, ExecutionPolicy,
-    LlamaModelAdapter,
     PlacementMode,
 )
 from layer_streaming.engine import (  # noqa: E402
@@ -45,7 +44,7 @@ from layer_streaming.pipeline_n_runtime import (  # noqa: E402
 )
 from layer_streaming.service import BatchDemandPolicy, StreamingBatchService, make_http_server  # noqa: E402
 from layer_streaming.chat import collect_stop_token_ids  # noqa: E402
-from layer_streaming.model_config import load_local_model_config  # noqa: E402
+from layer_streaming.model_config import check_entry_discovery, load_local_model_config  # noqa: E402
 from layer_streaming.moe.adapters import OlmoeModelAdapter  # noqa: E402
 from layer_streaming.moe.olmoe_engine import (  # noqa: E402
     OlmoeStreamingEngine, phased_olmoe_workspace, plan_olmoe_streaming,
@@ -338,15 +337,19 @@ def main(argv=None, *, on_listening=None):
     from layer_streaming.model_registry import inspect_checkpoint, resolve_model
     spec = resolve_model(args.checkpoint)
     from layer_streaming.backend_plan import resolve_backend_plan
-    phased_config = (load_local_model_config(args.checkpoint)
-                     if (args.native_phased_decode or args.native_b2 or args.native_b4_short
-                         or args.native_b2_2k or args.native_b2_2k_serial_attention)
-                     and spec.executor_kind in ("dense_llama", "dense_qwen3", "moe_olmoe", "external")
-                     else None)
-    decision = resolve_backend_plan(phased_config if phased_config is not None else spec, "serve", device=args.device, plan_only=args.plan_only,
+    # Resolve once against the actual runtime config. Metadata-only research
+    # families must not trigger a Transformers config loader or executor.
+    entry_config = (load_local_model_config(args.checkpoint)
+                    if "serve" in spec.family.public_entries else None)
+    if entry_config is not None:
+        try:
+            check_entry_discovery(args.checkpoint, spec, entry_config)
+        except ValueError as error:
+            parser.error(str(error))
+    decision = resolve_backend_plan(entry_config if entry_config is not None else spec, "serve", device=args.device, plan_only=args.plan_only,
                             phased=args.native_phased_decode, prefill=args.kv_prefill_backend,
-                            decode=args.native_phased_decode or args.kv_attention_backend, width=args.max_batch_size)
-    metadata = spec.config
+                            decode=args.native_phased_decode or args.kv_attention_backend, width=args.max_batch_size,
+                            aligned=args.aligned_bf16)
     args.model_compatibility = (inspect_checkpoint(args.checkpoint, page_size=args.page_size,
                                 token_capacity=args.page_count*args.page_size) if args.plan_only else None)
     if args.plan_only and (args.model_compatibility["structural"]["status"] == "invalid" or
@@ -362,6 +365,9 @@ def main(argv=None, *, on_listening=None):
         decision.require()
     except ValueError as error:
         parser.error(str(error))
+    # A registered explicit phased adapter uses the shared Dense rank assembly,
+    # unless its model supplies the dedicated expert streaming assembly.
+    serve_assembly = ("dense_rank" if decision.route == "phased" else spec.family.serve_assembly)
     devices = None
     if args.devices is not None:
         devices = tuple(args.devices.split(","))
@@ -417,7 +423,7 @@ def main(argv=None, *, on_listening=None):
         prefill_cap, min_pages = capability.full_prefill_tokens, native_batch.min_pages
         # This legacy Native CLI only resolves the Llama service adapter. The
         # numerical/schedule provisioner does not select models.
-        if ((not explicit_phased and decision.route != "llama") or args.mode != "single" or args.device != "cuda"
+        if ((not explicit_phased and serve_assembly != "dense_rank") or args.mode != "single" or args.device != "cuda"
                 or args.aligned_bf16 or args.requestwise_numerics
                 or args.kv_attention_backend is not None or (not explicit_phased and args.kv_prefill_backend is not None)
                 or args.page_size != capability.page_size or args.page_count < min_pages
@@ -430,7 +436,7 @@ def main(argv=None, *, on_listening=None):
                          ">=1024 MiB safety margin and no conflicting backend options")
         if not explicit_phased:
             args.resident_lm_head = True
-    if decision.route == "qwen3":
+    if serve_assembly == "single_dense":
         from tools.qwen_single_cuda_service import serve_qwen3
         return serve_qwen3(args, parser, safety_margin_mib=safety_margin_mib, on_listening=on_listening)
     if not explicit_phased and (args.kv_attention_backend is not None or args.kv_prefill_backend is not None):
@@ -440,18 +446,18 @@ def main(argv=None, *, on_listening=None):
     if args.aligned_bf16:
         if args.requestwise_numerics or args.device != "cuda" or args.mode != "single":
             parser.error("--aligned-bf16 requires single CUDA and selects its own attention provider")
-        if (decision.route != "llama" or args.page_size != 16
+        if (not spec.family.allow_aligned or args.page_size != 16
                 or args.max_batch_size > 16 or args.prefill_chunk_tokens != 512
                 or args.vocab_chunk_mib != 4):
             parser.error("aligned BF16 requires Llama, 16-token pages, 512-token chunks, "
                          "4 MiB vocabulary chunks and at most 16 requests per step")
     numerics = "aligned_bf16" if args.aligned_bf16 else "native"
     if args.requestwise_numerics and (
-        args.mode != "single" or args.device != "cuda" or decision.route != "llama"
+        args.mode != "single" or args.device != "cuda" or serve_assembly != "dense_rank"
     ):
         parser.error("--requestwise-numerics requires single CUDA Llama")
-    if decision.route == "olmoe":
-        config = phased_config if phased_config is not None else load_local_model_config(args.checkpoint)
+    if serve_assembly == "single_expert":
+        config = entry_config
         if explicit_phased:
             try:
                 decision.qualify_service_model(config, device="cuda:0")
@@ -461,19 +467,17 @@ def main(argv=None, *, on_listening=None):
                            **({"native_batch": native_batch, "on_listening": on_listening} if explicit_phased else {}))
     if args.expert_cache_mib != 0 or args.gpu_memory_budget_mib is not None:
         parser.error("MoE memory options require an OLMoE checkpoint")
-    if not explicit_phased and decision.route != "llama":
+    if not explicit_phased and serve_assembly != "dense_rank":
         parser.error("CPU Gloo PP requires a Llama checkpoint")
     if args.gpu_weight_budget_mib is None:
         args.gpu_weight_budget_mib = 3072 if native_batch else 1024
-    config = (phased_config if phased_config is not None else
-              load_local_model_config(args.checkpoint) if explicit_phased else
-              LlamaConfig.from_pretrained(args.checkpoint, local_files_only=True))
+    config = entry_config
     native_model = None
     if native_batch:
         try:
             native_model = decision.qualify_service_model(
                 config, device=devices[0] if devices else "cuda:0",
-                expected_adapter_type=None if explicit_phased else LlamaModelAdapter,
+                expected_adapter_type=None if explicit_phased else type(spec.adapter()),
             )
             if explicit_phased:
                 if args.resident_lm_head and native_model.dense_numerics.stream_lm_head:
@@ -496,7 +500,7 @@ def main(argv=None, *, on_listening=None):
             slot_count=args.slots,
             **({"linear_backend":native_model.dense_numerics.linear_backend} if explicit_phased else {}),
         )
-    adapter = native_model.adapter if native_batch else LlamaModelAdapter()
+    adapter = native_model.adapter if native_batch else spec.adapter()
     plan = adapter.build_execution_plan(config, policy)
     CheckpointManifest.from_path(args.checkpoint, aliases=plan.aliases).validate(
         plan.weights.values(), allow_extra=not explicit_phased,
@@ -702,7 +706,8 @@ def main(argv=None, *, on_listening=None):
                     safety_margin_bytes=safety_bytes,
                     requestwise_linear=requestwise_linear,
                     numerics=numerics,
-                    **({"phased_model": native_model, "backend_plan": decision} if explicit_phased else {}),
+                    backend_plan=decision,
+                    **({"phased_model": native_model} if explicit_phased else {}),
                 )
                 resident = engine.resident
                 executor = engine.executor
