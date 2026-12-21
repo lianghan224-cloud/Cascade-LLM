@@ -121,3 +121,16 @@ class PhysicalStates(unittest.TestCase):
             read=t.read(3,ix)[0].reshape(-1)
             self.assertTrue(torch.equal(read,torch.tensor(ix,dtype=torch.float32)))
         t.commit(lambda:None);p.release(a);p.release(b)
+
+    def test_same_owner_page_alias_and_reordering_rejected_before_write(self):
+        p=pool(2); owner=Lease(2,1); tx=p.begin(Step(owner,0,3)); original=tx.refs
+        for bad in ((original[0],original[0]),tuple(reversed(original))):
+            with self.assertRaises(AttributeError):tx.refs=bad
+            tx._refs=bad
+            with self.assertRaises(ValueError):tx.mark_submitted()
+            self.assertEqual(p.snapshot()["allocated_pages"],2)
+            tx._refs=original
+        with self.assertRaises(ValueError):p._free_refs((original[0],original[0]),owner)
+        with self.assertRaises(ValueError):p._free_refs(tuple(reversed(original)),owner)
+        self.assertEqual(p.snapshot()["allocated_pages"],2)
+        tx.abort();p.release(owner);self.assertEqual(p.snapshot()["allocated_pages"],0)
