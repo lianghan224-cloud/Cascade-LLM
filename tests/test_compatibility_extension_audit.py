@@ -149,3 +149,29 @@ class IndependentCompatibility(unittest.TestCase):
             with self.subTest(c=c, task=task, options=options), self.assertRaises(ValueError):
                 resolve_backend_plan(c, task, **options).require()
 
+    def test_inspector_requires_nonempty_layer_geometry_not_just_top_level(self):
+        from layer_streaming.adapter import ModelAdapter
+        from layer_streaming.model_inspection import inspect_checkpoint
+        class MetadataOnly(ModelAdapter):
+            def enumerate_weights(self, *a, **k):
+                return ()
+        calls = []
+        def varying(c, i, declared):
+            calls.append(i)
+            heads = HeadGeometry(32, 8, 128 if i == 0 else 96)
+            return LayerSpec(i, "gqa", "dense", "none", "rotary", "residual_add", ("paged_kv",), heads)
+        self.addCleanup(unregister, NAME)
+        register_model_adapter(NAME, MetadataOnly, architectures=(ARCH,), layer_semantics=varying)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for n in (0, 2, 1):
+                with self.subTest(layers=n):
+                    calls.clear()
+                    (root / "config.json").write_text(json.dumps(config(num_hidden_layers=n)))
+                    report = inspect_checkpoint(d)
+                    static = report["native_decode_static"]
+                    self.assertEqual(calls, list(range(n)), "layer declaration evaluated twice for one report")
+                    self.assertEqual(bool(static["matching_profile_declarations"]), n == 1)
+                    self.assertFalse(static["device_verified"])
+                    self.assertFalse(static["production_admitted"])
+                    self.assertFalse(report["production_admitted"])
