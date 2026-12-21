@@ -7,8 +7,9 @@ from tools.compare_qwen4_artifacts import compare
 class OracleArtifactTests(unittest.TestCase):
     def gold(self):
         y=torch.arange(20,dtype=torch.float32).reshape(1,1,20).repeat(1,2,1)
-        return {"input_ids":[3],"forced_continuation":[7],"positions":[0,1],"logits":y,
-                "chunks":[1,1],"trace":[{"layer.0.router_ids":torch.tensor([[1,2]])} for _ in range(2)]}
+        return {"trace_scope":"routes","trace_layer_types":["linear_attention"],
+                "identity":{"config.json":"1"*64,"model.safetensors":"2"*64},"input_ids":[3],"forced_continuation":[7],"positions":[0,1],"logits":y,
+                "chunks":[1,1],"trace":[{"layer.0.router_ids":torch.tensor([[1,2]]),"layer.0.router_weights":torch.tensor([[.6,.4]])} for _ in range(2)]}
 
     def test_ordered_topk_and_missing_output_fail(self):
         r=self.gold();g=deepcopy(r)
@@ -29,3 +30,20 @@ class OracleArtifactTests(unittest.TestCase):
         self.assertFalse(compare(r,g)["ok"])
         g["positions"]=[1,0]
         with self.assertRaises(ValueError):compare(r,g)
+
+    def test_identity_prompt_partition_and_joint_omission_fail(self):
+        r=self.gold();g=deepcopy(r);g["identity"]["config.json"]="a"*64
+        with self.assertRaises(ValueError):compare(r,g)
+        g=deepcopy(r);g["input_ids"]=[3,7];g["forced_continuation"]=[]
+        with self.assertRaises(ValueError):compare(r,g)
+        g=deepcopy(r)
+        for v in (r,g):del v["trace"][0]["layer.0.router_weights"]
+        with self.assertRaises(ValueError):compare(r,g,require_trace=True)
+
+    def test_complete_full_capture_can_be_projected_to_declared_routes(self):
+        r=self.gold();g=deepcopy(r);g["trace_scope"]="full"
+        for row in g["trace"]:
+            row.update({"layer.0."+k:torch.tensor([1.]) for k in ("attn_out","moe_out","out","recurrent")})
+        self.assertTrue(compare(r,g,require_trace=True)["ok"])
+        del g["trace"][0]["layer.0.out"]
+        with self.assertRaises(ValueError):compare(r,g,require_trace=True)

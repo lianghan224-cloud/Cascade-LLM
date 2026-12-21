@@ -10,6 +10,12 @@ import sys
 from pathlib import Path
 
 
+if __package__:
+    from .qwen4_artifact_identity import checkpoint_identity
+else:
+    from qwen4_artifact_identity import checkpoint_identity
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--checkpoint",type=Path,required=True)
@@ -34,6 +40,7 @@ def main():
         cases=[(ids,chunks,a.out)]
     if os.environ.get("CUDA_VISIBLE_DEVICES")!="-1" or a.out.exists():
         raise ValueError("hide GPUs and use a new output path")
+    expected_identity=checkpoint_identity(a.checkpoint)
     import torch,transformers
     from transformers import Qwen4MoeForConditionalGeneration
     import transformers.models.qwen4_moe.modeling_qwen4_moe as hf
@@ -100,10 +107,10 @@ def main():
                 if a.trace or a.g3_suite:trace.append(dict(capture))
                 pos+=count
         cfg=a.checkpoint/"config.json"
-        index=a.checkpoint/"model.safetensors.index.json"
-        identity={x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in
-                  (cfg,index,a.checkpoint/"fixture_identity.json") if x.is_file()}
+        identity=checkpoint_identity(a.checkpoint)
+        if identity!=expected_identity:raise ValueError("checkpoint changed during HF reference")
         data={"logits":torch.cat(rows,dim=1),"trace":trace,"trace_scope":"routes" if a.g3_suite else ("full" if a.trace else "none"),"chunks":chunks,"positions":list(range(len(ids))),
+              "trace_layer_types":list(model.config.text_config.layer_types),
               "input_ids":ids[:chunks[0]],"forced_continuation":ids[chunks[0]:],"identity":identity,
               "provenance":{"oracle":"HF eager CPU","transformers":str(transformers.__version__),
                  "torch":str(torch.__version__),"dtype":"bfloat16","seed":431,"tokenizer":"fixed token IDs",

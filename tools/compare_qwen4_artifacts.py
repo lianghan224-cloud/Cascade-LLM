@@ -1,15 +1,39 @@
 """Compare independently produced teacher-forced artifacts; exit nonzero on any gap."""
 import argparse
 import json
+import re
 from pathlib import Path
 import torch
 
 
+def trace_keys(layers,scope):
+    if not isinstance(layers,(tuple,list)) or not layers or any(
+            k not in ("linear_attention","indexed_attention","full_attention") for k in layers):
+        raise ValueError("unknown trace layer geometry")
+    if scope not in ("full","routes"):
+        raise ValueError("trace capture scope missing or unsupported")
+    keys=set()
+    for i,kind in enumerate(layers):
+        fields=["router_ids","router_weights"]
+        if scope=="full":fields+=["moe_out","attn_out","out","recurrent" if kind=="linear_attention" else "qsa_visible"]
+        keys.update(f"layer.{i}.{f}" for f in fields)
+    return keys
+
+
 def compare(ref,got, *, require_trace=False):
+    identity=ref.get("identity")
+    allowed={"config.json","model.safetensors.index.json","fixture_identity.json","model.safetensors",
+             ".download/COMPLETE",".download/modelscope.json"}
+    if (not isinstance(identity,dict) or "config.json" not in identity or
+            not set(identity)&{"model.safetensors.index.json","fixture_identity.json","model.safetensors"}
+            or not set(identity)<=allowed or any(not isinstance(h,str) or not re.fullmatch("[0-9a-f]{64}",h)
+                                                for h in identity.values()) or identity!=got.get("identity")):
+        raise ValueError("missing, malformed, or mismatched checkpoint identity")
+    if ref["input_ids"]!=got["input_ids"] or ref["forced_continuation"]!=got["forced_continuation"]:
+        raise ValueError("prompt or forced continuation differs")
     ri=ref["input_ids"]+ref["forced_continuation"]
-    gi=got["input_ids"]+got["forced_continuation"]
-    if ri!=gi or list(range(len(ri)))!=ref["positions"] or ref["positions"]!=got["positions"]:
-        raise ValueError("input IDs or absolute positions differ")
+    if not ri or list(range(len(ri)))!=ref["positions"] or ref["positions"]!=got["positions"]:
+        raise ValueError("input or absolute positions differ")
     a,b=ref["logits"],got["logits"]
     if a.ndim!=3 or a.shape[:2]!=(1,len(ri)) or a.shape[-1]<10 or a.shape!=b.shape:
         raise ValueError("missing output rows or unexpected vocabulary")
@@ -40,21 +64,46 @@ def compare(ref,got, *, require_trace=False):
         if (not ref.get("trace") or ref["chunks"]!=got.get("chunks") or
                 len(ref["trace"])!=len(got.get("trace",())) or len(ref["trace"])!=len(ref["chunks"])):
             raise ValueError("missing or incompatible trace steps")
+        rscope=ref.get("trace_scope","full"); gscope=got.get("trace_scope","full")
+        layers=ref.get("trace_layer_types",got.get("trace_layer_types"))
+        glayers=got.get("trace_layer_types",layers)
+        rkeys=trace_keys(layers,rscope);gkeys=trace_keys(glayers,gscope)
+        if layers!=glayers or not rkeys<=gkeys:
+            raise ValueError("observed trace geometry or scope cannot cover the reference")
+        if any(type(n) is not int or n<1 for n in ref["chunks"]) or sum(ref["chunks"])!=len(ri):
+            raise ValueError("trace chunks do not cover positions")
         for j,(rr,gg) in enumerate(zip(ref["trace"],got["trace"])):
-            if not rr or rr.keys()!=gg.keys():
-                raise ValueError("missing/extra trace fields: "+str(sorted(rr.keys()^gg.keys())))
+            if rr.keys()!=rkeys or gg.keys()!=gkeys:
+                raise ValueError("missing/extra trace fields for declared scope")
             for k,x in rr.items():
                 check(f"step.{j}.{k}",x,gg[k],exact=k.endswith((".router_ids",".qsa_visible")))
                 traces+=1
     check("logits",a,b,rank=True)
-    return {"ok":not failures,"logits_bitwise_equal":(a.dtype==b.dtype and torch.equal(a.contiguous().view(torch.uint8),b.contiguous().view(torch.uint8))),"rows":len(ri),"vocab":a.shape[-1],"trace_tensors":traces,
+    return {"reference_scope":ref.get("trace_scope"),"observed_scope":got.get("trace_scope"),"ok":not failures,"logits_bitwise_equal":(a.dtype==b.dtype and torch.equal(a.contiguous().view(torch.uint8),b.contiguous().view(torch.uint8))),"rows":len(ri),"vocab":a.shape[-1],"trace_tensors":traces,
             "max_abs":float((a.float()-b.float()).abs().max()),"first_difference":failures[0] if failures else None,
             "failures":failures[:30],"n_failed_checks":len(failures)}
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ref",required=True,type=Path);p.add_argument("--got",required=True,type=Path)
-    p.add_argument("--trace",action="store_true");a=p.parse_args()
+    p.add_argument("--trace",action="store_true")
+    p.add_argument("--got-trace-dir",type=Path,help="scheduler report.json plus trace_step_NNNN.pt")
+    a=p.parse_args()
     data=[torch.load(x,map_location="cpu",weights_only=True) for x in (a.ref,a.got)]
+    if a.got_trace_dir:
+        if not a.trace:p.error("--got-trace-dir requires --trace")
+        root=a.got_trace_dir
+        if data[1].get("trace"):raise ValueError("two conflicting trace sources")
+        names=json.loads((root/"report.json").read_text())["trace_step_files"]
+        if names!=[f"trace_step_{i:04d}.pt" for i in range(len(data[0]["chunks"]))]:
+            raise ValueError("nonconsecutive, extra or missing step files")
+        records=[]
+        for name in names:
+            pairs=torch.load(root/name,map_location="cpu",weights_only=True)
+            if (not isinstance(pairs,list) or not all(isinstance(v,(tuple,list)) and len(v)==2 and
+                    isinstance(v[0],str) and isinstance(v[1],torch.Tensor) for v in pairs)
+                    or len(dict(pairs))!=len(pairs)):raise ValueError("invalid or duplicate stage")
+            records.append(dict(pairs))
+        data[1]["trace"]=records
     r=compare(*data,require_trace=a.trace);print(json.dumps(r,indent=2))
     if not r["ok"]:raise SystemExit(1)
 

@@ -8,6 +8,12 @@ from pathlib import Path
 import os
 
 
+if __package__:
+    from .qwen4_artifact_identity import checkpoint_identity
+else:
+    from qwen4_artifact_identity import checkpoint_identity
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--checkpoint",type=Path,required=True)
@@ -27,6 +33,8 @@ def main():
     r=torch.load(a.ref,map_location="cpu",weights_only=True)
     ids=r["input_ids"]+r["forced_continuation"]; chunks=r["chunks"]
     c=json.loads((a.checkpoint/"config.json").read_text())
+    identity=checkpoint_identity(a.checkpoint)
+    if r.get("identity")!=identity:raise ValueError("HF ref and simulated checkpoint differ")
     tc=c["text_config"]; dtype=torch.bfloat16; page_size=4
     trace=[]; capture={}; out=[]; pos=0
     def observe(k,t):
@@ -70,7 +78,9 @@ def main():
             if r["trace"]:trace.append(dict(capture))
         pool.validate_release(lease);coord.validate_release(lease)
         pool.release(lease);coord.release(lease);exe.close();pool.close()
-    data={"logits":torch.cat(out,1),"trace":trace,"chunks":chunks,"positions":list(range(pos)),
+    if identity!=checkpoint_identity(a.checkpoint):raise ValueError("checkpoint changed during CPU replay")
+    data={"identity":identity,"trace_scope":r.get("trace_scope","full" if trace else "none"),
+          "trace_layer_types":tc["layer_types"],"logits":torch.cat(out,1),"trace":trace,"chunks":chunks,"positions":list(range(pos)),
           "input_ids":r["input_ids"],"forced_continuation":r["forced_continuation"],
           "resources":{"pages":pool.snapshot(),"state":coord.snapshot()},
           "source":"Cascade streaming simulator; NO GPU"}
