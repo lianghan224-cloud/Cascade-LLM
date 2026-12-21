@@ -42,7 +42,7 @@ class FixtureTests(unittest.TestCase):
     def test_rope_perturbation_is_not_evidence_of_historical_failure(self):
         c=json.dumps(dict(model_type="qwen3",head_dim=128,rope_theta=1000000)).encode()
         d=witness(c,hashlib.sha256(c).hexdigest())
-        self.assertEqual(d["scope"],"REAL_CONFIG_SYNTHETIC_PROJECTIONS")
+        self.assertEqual(d["scope"],"SYNTHETIC_CONFIG_AND_PROJECTIONS")
         self.assertEqual(d["historical_raw"],"BLOCKED_FIXTURE")
         self.assertGreater(d["activations"]["q"]["unequal"],0)
         self.assertGreater(d["activations"]["k"]["unequal"],0)

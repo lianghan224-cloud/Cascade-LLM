@@ -9,6 +9,9 @@ from pathlib import Path
 import torch
 
 
+OFFICIAL_CONFIG_SHA256 = "f7c4eadfbbf522470667b797a3c89be2524832d2d599797248dc304fff447c30"
+
+
 def witness(config_bytes,expected_sha):
     h=hashlib.sha256(config_bytes).hexdigest()
     if h!=expected_sha:
@@ -40,7 +43,8 @@ def witness(config_bytes,expected_sha):
         results[name]={"shape":list(x.shape),"unequal":int(mask.sum()),
                        "first_diff":torch.nonzero(mask)[0].tolist() if mask.any() else None}
     indices=((c!=cc)|(s!=ss)).any(-1).nonzero().flatten().tolist()
-    return {"scope":"REAL_CONFIG_SYNTHETIC_PROJECTIONS","historical_raw":"BLOCKED_FIXTURE",
+    return {"scope":("REAL_CONFIG_SYNTHETIC_PROJECTIONS" if h==OFFICIAL_CONFIG_SHA256
+                     else "SYNTHETIC_CONFIG_AND_PROJECTIONS"),"historical_raw":"BLOCKED_FIXTURE",
             "config_sha256":h,"torch":torch.__version__,"seed":202,"origin":"synthetic single-ULP at index 18",
             "original_bits":hex(inv.view(torch.int32)[18].item()),
             "perturbed_bits":hex(alt.view(torch.int32)[18].item()),"changed_coefficient_positions":indices,
