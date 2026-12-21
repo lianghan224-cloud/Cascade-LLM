@@ -100,6 +100,47 @@ class Qwen4StreamingTests(unittest.TestCase):
         with self.assertRaises(ValueError): e.step(torch.tensor([[2]]),position=1,previous_state={},pages=None)
         e.close()
 
+    def test_paged_sparse_absolute_visibility_2047_to_2053(self):
+        import math
+        from layer_streaming.qwen4_text_cpu import _qsa
+        g,limit,excluded=4,512,17
+        c=dict(head_dim=2,num_attention_heads=1,num_key_value_heads=1,indexer_head_dim=2,
+               indexer_n_heads=1,indexer_compress_ratio=g,indexer_budget=g*limit,
+               rms_norm_eps=1.e-6,rope_parameters=dict(rope_type="default",rope_theta=10000))
+        w={"q_proj.weight":torch.zeros(4,2),"k_proj.weight":torch.zeros(2,2),
+           "v_proj.weight":torch.tensor([[0.,0.],[1024.,0.]]),"o_proj.weight":torch.eye(2),
+           "q_norm.weight":torch.ones(2),"k_norm.weight":torch.ones(2),
+           "indexer.index_qk_proj.weight":torch.tensor([[1.,0.],[0.,0.],[-1.,0.],[0.,0.]]),
+           "indexer.q_layernorm.weight":torch.ones(2),"indexer.k_layernorm.weight":torch.ones(2)}
+        for end in (1,3,4,5,15,16,17,31,32,33,127,128,129,*range(2047,2054)):
+            with self.subTest(end=end):
+                start=end-1
+                pool=QSAPagePool(("linear_attention","indexed_attention"),pages=(end+15)//16,
+                                 page_size=16,kv_heads=1,head_dim=2,dtype=torch.float32,device="cpu")
+                lease=Lease(1,1)
+                if start:
+                    prev=pool.begin(Step(lease,0,start));prev.mark_submitted()
+                    v=torch.zeros(1,start,1,2);v[:,excluded*g:(excluded+1)*g,:,0]=4096
+                    prev.append(1,torch.zeros_like(v),v);prev.commit(lambda:None)
+                tx=pool.begin(Step(lease,start,end));tx.mark_submitted()
+                d=torch.tensor([math.cos(start),math.sin(start)])
+                scores=torch.arange(start//g)*.001+4
+                if scores.numel()>excluded: scores[excluded]=.01
+                keys=(scores[:,None]*d)[None]
+                tail=torch.zeros(1,start%g,2);tail[...,0]=-1
+                traces={}
+                y,st=_qsa(torch.tensor([[[1.,0.]]]),w.__getitem__,c,(None,None,keys,tail) if start else None,
+                          start,pages=tx,layer=1,trace=traces.__setitem__)
+                expect=torch.ones(end,dtype=torch.bool)
+                if end//g>limit: expect[excluded*g:(excluded+1)*g]=False
+                actual=traces["layer.1.qsa_visible"][0,0]
+                self.assertTrue(torch.equal(actual,expect))
+                values=torch.zeros(end,2);values[excluded*g:min((excluded+1)*g,start),0]=4096
+                values[-1,1]=1024
+                torch.testing.assert_close(y[0,0],values[expect].mean(0)*.5,rtol=2e-5,atol=2e-6)
+                self.assertIsNone(st[0]);self.assertIsNone(st[1])
+                tx.commit(lambda:None);pool.release(lease);pool.close()
+
     def test_ticket_generation_owner_and_double_consume(self):
         cfg,_=fixture()
         p=plan_transfer(cfg,slots=1); tr=make_transport(p,device="sim"); other=make_transport(p,device="sim")
