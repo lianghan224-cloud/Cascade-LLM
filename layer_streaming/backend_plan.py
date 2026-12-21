@@ -23,6 +23,8 @@ class BackendPlan:
     service: object = field(default=None, repr=False, compare=False)
     _execution_plan: object = field(default=None, repr=False, compare=False)
     _storage_fingerprint: str | None = field(default=None, repr=False)
+    _factory_descriptor: object = field(default=None, repr=False)
+    _executor_factory: object = field(default=None, repr=False, compare=False)
 
     @property
     def spec(self):
@@ -59,7 +61,13 @@ class BackendPlan:
 
     def factory(self):
         self.require()
-        return self.binding.factory()
+        from .entry_binding import _FACTORIES
+        if _FACTORIES.get(self.executor) != self._factory_descriptor:
+            raise ValueError("registered executor changed after backend resolution")
+        factory = self.binding.factory()
+        if self._executor_factory is not None and factory is not self._executor_factory:
+            raise ValueError("registered executor object changed after backend resolution")
+        return factory
 
     def policy(self, config, **options):
         self.require()
@@ -74,14 +82,15 @@ class BackendPlan:
         self.require()
         if self.plan_only:
             raise ValueError("offline backend plan cannot qualify a live device")
-        self._check_device(device)
+        actual_device = _concrete_device(device)
+        self._check_device(actual_device)
         from .backend_capability import build_backend_phase_plan
         phase = build_backend_phase_plan(
-            execution_plan, selection, device=device,
+            execution_plan, selection, device=actual_device,
             prefill_m_values=prefill_m_values, decode_m_values=decode_m_values,
             **phase_constraints,
         )
-        return replace(self, linear=phase, _execution_plan=execution_plan,
+        return replace(self, device=actual_device, linear=phase, _execution_plan=execution_plan,
                        _storage_fingerprint=config_fingerprint(execution_plan.as_dict()))
 
     def _check_device(self, device):
@@ -92,7 +101,7 @@ class BackendPlan:
 
     def linear_for(self, execution_plan, *, device):
         self.require()
-        self._check_device(device)
+        self._check_device(_concrete_device(device))
         if (self.linear is None or execution_plan is not self._execution_plan
                 or config_fingerprint(execution_plan.as_dict()) != self._storage_fingerprint):
             raise ValueError("backend plan storage plan changed after qualification")
@@ -135,9 +144,30 @@ class BackendPlan:
                     self.service.decode_workspace_bytes + self.service.prefill_workspace_bytes}
 
 
+def _concrete_device(device):
+    if str(device) != "cuda":
+        return str(device)
+    # Only live linear qualification resolves the current ordinal.
+    import torch
+    return "cuda:{}".format(torch.cuda.current_device())
+
+
 def resolve_backend_plan(model, task, *, device=None, plan_only=False, **options):
     """Resolve common entry without allocation or device probing."""
-    from .entry_binding import decide_entry
+    from .entry_binding import decide_entry, _FACTORIES
     binding = decide_entry(model, task, device=device, plan_only=plan_only, **options)
+    if (not binding.reason and task in ("run", "serve") and not options.get("phased")
+            and binding.route not in ("metadata", "cpu_reference")
+            and (binding.prefill is not None or binding.decode is not None)):
+        from .attention.paged import default_paged_registry
+        registered = default_paged_registry().list()
+        unknown = [name for name in (binding.prefill, binding.decode)
+                   if name is not None and name not in registered]
+        if unknown:
+            binding = replace(binding, reason="unknown explicit Attention provider: {}".format(unknown))
+    descriptor = _FACTORIES.get(binding.executor)
+    factory = (binding.factory() if descriptor is not None and not binding.reason
+               and not plan_only else None)
     return BackendPlan(binding, _fingerprint(binding.spec.config),
-                       None if device is None else str(device), plan_only)
+                       None if device is None else str(device), plan_only,
+                       _factory_descriptor=descriptor, _executor_factory=factory)

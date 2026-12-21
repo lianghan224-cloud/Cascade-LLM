@@ -263,7 +263,9 @@
         "BackendPlanTest.test_all_entries_same_model_factory_and_config",
         "BackendPlanTest.test_linear_qualification_keeps_v1_and_binds_exact_plan",
         "BackendPlanTest.test_service_route_requires_exact_registry_and_width",
-        "BackendPlanTest.test_unknown_provider_fails_closed"
+        "BackendPlanTest.test_unknown_provider_fails_closed",
+        "BackendPlanTest.test_live_ordinal_is_concrete_after_binding",
+        "BackendPlanTest.test_unknown_native_name_and_replaced_executor_are_rejected"
       ],
       "test_native_route_ledger": [
         "NativeRouteLedgerTests.test_configured_gather_and_native_completion_reconcile",

@@ -67,3 +67,31 @@ class BackendPlanTest(unittest.TestCase):
                                decode='missing',prefill='gather_sdpa_prefill')
         with self.assertRaisesRegex(ValueError,'not registered'):
             p.with_phased_service(default_paged_registry(),prefill='gather_sdpa_prefill',decode='missing')
+
+    def test_live_ordinal_is_concrete_after_binding(self):
+        cfg=tiny_config()
+        storage=LlamaModelAdapter().build_execution_plan(cfg,ExecutionPolicy(linear_backend='bf16_linear'))
+        plan=resolve_backend_plan(cfg,'run',device='cuda')
+        with patch('torch.cuda.current_device',return_value=0), patch('layer_streaming.backend_capability.build_backend_phase_plan') as build:
+            bound=plan.with_linear(storage,BackendSelection('bf16_linear','bf16_linear'),device='cuda',prefill_m_values=(1,),decode_m_values=(1,))
+            self.assertEqual(build.call_args.kwargs['device'],'cuda:0')
+            self.assertIs(bound.linear_for(storage,device='cuda:0'),bound.linear)
+            with self.assertRaisesRegex(ValueError,'device differs'):
+                bound.linear_for(storage,device='cuda:1')
+        with patch('torch.cuda.current_device',return_value=1):
+            with self.assertRaisesRegex(ValueError,'device differs'):
+                bound.linear_for(storage,device='cuda')
+
+    def test_unknown_native_name_and_replaced_executor_are_rejected(self):
+        from layer_streaming.entry_binding import _FACTORIES
+        cfg=tiny_config()
+        p=resolve_backend_plan(cfg,'run',device='cuda:0',prefill='missing_a',decode='missing_b')
+        with self.assertRaisesRegex(ValueError,'unknown explicit Attention'):
+            p.require()
+        p=resolve_backend_plan(cfg,'run')
+        with patch.dict(_FACTORIES,llama=_FACTORIES['qwen3']):
+            with self.assertRaisesRegex(ValueError,'registered executor changed'):
+                p.factory()
+        with patch('layer_streaming.llama31.Llama31DecodeExecutor',object()):
+            with self.assertRaisesRegex(ValueError,'executor object changed'):
+                p.factory()
