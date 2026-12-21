@@ -13,7 +13,7 @@ from safetensors.torch import load as load_tensors
 from tools.pr6a_attention_reference import compact_reference, close_stats, logits_gate
 
 PHASES=("prefill","decode_0")
-MANIFEST=Path(__file__).resolve().parents[1]/"docs/evidence/PR6A_CAPTURE_MANIFEST.json"
+MANIFEST=Path(__file__).resolve().with_name("pr6a_capture_manifest.json")
 
 
 def checked_bytes(root,name,files):
