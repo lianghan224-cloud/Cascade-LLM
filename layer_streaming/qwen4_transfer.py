@@ -128,7 +128,8 @@ class IndexedWeights:
         return result
 
 class _Proof:
-    def __init__(self, *events):
+    def __init__(self, *events, on_done=None):
+        self.on_done=on_done
         self.events=tuple(e for e in events if e is not None)
         self.done=False
     def wait(self):
@@ -136,6 +137,7 @@ class _Proof:
             for event in self.events:
                 event.synchronize()
             self.done=True
+            if self.on_done is not None: self.on_done("step_fences_waited")
 
 @dataclass(frozen=True,eq=False)
 class _Ticket:
@@ -143,6 +145,7 @@ class _Ticket:
     slot: object
     generation: int
     layout: tuple
+    record: object = None
 
 
 class _Transport:
@@ -154,6 +157,7 @@ class _Transport:
             raise ValueError("Qwen4 transport requires explicit sim or cuda:N")
         self.counters=Counter()
         self.by_layer={}
+        self.ledger=None  # explicitly attached only by the private research runner
         self.cache=OrderedDict()
         self.seen=set()
         self.checkpoint=None
@@ -192,12 +196,15 @@ class _Transport:
         return e
 
     def proof(self):
-        return _Proof(self.fence(self.copy),self.fence(self.compute))
+        return _Proof(self.fence(self.copy),self.fence(self.compute),
+                      on_done=self.ledger.witness() if self.ledger is not None else None)
 
     def synchronize(self):
         if self.compute is not None:
             self.copy.synchronize()
+            if self.ledger is not None: self.ledger.witness('copy')('copy_stream_waited')
             self.compute.synchronize()
+            if self.ledger is not None: self.ledger.witness('compute')('compute_stream_waited')
 
     def close(self):
         if self.closed: return
@@ -211,7 +218,14 @@ class _Transport:
         if self.closed or self.quarantined:
             raise RuntimeError("transfer engine closed or quarantined")
 
-    def submit(self, items, group):
+    def data_copy(self, group, direction, tensor, call, *, cpu_alias=False, blocking=False, expert=None):
+        if self.ledger is None:
+            return call()
+        rec=self.ledger.op(group,direction,tensor.numel()*tensor.element_size(),'compute',
+                           cpu_alias=cpu_alias,expert=expert)
+        return self.ledger.copy(rec,call,blocking=blocking)
+
+    def submit(self, items, group, *, prefetch=False, expert=None):
         self._ensure()
         items=list(items)
         if not items or len(dict(items))!=len(items): raise ValueError("empty or duplicate pack")
@@ -231,7 +245,12 @@ class _Transport:
             self._cursor=(idx+1)%len(self._slots); s.busy=True; s.generation+=1
         offset=0; layout=[]
         try:
-            if s.ready is not None: s.ready.synchronize()  # host slot safe to overwrite
+            record=(self.ledger.op(group,'H2D',n,'copy',slot=idx,generation=s.generation,
+                                   prefetch=prefetch,expert=expert) if self.ledger is not None else None)
+            if s.ready is not None:
+                s.ready.synchronize()  # pre-existing host-slot safety wait
+                if self.ledger is not None:
+                    self.ledger.prove(getattr(s,'ready_record',None),'slot_copy_event_waited')
             for name,t in items:
                 if t.device.type!="cpu" or not t.is_contiguous(): raise ValueError("noncontiguous or non-CPU mapped slice")
                 raw=t.detach().reshape(-1).view(torch.uint8)
@@ -241,12 +260,15 @@ class _Transport:
             if self.copy is not None:
                 with torch.cuda.stream(self.copy):
                     if s.reuse is not None: self.copy.wait_event(s.reuse)
-                    s.dev[:n].copy_(s.host[:n],non_blocking=True)
+                    if record is None: s.dev[:n].copy_(s.host[:n],non_blocking=True)
+                    else: self.ledger.copy(record,lambda:s.dev[:n].copy_(s.host[:n],non_blocking=True))
                     s.ready=self.fence(self.copy)
-            else: s.dev[:n].copy_(s.host[:n])
+                    s.ready_record=record
+            elif record is None: s.dev[:n].copy_(s.host[:n])
+            else: self.ledger.copy(record,lambda:s.dev[:n].copy_(s.host[:n]))
             self.counters[group+"_planned_bytes"]+=n
             self.counters["h2d_submitted_bytes" if self.copy else "simulated_copy_bytes"]+=n
-            ticket=_Ticket(self,s,s.generation,tuple(layout))
+            ticket=_Ticket(self,s,s.generation,tuple(layout),record)
             s.ticket=ticket
             return ticket
         except BaseException:
@@ -267,6 +289,7 @@ class _Transport:
             if self.compute is not None: self.compute.wait_event(s.ready)
             # Callers perform all work on compute stream until release.
             views={key:s.dev[o:o+n].view(dt).reshape(shape) for key,o,n,shape,dt in layout}
+            if ticket.record is not None: ticket.record["consumed"]=True
             yield views
             s.reuse=self.fence(self.compute)
             with self._lock:
@@ -279,23 +302,30 @@ class _Transport:
     def pack(self,items,group):
         return self.consume(self.submit(items,group))
 
-    def expert_groups(self,weights,layer,ids):
+    def expert_groups(self,weights,layer,ids,*,logical_count=None):
         """Yield packs in routing order. Prefetch next miss before current math."""
         ids=tuple(ids); plan=self.plan
+        if len(set(ids))!=len(ids): raise ValueError("expert union not deduplicated")
+        detail=self.ledger
+        route=detail.route(layer,ids,logical_count if logical_count is not None else len(ids),
+                           plan.expert_bytes) if detail is not None else None
         ledger=self.by_layer.setdefault(layer,Counter())
         ledger["unique_routed_experts"]+=len(ids)
         ledger["unique_routed_bytes"]+=len(ids)*plan.expert_bytes
         self.counters["requested_unique_expert_bytes"]+=len(ids)*plan.expert_bytes
-        if len(set(ids))!=len(ids): raise ValueError("expert union not deduplicated")
-        def submit(i):
+        def submit(i,prefetch=False):
             key=layer,ids[i]
             if key in self.cache: return None
+            if detail is not None:
+                detail.access(route,ids[i],False)
+                return self.submit(weights.expert(*key),"routed_expert",prefetch=prefetch,expert=ids[i])
             return self.submit(weights.expert(*key),"routed_expert")
         ticket=None
         for i,eid in enumerate(ids):
             key=(layer,eid)
             if ticket is None and key in self.cache:
                 slot,views=self.cache.pop(key); self.cache[key]=(slot,views)
+                if detail is not None: detail.access(route,eid,True)
                 ledger["cache_hit_bytes"]+=plan.expert_bytes
                 self.counters["cache_hit_bytes"]+=plan.expert_bytes
                 yield eid,views
@@ -306,6 +336,7 @@ class _Transport:
                 if key in self.seen:
                     self.counters["expert_reloads"]+=1
                     ledger["expert_reloads"]+=1
+                    if detail is not None: route["expert_reloads"]+=1
                 self.seen.add(key)
                 if self.cache_buffers:
                     ci=self.free.pop() if self.free else self.cache.popitem(last=False)[1][0]
@@ -313,13 +344,15 @@ class _Transport:
                     for role,t in views.items():
                         byte=t.reshape(-1).view(torch.uint8)
                         z=self.cache_buffers[ci][offset:offset+byte.numel()]
-                        z.copy_(byte); cached[role]=z.view(t.dtype).reshape(t.shape)
+                        if detail is None: z.copy_(byte)
+                        else: self.data_copy("expert_cache_fill","D2D",byte,lambda:z.copy_(byte),expert=eid)
+                        cached[role]=z.view(t.dtype).reshape(t.shape)
                         offset+=byte.numel()
                     views=cached
                     self.cache[key]=(ci,views)
                 ticket=None
                 if plan.prefetch and plan.slots>1 and i+1<len(ids) and (layer,ids[i+1]) not in self.cache:
-                    ticket=submit(i+1)
+                    ticket=submit(i+1,prefetch=True)
                 yield eid,views
 
 def make_transport(plan, *, device):

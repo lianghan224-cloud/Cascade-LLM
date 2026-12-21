@@ -293,6 +293,8 @@ class _StreamingBinding:
             self.coordinator.abort_staged(step)
             raise
         submitted=False
+        tracked=False
+        ledger=self._transport.ledger
         logits=payload=done=None
         result=[]
         def finish():
@@ -306,12 +308,23 @@ class _StreamingBinding:
             self._executor.synchronize()
         try:
             # From this point even a failed enqueue may have submitted operations.
+            if ledger is not None:
+                if hasattr(item,'prefill_cursor') and hasattr(item,'prompt'):
+                    phase='prefill' if item.prefill_cursor<len(item.prompt) else 'decode'
+                else:
+                    phase=getattr(item,'transfer_phase','unspecified')
+                ledger.begin(item.request_id,phase,pos,len(tokens[0]))
+                tracked=True
             self.coordinator.mark_submitted(step)
             submitted=True
             txn.mark_submitted()
             logits,payload,done=self._executor.step(ids,position=pos,previous_state=old or {},pages=txn)
             self.coordinator.publish(step,payload,wait=lambda:txn.commit(wait=finish))
         except BaseException as error:
+            if tracked:
+                try: ledger.finish(False)
+                except Exception as ledger_error:
+                    if hasattr(error,'add_note'): error.add_note('transfer evidence: '+str(ledger_error))
             if not submitted:
                 txn.abort()
                 self.coordinator.abort_staged(step)
@@ -325,6 +338,7 @@ class _StreamingBinding:
                 if not self.coordinator.snapshot()['quarantined']:
                     self.coordinator.quarantine(step,error,*refs)
             raise
+        if tracked: ledger.finish(True)
         return {item.request_id:result[0]}
 
     def close(self):

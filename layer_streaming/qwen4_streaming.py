@@ -130,6 +130,7 @@ class Qwen4StreamingExecutor:
                 with tr.pack([("embedding",emb)],"embedding_rows") as pack:
                     h=pack["embedding"].repeat(1,1,c["hc_count"])
                 for i,kind in enumerate(c["layer_types"]):
+                    if tr.ledger is not None: tr.ledger.layer=i
                     base=P+f"layers.{i}."
                     layer_stats=tr.by_layer.setdefault(i,Counter())
                     ple=None
@@ -173,14 +174,16 @@ class Qwen4StreamingExecutor:
                         shared=shared*F.linear(src,mw("shared_expert_gate.weight")).sigmoid()
                     # This explicit D2H synchronization chooses only the experts
                     # needed by this step. No weight or hidden state is computed on CPU.
-                    host_idx=idx.detach().to("cpu"); eids=sorted(set(host_idx.flatten().tolist()))
+                    host_idx=tr.data_copy("router_ids","D2H",idx,lambda:idx.detach().to("cpu"),
+                                          cpu_alias=True,blocking=True)
+                    eids=sorted(set(host_idx.flatten().tolist()))
                     tr.counters["route_ids_host_waits"]+=int(tr.mode=="cuda")
                     tr.counters["route_ids_host_bytes"]+=idx.numel()*idx.element_size()
                     counts=host_idx.numel()
                     layer_stats["logical_routed_expert_bytes"]+=counts*tr.plan.expert_bytes
                     tr.counters["routed_expert_logical_bytes"]+=counts*tr.plan.expert_bytes
                     total=torch.zeros_like(src)
-                    for eid,z in tr.expert_groups(w,i,eids):
+                    for eid,z in tr.expert_groups(w,i,eids,logical_count=counts):
                         # bounded group contains gate/up selected on axis 0, then
                         # split by rows. Compute with fused view if physically adjacent.
                         gate,up,down=z["gate"],z["up"],z["down"]
@@ -190,7 +193,8 @@ class Qwen4StreamingExecutor:
                         # torch.where CUDA nonzero shape readback per expert.
                         slot,token=torch.where(host_idx.T==eid)
                         tr.counters["dispatch_index_h2d_bytes"]+=(slot.numel()+token.numel())*8
-                        slot=slot.to(self.device); token=token.to(self.device)
+                        slot=tr.data_copy("dispatch_indices","H2D",slot,lambda:slot.to(self.device),cpu_alias=True,expert=eid)
+                        token=tr.data_copy("dispatch_indices","H2D",token,lambda:token.to(self.device),cpu_alias=True,expert=eid)
                         a,b=F.linear(src[token],all_rows).chunk(2,-1)
                         y=F.linear(F.silu(a)*b,down)
                         total.index_add_(0,token,y*prob[token,slot,None])
@@ -198,6 +202,7 @@ class Qwen4StreamingExecutor:
                     self._record(f"layer.{i}.moe_out",y)
                     h=h+(y.unsqueeze(-2)*gain).flatten(-2)
                     self._record(f"layer.{i}.out",h)
+                if tr.ledger is not None: tr.ledger.layer=-1
                 with tr.pack(((k,w.view(k)) for k in w.common[-1]),"final_mixer") as common:
                     x=_hc(h,lambda k:common[P+"hyper_connection_mixer."+k],c,final=True)
                 # Preallocate once; never concatenate a second full logits tensor.

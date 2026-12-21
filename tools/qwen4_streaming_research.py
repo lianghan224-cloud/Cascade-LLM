@@ -35,6 +35,7 @@ def parser():
     p.add_argument('--workspace-mib',type=int,default=1024)
     p.add_argument('--safety-mib',type=int,default=1024)
     p.add_argument('--trace',action='store_true',help='capture layer diagnostics, not performance mode')
+    p.add_argument('--transfer-ledger', action='store_true', help='attribute transfer payloads; timing retains aggregates only')
     p.add_argument('--timing', action='store_true', help='clean greedy scheduler timing; no raw logits or trace')
     return p
 
@@ -51,6 +52,8 @@ def main(argv=None):
     a=parser().parse_args(argv)
     if a.timing and (a.plan_only or a.trace or a.forced_continuation is not None or a.chunks):
         raise ValueError('--timing requires untraced free-running generation')
+    if a.transfer_ledger and a.plan_only:
+        raise ValueError('--transfer-ledger requires an executed request')
     process_start=time.perf_counter()
     import torch
     from layer_streaming.qwen4_text_weights import Qwen4TextTensorStore,preflight_qwen4_text_checkpoint
@@ -162,6 +165,10 @@ def main(argv=None):
         with Qwen4TextTensorStore(root,cfg) as store:
             binding=binding_cls(cfg,store,budget,device=device,top_k=min(10,c['vocab_size']),
                                trace=trace if a.trace else None,logits_sink=None if a.timing else record)
+            if a.transfer_ledger:
+                from layer_streaming.qwen4_transfer_ledger import TransferLedger
+                binding._transport.ledger=TransferLedger(binding._transport.mode,output=a.output,
+                                                         detail=not a.timing)
             if a.forced_continuation is not None:
                 # Same executor, page transactions and completion proofs as scheduler.
                 # Teacher forcing alone bypasses scheduler sampling, reported explicitly.
@@ -177,6 +184,8 @@ def main(argv=None):
                     sequence.extend([t] for t in suffix)
                 for span in sequence:
                     start=st.sequence_length
+                    item.transfer_phase=('prefill' if start+len(span)<=len(ids) else
+                                         'decode' if start>=len(ids) else 'mixed')
                     binding.run_hybrid_work_item([item],[span],[tuple(range(start,start+len(span)))])
                 binding.release(st)
                 binding.close()
@@ -210,6 +219,8 @@ def main(argv=None):
                 report['sampling']='greedy_scheduler_B1'
             report['resources']=binding.coordinator.snapshot()
             report['physical_pages']=binding.pool.snapshot()
+            if binding._transport.ledger is not None:
+                report['transfer_ledger']=binding._transport.ledger.summary()
             report['transfer_counters']=dict(binding._transport.counters)
             report['transfer_by_layer']={str(k):dict(v) for k,v in binding._transport.by_layer.items()}
         if checkpoint_identity(root)!=identity:
@@ -258,6 +269,9 @@ def main(argv=None):
     except BaseException as exc:
         report['error']=repr(exc)
         if binding is not None:
+            if binding._transport.ledger is not None:
+                report['transfer_ledger']=binding._transport.ledger.summary()
+            report['transfer_counters']=dict(binding._transport.counters)
             report['resources']=binding.coordinator.snapshot()
             report['physical_pages']=binding.pool.snapshot()
         _write_json(a.output/'failed.json',report)
