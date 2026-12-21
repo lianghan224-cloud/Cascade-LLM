@@ -774,7 +774,17 @@ class KVExecutionCoordinator:
         invoked = self.runtime.dispatcher._engine_invoked
         recorder = (self.runtime._metrics.record_dense_execution if dense_final
                     else self.runtime._metrics.record_attention_execution)
+        native_mode = decision.get("selection_mode")
+        binding = None
+        if native_mode in ("configured_prefill", "native_decode") and invoked:
+            proof_source = (
+                "cuda_event" if completion_fence is not None else
+                "cpu_return" if status == "completed" and self.runtime.device.type == "cpu" else None
+            )
+            binding = (decision["requested"], decision["selected"], native_mode,
+                       decision["is_reference"], proof_source)
         recorder(
+            native_phase_binding=binding,
             engine=(decision.get("attention_backend", "unavailable")
                     if invoked else "unavailable"),
             workload=decision.get("workload") or workload,

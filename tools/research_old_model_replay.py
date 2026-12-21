@@ -37,24 +37,61 @@ def parser():
     return p
 
 
-def verify_route_ledger(stats,route):
-    ledger=stats.get('actual_attention_execution_summary')
-    routing=stats.get('provider_routing_summary')
-    if not isinstance(ledger,dict) or not isinstance(routing,dict):
-        raise ValueError('missing actual provider ledger')
-    if any(ledger.get(k)!=0 for k in ('fallback_calls','failed_calls','pending_calls','unresolved_error_calls')):
+def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=None):
+    """Reconcile successful dispatch with independent completed calls, by phase."""
+    from collections import Counter
+    ledger = stats.get('actual_attention_execution_summary')
+    routing = stats.get('provider_routing_summary')
+    if not all(isinstance(x, dict) and x.get('schema_version') == 2 for x in (ledger, routing)):
+        raise ValueError('missing or legacy actual provider ledger')
+    if route not in {spec[1] for spec in PROFILES.values()}:
+        raise ValueError('not a bound G1 Native replay profile')
+    if any(ledger.get(k) != 0 for k in ('fallback_calls', 'failed_calls', 'pending_calls', 'unresolved_error_calls')):
         raise ValueError('fallback, failure or completion uncertainty in actual attention')
-    if routing.get('fallback_calls')!=0 or routing.get('reference_fallback_calls')!=0:
+    if routing.get('fallback_calls') != 0 or routing.get('reference_fallback_calls') != 0:
         raise ValueError('unexpected provider fallback')
-    decisions=routing.get('decisions',[])
-    expected={'gather_sdpa_prefill',route}
-    actual={d['selected'] for d in decisions if d.get('count',0)>0}
-    if actual!=expected or any(d.get('fallback_reason') is not None for d in decisions):
-        raise ValueError('planned and observed phase providers differ: '+str(actual))
-    if (not ledger.get('total_calls') or not ledger.get('executions') or
-            any(e.get('status')!='completed' for e in ledger['executions'])):
-        raise ValueError('no complete attention execution')
-    return ledger,routing
+
+    # All three G1 replay profiles admit only full Prefill and Decode. Provider
+    # names alone are insufficient: check workload, selected bundle, engine, mode.
+    expected = {'full_prefill': ('gather_sdpa_prefill', 'configured_prefill'),
+                'decode': (route, 'native_decode')}
+    sources = ('cuda_event',) if require_cuda else ('cpu_return', 'cuda_event')
+
+    def phase_counts(summary, rows_key, *, completed):
+        rows = summary.get(rows_key)
+        if not isinstance(rows, list) or not rows:
+            raise ValueError('missing phase evidence: ' + rows_key)
+        totals = Counter()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError('malformed route row')
+            phase = row.get('workload')
+            count = row.get('count')
+            if (phase not in expected or type(count) is not int or count <= 0
+                    or row.get('is_reference') is not False or row.get('requested') != route
+                    or row.get('fallback_reason', 'missing') is not None):
+                raise ValueError('missing, unplanned or reference phase')
+            provider, selection = expected[phase]
+            engine_key = 'engine' if completed else 'attention_backend'
+            if (row.get('selected') != provider or row.get(engine_key) != provider
+                    or row.get('selection_mode') != selection):
+                raise ValueError('planned and observed phase providers differ')
+            if completed and (row.get('status') != 'completed'
+                    or row.get('execution_path') != 'paged_dispatcher'
+                    or row.get('error', 'missing') is not None
+                    or row.get('completion_source') not in sources):
+                raise ValueError('missing completed phase receipt')
+            totals[phase] += count
+        if set(totals) != set(expected) or sum(totals.values()) != summary.get('total_calls'):
+            raise ValueError('missing phase or inconsistent total')
+        return totals
+
+    routed = phase_counts(routing, 'decisions', completed=False)
+    if routed != phase_counts(ledger, 'executions', completed=True):
+        raise ValueError('route and completed call counts differ per phase')
+    if scheduled_calls is not None and dict(routed) != scheduled_calls:
+        raise ValueError('ledger differs from independently scheduled layer calls')
+    return ledger, routing
 
 
 def main(argv=None):
@@ -133,13 +170,16 @@ def main(argv=None):
     def observer(logits):
         current.append(logits.detach().float().cpu().clone())
     def wrapped(executor,runtime,request_ids,token_ids,positions):
+        meta = getattr(executor.kv_cache, 'work_item_meta', None)
+        if meta is None or meta.phase not in ('prefill', 'decode'):
+            raise RuntimeError('missing scheduler phase at replay entry')
         current.clear()
         result=original(executor,runtime,request_ids,token_ids,positions)
         if len(current)!=1 or current[0].shape[0]!=1 or current[0].shape[1]!=len(request_ids):
             raise RuntimeError('unmapped raw selected-logits rows')
         for i,rid in enumerate(request_ids):
             rows.setdefault(rid,[]).append(current[0][0,i])
-        calls.append({'request_ids':list(request_ids),'lengths':[len(t) for t in token_ids],
+        calls.append({'phase':meta.phase,'request_ids':list(request_ids),'lengths':[len(t) for t in token_ids],
                       'positions':[list(p) for p in positions]})
         return result
     def listening(server,service):
@@ -172,7 +212,10 @@ def main(argv=None):
                 stats=kv.profile_stats()
                 receipt['actual_attention_ledger']=stats.get('actual_attention_execution_summary')
                 receipt['actual_provider_routing']=stats.get('provider_routing_summary')
-                verify_route_ledger(stats,route)
+                planned_calls = {workload: sum(c['phase'] == phase for c in calls) * kv.layer_count
+                                 for phase, workload in (('prefill', 'full_prefill'), ('decode', 'decode'))}
+                receipt['scheduled_attention_calls'] = planned_calls
+                verify_route_ledger(stats, route, require_cuda=True, scheduled_calls=planned_calls)
                 receipt['kv_pool_allocated_pages']=stats['kv_pool_allocated_pages']
                 receipt['active_requests']=stats['active_requests']
                 if stats['kv_pool_allocated_pages'] or stats['active_requests']:
@@ -189,8 +232,7 @@ def main(argv=None):
         receipt['GPU']='EXECUTED_UNQUALIFIED'
         receipt['errors']=failures
         receipt['actual_decode_widths']=sorted(set(len(c['request_ids']) for c in calls
-                                                   if all(n==1 for n in c['lengths']) and
-                                                   all(p[0]>0 for p in c['positions'])))
+                                                   if c['phase'] == 'decode'))
         save()
     if failures or not responses or any(r['status']!='finished' or len(r['token_ids'])!=count for r in responses.values()):
         raise RuntimeError('incomplete real replay')

@@ -121,11 +121,17 @@ class StreamingBindingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             decide_entry(c,'qwen4_private_b1',device='sim',width=1,prefill=route,decode='generic_cuda').require()
         old_route='native_flash_sdpa_decode_b4_short'
-        ledger={'fallback_calls':0,'failed_calls':0,'pending_calls':0,'unresolved_error_calls':0,
-                'total_calls':2,'executions':[{'status':'completed'},{'status':'completed'}]}
-        routing={'fallback_calls':0,'reference_fallback_calls':0,
-                 'decisions':[{'selected':'gather_sdpa_prefill','count':1,'fallback_reason':None},
-                              {'selected':old_route,'count':1,'fallback_reason':None}]}
+        decisions = [dict(requested=old_route, selected=provider, attention_backend=provider,
+                          workload=phase, selection_mode=mode, is_reference=False,
+                          fallback_reason=None, count=1)
+                     for provider, phase, mode in (('gather_sdpa_prefill', 'full_prefill', 'configured_prefill'),
+                                                   (old_route, 'decode', 'native_decode'))]
+        routing = dict(schema_version=2, total_calls=2, fallback_calls=0,
+                       reference_fallback_calls=0, decisions=decisions)
+        executions = [dict(d, engine=d['selected'], execution_path='paged_dispatcher', error=None,
+                           status='completed', completion_source='cpu_return') for d in decisions]
+        ledger = dict(schema_version=2, fallback_calls=0, failed_calls=0, pending_calls=0,
+                      unresolved_error_calls=0, total_calls=2, executions=executions)
         stats={'actual_attention_execution_summary':ledger,'provider_routing_summary':routing}
         self.assertEqual(verify_route_ledger(stats,old_route),(ledger,routing))
         ledger['pending_calls']=1

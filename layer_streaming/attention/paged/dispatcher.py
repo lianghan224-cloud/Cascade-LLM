@@ -82,11 +82,20 @@ class PagedAttentionDispatcher:
         self.provider_name = str(provider_name)
         self.allow_reference = bool(allow_reference)
         self.prefill_provider_name = str(prefill_provider_name)
-        self.registry.get(self.prefill_provider_name)
+        prefill_bundle = self.registry.get(self.prefill_provider_name)
+        try:
+            primary = self.registry.get(self.provider_name)
+        except KeyError:
+            primary = None  # Preserve lazy rejection for a missing legacy primary.
+        self._bound_profile = getattr(
+            getattr(primary, "attention_backend", None), "admission_profile", None
+        )
+        self._phase_bundles = (primary, prefill_bundle) if self._bound_profile is not None else None
         self.last_decision = None
         self._decision_counts = {}
         self._total_calls = 0
         self._fallback_calls = 0
+        self._configured_prefill_calls = 0
         self._reference_fallback_calls = 0
         self._engine_invoked = False
 
@@ -102,9 +111,13 @@ class PagedAttentionDispatcher:
             decision.get("attention_backend"),
             decision.get("fallback_reason"),
             bool(decision.get("is_reference", False)),
+            decision.get("requested"),
+            decision.get("selection_mode", "direct"),
         )
         self._decision_counts[key] = self._decision_counts.get(key, 0) + 1
         self._total_calls += 1
+        if decision.get("selection_mode") == "configured_prefill":
+            self._configured_prefill_calls += 1
         if decision.get("fallback_reason") is not None:
             self._fallback_calls += 1
             if decision.get("is_reference", False):
@@ -125,12 +138,14 @@ class PagedAttentionDispatcher:
                 selected,
                 attention_backend,
                 fallback_reason,
-                is_reference,
+                is_reference, requested, selection_mode,
             ) = key
             decisions.append(
                 {
                     "workload": workload,
                     "selected": selected,
+                    "requested": requested,
+                    "selection_mode": selection_mode,
                     "attention_backend": attention_backend,
                     "fallback_reason": fallback_reason,
                     "is_reference": bool(is_reference),
@@ -138,6 +153,10 @@ class PagedAttentionDispatcher:
                 }
             )
         return {
+            # v1 included explicit Native Prefill in fallback_calls.
+            "schema_version": 2,
+            "configured_prefill_calls": self._configured_prefill_calls,
+            "legacy_fallback_calls": self._fallback_calls + self._configured_prefill_calls,
             "total_calls": int(self._total_calls),
             "fallback_calls": int(self._fallback_calls),
             "reference_fallback_calls": int(
@@ -148,7 +167,10 @@ class PagedAttentionDispatcher:
 
     @property
     def bundle(self):
-        return self.registry.get(self.provider_name)
+        bundle = self.registry.get(self.provider_name)
+        if self._phase_bundles is not None and bundle is not self._phase_bundles[0]:
+            raise KVUnsupportedError("bound Decode provider does not match native profile")
+        return bundle
 
     @property
     def attention_backend(self):
@@ -205,7 +227,13 @@ class PagedAttentionDispatcher:
             getattr(provider, "workload_kinds", ())
         )
         profile = getattr(provider, "admission_profile", None)
+        if profile is not self._bound_profile:
+            raise KVUnsupportedError("provider does not match native profile bound at initialization")
         if profile is not None:
+            if (self._phase_bundles is None or provider.is_reference
+                    or provider.name != self.provider_name
+                    or profile.decode_provider != self.provider_name):
+                raise KVUnsupportedError("bound Decode provider does not match native profile")
             target = profile.phase_provider(workload.value)
             if target is None:
                 raise KVUnsupportedError(
@@ -226,7 +254,8 @@ class PagedAttentionDispatcher:
             fallback_bundle = self.registry.get(self.prefill_provider_name)
             fallback = fallback_bundle.attention_backend
             if profile is not None and (
-                type(fallback) is not GatherSDPAPrefillBackend or fallback.name != target
+                self._phase_bundles is None or fallback_bundle is not self._phase_bundles[1]
+                or type(fallback) is not GatherSDPAPrefillBackend or fallback.name != target
                 or fallback.is_reference
             ):
                 raise KVUnsupportedError(
@@ -273,8 +302,9 @@ class PagedAttentionDispatcher:
                 "kv_kernel_backend": self.kv_kernel_backend.name,
                 "architecture": architecture,
                 "supported": True,
+                "selection_mode": "configured_prefill" if profile is not None else "fallback",
                 "fallback_reason": (
-                    "{} has no {} kernel; using {} {}".format(
+                    None if profile is not None else "{} has no {} kernel; using {} {}".format(
                         provider.name,
                         workload.value,
                         (
@@ -300,8 +330,7 @@ class PagedAttentionDispatcher:
                 native_tick, native_op = provider.decode_route(request)
                 self.last_decision.update(native_tick=native_tick, native_op=native_op)
         if profile is not None:
-            # The legacy fallback counter still includes the configured Prefill
-            # phase. There is no failover if either explicit provider raises.
+            # Both phases were selected by the bound profile, not by retrying a failed call.
             self.last_decision["selection_mode"] = (
                 "configured_prefill" if use_prefill else "native_decode"
             )
