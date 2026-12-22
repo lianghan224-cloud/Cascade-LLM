@@ -1,6 +1,6 @@
 """B1 standalone Generic Decode research witness. No production route changes."""
 import argparse
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import hashlib
 import json
 import math
@@ -147,6 +147,14 @@ def gpu(torch, target=None):
     torch.cuda.set_device(0)
     return torch.device("cuda:0")
 
+@contextmanager
+def capture_context(torch, arm):
+    # The pinned weight staging slots are written by a producer thread. Create
+    # normal tensors for Cascade's shared resources, as the production entry does.
+    with torch.inference_mode(arm.startswith("hf-")), torch.no_grad():
+        yield
+
+
 def hf_capture(torch, device, case, checkpoint_dir, traces, provenance, completed):
     import inspect
     import transformers
@@ -276,7 +284,8 @@ def cascade_capture(torch,device,case,p,arm,traces,provenance,completed,*,target
             with ctx:
                 state=executor.finish(engine.run(executor,executor.begin(torch.tensor([chunk],device=device))))
             return state.logits
-        answer=trajectory(case,v,step,completed)
+        with torch.inference_mode():
+            answer=trajectory(case,v,step,completed)
         stats=kv.quiesce()
         actual=stats["actual_attention_execution_summary"]
         provenance["actual_execution"]=actual
@@ -647,7 +656,7 @@ def main(argv=None):
                 "flash_sdp":torch.backends.cuda.flash_sdp_enabled(),"math_sdp":torch.backends.cuda.math_sdp_enabled(),
                 "memory_efficient_sdp":torch.backends.cuda.mem_efficient_sdp_enabled()}
         save()
-        with torch.inference_mode():
+        with capture_context(torch, a.arm):
             if a.arm.startswith("hf-"):
                 raw,steps,generated=hf_capture(torch,dev,case,a.checkpoint,traces,base,completed)
             else:
