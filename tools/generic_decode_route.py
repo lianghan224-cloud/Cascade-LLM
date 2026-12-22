@@ -238,7 +238,7 @@ class GenericDecodeWitness:
                and type(dispatcher.registry.get(self.prefill_provider).attention_backend) is PREFILLS[self.prefill_provider],
                "unexpected dispatcher or selected engine class")
         _check(req.query.device.type == "cuda" and self.target.matches(torch.cuda.get_device_capability(req.query.device)),
-               "real CUDA tensors required for " + self.target.sm)
+               f"real {self.target.sm.upper()} CUDA tensors required")
         meta = inspect_request(req, phase=st["phase"], query_len=st["query_len"], sequence_len=st["sequence_len"])
         _check(req.query.device == req.key_pool_view.device == req.value_pool_view.device, "mixed devices")
         launch_stream = torch.cuda.current_stream(req.query.device)
