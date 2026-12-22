@@ -252,3 +252,35 @@ class IndependentTieredRagged(unittest.TestCase):
                     self.assertEqual((summary['failed_calls'],summary['total_calls']),(1,1))
                 finally:r.close()
                 self.assertEqual(r.page_pool.allocated_pages,0)
+
+    def test_late_known_failed_completion_refuses_any_new_owner_or_shared_step(self):
+        r=make(layers=1)
+        owners=[r.create_request(32,request_id=i) for i in (41,17,23)]
+        x=torch.ones(6,2,8,dtype=torch.float16);q=torch.ones(6,6,8,dtype=torch.float16)
+        r.append(owners,0,x,x,(2,2,2))
+        class PendingEvent:
+            def query(self):return False
+        f=r.ownership._fence("attention_tiered_call",cuda_event=PendingEvent(),
+                request_id=tuple(s.request_id for s in owners),
+                source_handles=tuple(st.block_table.handles[0] for st in owners))
+        try:
+            with patch.object(r.execution,'_attention_completion_fence',return_value=f):
+                result=r.attend(owners,0,q,(2,2,2),phase="prefill")
+            self.assertEqual(result.provider_metrics['attention_fence_id'],f.operation_id)
+            lost=RuntimeError("asynchronous failure after group caller returned")
+            f.mark_failed(lost)
+            r.confirm_attention_execution(f.operation_id)
+            with self.assertRaises((RuntimeError,KVLifecycleError)):r.create_request(16,request_id=99)
+            with patch.object(r.kv_kernel_backend,'append_kv',side_effect=AssertionError("must not write")) as write:
+                with self.assertRaises((RuntimeError,KVLifecycleError)):r.append(owners,0,x[:3],x[:3],(1,1,1))
+                self.assertEqual(write.call_count,0)
+            with patch.object(r._tier_streaming_attention,'execute_ragged_dense',side_effect=AssertionError("must not compute")) as kernel:
+                with self.assertRaises((RuntimeError,KVLifecycleError)):r.attend(owners,0,q,(2,2,2),phase="prefill")
+                self.assertEqual(kernel.call_count,0)
+            self.assertIsNotNone(r._tier_ragged_scope.poisoned)
+        finally:
+            # This is only a synthetic submitted receipt on CPU: completed-proof
+            # must not be fabricated or ignored just to tear a test runtime down.
+            try:r.close()
+            except (RuntimeError,KVLifecycleError):
+                self.assertTrue(r.page_pool.allocated_pages or not r._closed)

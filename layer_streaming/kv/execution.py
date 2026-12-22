@@ -1592,6 +1592,8 @@ class KVExecutionCoordinator:
             self._route_started = (
                 "active_tier_streaming", workload, states, layer, started,
             )
+        if scope is not None:
+            scope.before_compute()
         failure_phase = "compute"
         fence = None
         try:
@@ -1643,6 +1645,8 @@ class KVExecutionCoordinator:
                 fence = completion_fence
             failure_phase = "completion_registration"
             runtime.ownership._remember_fence(fence)
+            if scope is not None and completion_fence is not None:
+                scope.remember_group(fence, states, handles, layer)
             failure_phase = "diagnostic_publication"
             result.provider_metrics["attention_fence_id"] = fence.operation_id
             result.provider_metrics["selected_pin_count"] = 1

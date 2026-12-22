@@ -467,11 +467,16 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
     def confirm_attention_execution(self, fence_id=None, limit=None):
         """Confirm one call, or poll pending calls, under the Runtime lock."""
         with self._lock:
-            if fence_id is not None:
-                return self._metrics.confirm_attention_execution(fence_id)
-            completed = self._metrics.reap_completed_attention(limit=limit)
-            self.ownership.prune_completed_fences()
-            return completed
+            try:
+                if fence_id is not None:
+                    return self._metrics.confirm_attention_execution(fence_id)
+                completed = self._metrics.reap_completed_attention(limit=limit)
+                self.ownership.prune_completed_fences()
+                return completed
+            finally:
+                scope = getattr(self, "_tier_ragged_scope", None)
+                if scope is not None:
+                    scope.poll_groups()
     def enable_attention_route_events(self, sink):
         """Opt in to a host-only diagnostic trace before Attention starts."""
         with self._lock:
@@ -512,7 +517,7 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         with self._lock:
             scope = getattr(self, "_tier_ragged_scope", None)
             if scope is not None:
-                scope.drain_for_cleanup()
+                scope.wait_owned()
             try:
                 if self._closed:
                     return

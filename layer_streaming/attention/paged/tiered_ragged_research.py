@@ -64,6 +64,7 @@ class _Scope:
     def __init__(self,plan,runtime):
         self.plan=plan;self._original_plan=plan;self.runtime=runtime;self.poisoned=None;self._drained=False
         self._unpublished=None;self._ambiguous=None;self._tick=None;self._bound_service=None;self.failed_attention=None
+        self._pending_groups={}
         self._identity=(runtime.active_tier,runtime.store,runtime.cpu_store,runtime.page_pool,
                         runtime._tier_streaming_attention,runtime.kv_kernel_backend,runtime.policy,runtime.selection)
         self._geometry=(runtime.device,runtime.num_query_heads,runtime.num_kv_heads,runtime.head_dim,
@@ -82,12 +83,68 @@ class _Scope:
         if need>plan.workspace_bytes: raise KVCapacityError("batch output exceeds workspace")
 
     def check(self):
+        self.poll_groups(probe=True)
         r=self.runtime
         if (self.plan is not self._original_plan or self.poisoned is not None or r._tier_ragged_scope is not self or
                 any(a is not b for a,b in zip(self._identity,(r.active_tier,r.store,r.cpu_store,r.page_pool,
                     r._tier_streaming_attention,r.kv_kernel_backend,r.policy,r.selection)))
                 or self._geometry!=(r.device,r.num_query_heads,r.num_kv_heads,r.head_dim,r.page_size,r.dtype,r.softmax_scale)):
             raise KVLifecycleError("research runtime changed or has unresolved group failure; close before reuse")
+
+    def poll_groups(self, *, probe=False):
+        """Latch failures. Ordinary pending is not failure or permission to free."""
+        for key, (fence, states, handles, layer) in tuple(self._pending_groups.items()):
+            if (probe and self.poisoned is None and fence.status == "submitted"
+                    and fence.error is None and fence.query_error is None):
+                try:
+                    self.runtime._metrics.confirm_attention_execution(key)
+                except BaseException as exc:
+                    # Even a failed diagnostic callback must not grant reuse.
+                    fence.query_error = exc
+            if (fence.status in {"failed", "cancelled"} or fence.cancelled
+                    or fence.error is not None or fence.query_error is not None):
+                if self.poisoned is None:
+                    error = fence.error or fence.query_error or KVLifecycleError("cancelled tiered attention fence")
+                    self.poisoned = states, error
+                    self.failed_attention = {
+                        "request_ids": tuple(st.request_id for st in states), "handles": handles,
+                        "fence": fence, "layer": layer, "device": str(self.runtime.device),
+                        "phase": ("late_completion_failure" if fence.status == "failed" else "late_completion_unproven"),
+                        "error": error,
+                    }
+            elif fence.status == "completed":
+                self._pending_groups.pop(key)
+
+    def before_compute(self):
+        self.check()
+        # Bounded by live model/capability dimensions, not a special batch width.
+        if len(self._pending_groups) >= self.runtime.layer_count * self.plan.max_batch_requests:
+            raise KVCapacityError("outstanding tiered group receipts must complete before another submit")
+
+    def remember_group(self, fence, states, handles, layer):
+        key = fence.operation_id
+        if key in self._pending_groups:
+            raise KVLifecycleError("tiered group completion ID reused")
+        self._pending_groups[key] = (fence, tuple(states), tuple(handles), layer)
+
+    def wait_owned(self, state=None):
+        # Normal pending work must have a positive completion proof before its
+        # owner is released. If it failed asynchronously, cleanup uses the
+        # existing failure-only device barrier instead.
+        self.poll_groups(probe=True)
+        if self.poisoned is not None:
+            self.drain_for_cleanup()
+            return
+        for key, (fence, states, _, _) in tuple(self._pending_groups.items()):
+            if state is not None and not any(st is state for st in states):
+                continue
+            try:
+                fence.wait(timeout_seconds=self.runtime.prefetch_timeout_seconds)
+                self.runtime._metrics.confirm_attention_execution(key)
+            finally:
+                self.poll_groups()
+        if self.poisoned is not None:
+            self.drain_for_cleanup()
 
     def bind_service(self, backend_plan, executor, model_runtime):
         """Explicit private refinement of one *live* unified Dense BackendPlan."""
@@ -148,6 +205,7 @@ class _Scope:
         self._drained = True
 
     def interrupted_owner(self, state):
+        self.wait_owned(state)
         if self._tick is not None and any(st is state for st in self._tick[0]):
             self.fail_group(self._tick[0], KVLifecycleError("owner removed during tiered group write"))
         self.drain_for_cleanup()

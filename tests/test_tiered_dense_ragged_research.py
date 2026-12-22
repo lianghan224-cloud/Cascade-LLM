@@ -247,3 +247,46 @@ class TieredDenseGroup(unittest.TestCase):
                 self.assertEqual(rec["phase"],phase)
                 self.assertEqual(sum(v for k,v in r._metrics._attention_executions.items() if k[3]=="failed"),1)
                 r.close();self.assertEqual(r.page_pool.allocated_pages,0)
+
+    def test_late_registered_failure_and_query_error_quarantine_group_not_normal_pending(self):
+        class FakeEvent:
+            ready=False
+            error=None
+            def query(self):
+                if self.error:raise self.error
+                return self.ready
+            def synchronize(self):
+                if not self.ready:raise RuntimeError("not completed")
+        for mode in ("ordinary","late","query_error"):
+            with self.subTest(mode=mode), make() as r:
+                scope=plan().bind(r);sts=tuple(r.create_request(16,request_id=i) for i in (7,42))
+                x=torch.ones(2,2,8,dtype=r.dtype);q=torch.ones(2,4,8,dtype=r.dtype)
+                for layer in range(r.layer_count):r.append(sts,layer,x,x,(1,1))
+                event=FakeEvent();handles=tuple(st.block_table.handles[0] for st in sts)
+                fence=r.ownership._fence("attention_tiered_call",request_id=(7,42),source_handles=handles,cuda_event=event)
+                with patch.object(r.execution,"_attention_completion_fence",return_value=fence):
+                    r.attend(sts,0,q,(1,1))
+                self.assertFalse(r.confirm_attention_execution(fence.operation_id))
+                self.assertIsNone(scope.poisoned)
+                self.assertIs(scope._pending_groups[fence.operation_id][0],fence)
+                if mode=="ordinary":
+                    event.ready=True
+                    self.assertTrue(r.confirm_attention_execution(fence.operation_id))
+                    self.assertFalse(scope._pending_groups)
+                    r.create_request(8,request_id=11)
+                    continue
+                if mode=="late":fence.mark_failed(RuntimeError("late"))
+                else:event.error=RuntimeError("cannot query")
+                self.assertFalse(r.confirm_attention_execution(fence.operation_id))
+                self.assertIs(scope.failed_attention["fence"],fence)
+                self.assertEqual(scope.failed_attention["handles"],handles)
+                self.assertEqual(scope.failed_attention["request_ids"],(7,42))
+                with patch.object(r._tier_streaming_attention,"execute_ragged_dense") as compute:
+                    with self.assertRaises(KVLifecycleError):r.create_request(24,request_id=11)
+                    with self.assertRaises(KVLifecycleError):r.append(sts,0,x,x,(1,1))
+                    with self.assertRaises(KVLifecycleError):r.attend(sts,0,q,(1,1))
+                    compute.assert_not_called()
+                with patch.object(scope,"drain_for_cleanup",side_effect=RuntimeError("still unproven")):
+                    with self.assertRaises(RuntimeError):r.release(sts[0])
+                    self.assertEqual(r.page_pool.allocated_pages,2)
+                r.close();self.assertEqual(r.page_pool.allocated_pages,0)
