@@ -122,7 +122,23 @@ class TieredDenseGroup(unittest.TestCase):
                             resolve_backend_plan(cfg,"serve",device="cuda:0",plan_only=True),
                             resolve_backend_plan(cfg,"serve",device="cpu",decode="reference_paged_exact")):
                 with self.assertRaises(ValueError):scope.bind_service(invalid,exe,model)
-            binding=scope.bind_service(resolve_backend_plan(cfg,"serve",device="cpu"),exe,model)
+            live=resolve_backend_plan(cfg,"serve",device="cpu")
+            from layer_streaming.adapter import LlamaModelAdapter
+            from layer_streaming.model_contracts import TIERED_DENSE_RAGGED_RESEARCH
+            facts=LlamaModelAdapter().declare_research_batch_model(cfg)
+            self.assertIn(TIERED_DENSE_RAGGED_RESEARCH,facts.decode_providers)
+            # Same model, dimensions, executor and BF16. Only the model-owned
+            # research permission changes. Neither empty nor Native alone can
+            # authorize a physical Tiered route.
+            for narrow in ((),("native_flash_sdpa_decode_varlen_research",),("tiered_streaming_exact_torch",)):
+                with patch.object(LlamaModelAdapter,"declare_research_batch_model",return_value=replace(facts,decode_providers=narrow)):
+                    with self.assertRaisesRegex(ValueError,"provider declaration"):
+                        scope.bind_service(live,exe,model)
+            binding=scope.bind_service(live,exe,model)
+            self.assertEqual(binding.as_dict()["research_provider"],TIERED_DENSE_RAGGED_RESEARCH)
+            with patch.object(LlamaModelAdapter,"declare_research_batch_model",return_value=replace(facts,decode_providers=())):
+                with self.assertRaisesRegex(ValueError,"provider declaration"):
+                    ContinuousBatchScheduler(r,exe,model,schedule_binding=binding,**opts)
             self.assertEqual(binding.as_dict()["compute_provider"],"tiered_streaming_exact_torch")
             self.assertFalse(binding.as_dict()["production"])
             with self.assertRaises(ValueError):

@@ -207,6 +207,9 @@
     "layer_streaming/attention/paged/routing.py": {
       "executable": false
     },
+    "layer_streaming/attention/paged/tiered_ragged_research.py": {
+      "executable": false
+    },
     "layer_streaming/attention/paged/tiered_streaming.py": {
       "executable": false
     },
@@ -292,6 +295,9 @@
       "executable": false
     },
     "layer_streaming/deepseek_v3_weights.py": {
+      "executable": false
+    },
+    "layer_streaming/dense_weight_layout.py": {
       "executable": false
     },
     "layer_streaming/engine.py": {
@@ -1623,7 +1629,13 @@
     "tests/test_tensor_parallel.py": {
       "executable": false
     },
+    "tests/test_tiered_dense_ragged_research.py": {
+      "executable": false
+    },
     "tests/test_tiered_fences.py": {
+      "executable": false
+    },
+    "tests/test_tiered_group_independent.py": {
       "executable": false
     },
     "tests/test_tiered_streaming_attention.py": {
@@ -1639,6 +1651,9 @@
       "executable": false
     },
     "tests/test_tool_kv_lifecycle.py": {
+      "executable": false
+    },
+    "tests/test_typed_dense_weights.py": {
       "executable": false
     },
     "tests/test_validation_data.py": {

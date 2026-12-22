@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import math
 import torch
+from ...model_contracts import TIERED_DENSE_RAGGED_RESEARCH
 from ...kv.errors import KVCapacityError, KVLifecycleError, KVUnsupportedError
 
 
@@ -251,6 +252,29 @@ class _Scope:
             raise KVCapacityError("writable pages plus streaming reserve exceed hot tier")
 
 
+def _require_adapter_contract(kv, executor):
+    from ...adapter import adapter_for_config
+    from ...batch_service_plan import BatchServiceModel
+    # The model adapter supplies its semantic and exact executor contract.
+    # The common tier/scheduler has no dispatch on model name or class.
+    cfg=getattr(executor,"config",None)
+    adapter=adapter_for_config(cfg)
+    declare=getattr(adapter,"declare_research_batch_model",None)
+    verify=getattr(adapter,"validate_phased_batch_executor",None)
+    if not callable(declare) or not callable(verify):
+        raise ValueError("model adapter has no packed Dense execution contract")
+    facts=declare(cfg)
+    if (type(facts) is not BatchServiceModel or facts.dense_numerics is None
+            or type(executor) is not facts.dense_numerics.executor_type
+            or type(facts.decode_providers) is not tuple
+            or not all(type(name) is str for name in facts.decode_providers)
+            or TIERED_DENSE_RAGGED_RESEARCH not in facts.decode_providers
+            or facts.geometry!=(kv.num_query_heads,kv.num_kv_heads,kv.head_dim)
+            or facts.dtype!="bf16" or kv.dtype!=torch.bfloat16):
+        raise ValueError("model research provider declaration, semantics or geometry does not match the tiered runtime")
+    verify(cfg,executor,device=kv.device,kv_runtime=kv)
+
+
 @dataclass(frozen=True, eq=False)
 class TieredServiceBinding:
     scope: _Scope
@@ -276,12 +300,13 @@ class TieredServiceBinding:
                 or type(value(cfg,"max_position_embeddings")) is not int
                 or scope.plan.max_context_tokens > value(cfg,"max_position_embeddings")):
             raise ValueError("tiered service conflicts with the registered model, execution device, explicit provider or sidecar")
+        _require_adapter_contract(kv, executor)
 
     def as_dict(self):
         self.check(self.scope.runtime, self.executor, self.model_runtime)
         p = self.scope.plan
         r = self.scope.runtime
-        return {"base_model_plan": self.backend_plan.as_dict(), "mode": "explicit_tiered_dense_research",
+        return {"base_model_plan": self.backend_plan.as_dict(), "research_provider": TIERED_DENSE_RAGGED_RESEARCH, "mode": "explicit_tiered_dense_research",
                 "compute_provider": r._tier_streaming_attention.name,
                 "kv_writer": type(r.kv_kernel_backend).__name__,
                 "decode_width": (1, p.max_batch_requests), "max_context": p.max_context_tokens,
@@ -292,28 +317,11 @@ class TieredServiceBinding:
 def for_schedule(binding,kv,executor,model_runtime,*,max_queued,max_active,prefill_chunk_tokens,max_batch_size,
                  max_context_tokens):
     from ...batch_schedule import BatchSchedule,BatchScheduleCapability,FULL_SINGLETON
-    from ...adapter import adapter_for_config
-    from ...batch_service_plan import BatchServiceModel
     scope = binding.scope
     binding.check(kv, executor, model_runtime)
     p=scope.plan
     if binding.backend_plan.width is not None and binding.backend_plan.width != max_batch_size:
         raise ValueError("requested width differs from the bound BackendPlan")
-    # The model adapter supplies its semantic and exact executor contract.
-    # The common tier/scheduler has no dispatch on model name or class.
-    cfg=getattr(executor,"config",None)
-    adapter=adapter_for_config(cfg)
-    declare=getattr(adapter,"declare_research_batch_model",None)
-    verify=getattr(adapter,"validate_phased_batch_executor",None)
-    if not callable(declare) or not callable(verify):
-        raise ValueError("model adapter has no packed Dense execution contract")
-    facts=declare(cfg)
-    if (type(facts) is not BatchServiceModel or facts.dense_numerics is None
-            or type(executor) is not facts.dense_numerics.executor_type
-            or facts.geometry!=(kv.num_query_heads,kv.num_kv_heads,kv.head_dim)
-            or facts.dtype!="bf16" or kv.dtype!=torch.bfloat16):
-        raise ValueError("model semantics or geometry does not match the tiered runtime")
-    verify(cfg,executor,device=kv.device,kv_runtime=kv)
     if (type(scope) is not _Scope or scope.runtime is not kv
             or executor.kv_cache is not kv or not getattr(executor,'requestwise_linear',False)
             or not callable(getattr(model_runtime,'run',None))
@@ -332,6 +340,6 @@ def for_schedule(binding,kv,executor,model_runtime,*,max_queued,max_active,prefi
         raise ValueError("model work limits cannot honor research dimensions")
     cap=BatchScheduleCapability(FULL_SINGLETON,range(1,p.max_batch_requests+1),p.max_prefill_tokens,
         p.max_context_tokens,p.max_context_tokens,1,kv.page_size,0,
-        (('full_prefill','tiered_dense_ragged:full_prefill'),('decode','tiered_dense_ragged:decode')))
+        (('full_prefill',TIERED_DENSE_RAGGED_RESEARCH+':full_prefill'),('decode',TIERED_DENSE_RAGGED_RESEARCH+':decode')))
     return BatchSchedule(cap,max_queued,max_active,max_batch_size,prefill_chunk_tokens,p.max_context_tokens,
                          min(tokens or p.max_work_item_tokens,p.max_work_item_tokens),min(rows or max_batch_size,max_batch_size))

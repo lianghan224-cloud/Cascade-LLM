@@ -78,6 +78,9 @@ def undeclared(config, index, declared):
                      "undeclared", "undeclared", ())
 
 
+TIERED_DENSE_RAGGED_RESEARCH = "tiered_dense_ragged_research"
+
+
 @dataclass(frozen=True)
 class Family:
     model_type: str
@@ -103,6 +106,8 @@ class Family:
     executor_factory: tuple | None = None
     allow_aligned: bool = False
     rejection: str = ""
+    # Research declaration only. Never inferred from tensor shape/name/checkpoint.
+    dense_research_providers: tuple[str, ...] = ()
 
     @property
     def inspection(self):

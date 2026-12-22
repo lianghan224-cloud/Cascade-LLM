@@ -58,7 +58,7 @@ def research_dense_facts(config, geometry, numerics):
             or value(config, "partial_rotary_factor", 1.0) != 1.0):
         raise ValueError("dynamic research path requires supported untied BF16 dense/full-attention semantics")
     return BatchServiceModel((g.num_attention_heads, g.num_key_value_heads, g.head_dim), "bf16",
-                             ("native_flash_sdpa_decode_varlen_research",), numerics)
+                             ("native_flash_sdpa_decode_varlen_research", *spec.family.dense_research_providers), numerics)
 
 
 @dataclass(frozen=True)

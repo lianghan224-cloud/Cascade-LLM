@@ -1,6 +1,7 @@
 """Built-in registrations. Each architecture explicitly declares what it implements."""
 from functools import partial
 from .model_contracts import Family, HeadGeometry, LayerSpec, StandardAttentionLayer, value
+from .model_contracts import TIERED_DENSE_RAGGED_RESEARCH
 from .advanced_preflight import deepseek_requirements, qwen35_requirements, qwen4_requirements
 
 
@@ -47,11 +48,13 @@ BUILTIN_FAMILIES = (
            layer_semantics=StandardAttentionLayer("dense", "none"), public_entries=("run","serve","benchmark","chat","reference_compare"),
            config_loader="auto", execution_style="dense", route="llama", metadata_only_serve=False,
            serve_assembly="dense_rank", phased_route="phased", allow_aligned=True,
+           dense_research_providers=(TIERED_DENSE_RAGGED_RESEARCH,),
            executor_factory=("layer_streaming.llama31","Llama31DecodeExecutor")),
     family("qwen3", "Qwen3ForCausalLM", ".qwen3:Qwen3ModelAdapter", "dense_qwen3",
            layer_semantics=StandardAttentionLayer("dense", "per_head"), independent_attention_width=True,
            public_entries=("run","serve","benchmark"), config_loader="qwen_dense_metadata", execution_style="dense",
            route="qwen3", metadata_only_serve=False, serve_assembly="single_dense", phased_route="phased",
+           dense_research_providers=(TIERED_DENSE_RAGGED_RESEARCH,),
            executor_factory=("layer_streaming.qwen3","Qwen3DecodeExecutor")),
     family("olmoe", "OlmoeForCausalLM", ".moe.adapters:OlmoeModelAdapter", "moe_olmoe",
            layer_semantics=StandardAttentionLayer("routed_moe", "projection_width"), public_entries=("run","serve"),
