@@ -195,6 +195,9 @@
     "layer_streaming/attention/paged/native_serial_rows.py": {
       "executable": false
     },
+    "layer_streaming/attention/paged/native_varlen_research.py": {
+      "executable": false
+    },
     "layer_streaming/attention/paged/numerical_contract.py": {
       "executable": false
     },
@@ -1281,6 +1284,9 @@
     "tests/test_native_batch_research.py": {
       "executable": false
     },
+    "tests/test_native_dynamic_service.py": {
+      "executable": false
+    },
     "tests/test_native_flash_2k_decode.py": {
       "executable": false
     },
@@ -1294,6 +1300,9 @@
       "executable": false
     },
     "tests/test_native_route_ledger.py": {
+      "executable": false
+    },
+    "tests/test_native_varlen_research.py": {
       "executable": false
     },
     "tests/test_no_gpu_entry_binding.py": {
@@ -1879,6 +1888,9 @@
       "executable": false
     },
     "tools/serve_hf_reference.py": {
+      "executable": false
+    },
+    "tools/serve_native_varlen_research.py": {
       "executable": false
     },
     "tools/soak_kv_lifecycle_v1.py": {

@@ -31,7 +31,11 @@
       "test_exact_model_registry",
       "test_model_arch_hybrid",
       "test_qwen4_qsa_boundaries",
-      "test_qwen3_moe_execution"
+      "test_qwen3_moe_execution",
+      "test_hardware_profile",
+      "test_compatibility_resolver",
+      "test_compatibility_report",
+      "test_hardware_provider_registry"
     ],
     "dense_fake": [
       "test_dense_decode_execution",
@@ -119,7 +123,10 @@
       "test_moe_backends",
       "test_phased_qwen",
       "test_backend_work_item",
-      "test_generation_session"
+      "test_generation_session",
+      "test_native_varlen_research",
+      "test_native_dynamic_service",
+      "test_native_b2_offline"
     ]
   },
   "method_allowlists": {
@@ -255,7 +262,9 @@
         "PhysicalStates.test_coordinator_no_release_before_join",
         "PhysicalStates.test_1000_commit_release_or_cancel_cycles",
         "PhysicalStates.test_sparse_boundary_groups_and_unfilled_tail_in_shuffled_pool",
-        "PhysicalStates.test_same_owner_page_alias_and_reordering_rejected_before_write"
+        "PhysicalStates.test_same_owner_page_alias_and_reordering_rejected_before_write",
+        "PhysicalStates.test_ragged_group_physical_pages_and_state_publish",
+        "PhysicalStates.test_ragged_group_capacity_and_fence_fail_closed"
       ],
       "test_qwen4_streaming": [
         "Qwen4StreamingTests.test_slot_plans_dedup_cache_and_layer_math",
@@ -381,6 +390,28 @@
         "GenerationSessionTest.test_eos_id_normalization_variants",
         "GenerationSessionTest.test_stop_token_configuration_and_stream_override_variants",
         "GenerationSessionTest.test_stop_string_is_detected_across_multiple_token_boundaries"
+      ],
+      "test_native_varlen_research": [
+        "VarlenCore.test_physical_gather_different_widths_geometry_and_page",
+        "VarlenCore.test_before_alloc_budget",
+        "VarlenCore.test_profile_scope_no_default_and_no_live_cuda",
+        "VarlenCore.test_plan_rejects_unsupported_geometry_or_extent",
+        "VarlenCore.test_dispatcher_invokes_one_physical_op_no_wrong_row_and_no_replay",
+        "VarlenCore.test_fifo_resize_does_not_choose_dense_for_one"
+      ],
+      "test_native_dynamic_service": [
+        "DynamicResearchService.test_dynamic_domain_mixed_readiness_and_fairness",
+        "DynamicResearchService.test_not_a_production_route_or_checkpoint_qualification",
+        "DynamicResearchService.test_actual_linear_m_checked_for_nonbaseline_widths",
+        "DynamicResearchService.test_plan_only_shared_entry_labels_bounds_not_receipts"
+      ],
+      "test_native_b2_offline": [
+        "ScheduleTests.test_pair_then_cancel_and_clean_singleton_tick",
+        "ScheduleTests.test_failure_no_retry_releases_both_and_restores_cache",
+        "ScheduleTests.test_unbounded_prefills_cannot_starve_survivor_and_limit_precedes_admit",
+        "ScheduleTests.test_legacy_scheduler_still_batches_prefills",
+        "PackTests.test_unequal_cross_page_bits_and_empty_slot_echo",
+        "CLIPlanTests.test_exact_cli_plan_tuples_and_negative_options"
       ]
     }
   },
