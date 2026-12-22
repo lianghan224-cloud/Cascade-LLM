@@ -30,7 +30,9 @@ class _GenericCUDAKernelSupport:
     name = "generic_cuda"
     architectures = PAGED_SMS
     qualification_status = "compiled"
-    supported_head_dims = ()
+    # ABI/launch bound, not model numerical qualification.
+    MAX_HEAD_DIM = 256
+    supported_head_dims = tuple(range(1, MAX_HEAD_DIM + 1))
     _modules = {}
     _module_lock = threading.RLock()
 
@@ -42,7 +44,7 @@ class _GenericCUDAKernelSupport:
     @staticmethod
     def _threads(head_dim):
         head_dim = int(head_dim)
-        if head_dim <= 0 or head_dim > 256:
+        if not 1 <= head_dim <= _GenericCUDAKernelSupport.MAX_HEAD_DIM:
             raise KVProviderError("generic CUDA requires 1 <= head_dim <= 256")
         # The architecture-neutral provider uses a conservative full-warp
         # configuration. Architecture providers may override this launch
