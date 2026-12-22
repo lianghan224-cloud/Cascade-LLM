@@ -67,8 +67,15 @@ class PipelineBatchRuntime:
             raise ValueError("PP activation budget cannot fit one token and request ID")
         self.step_number = 0
         self.closed = False
+        self.closing = False
+        self.quarantined = False
+        self.close_error = None
 
     def _command(self, opcode, request_id=0, capacity=0):
+        if self.closed or self.close_error is not None or (self.closing and opcode!=4):
+            raise RuntimeError("PP runtime no longer accepts commands")
+        if self.quarantined and opcode not in (2,4):
+            raise RuntimeError("PP model step failed: restart the isolated group")
         if self.transport.broken:
             raise RuntimeError("PP transport is broken; command cannot be sent")
         step = self.step_number
@@ -87,6 +94,7 @@ class PipelineBatchRuntime:
         for edge in self.acks:
             message = self.transport.receive(edge, step=step, microbatch=0)
             if (message.request_ids != (0,) or message.payload.shape != (1, 1)
+                    or message.payload.dtype != torch.long
                     or int(message.payload[0, 0]) != 1):
                 failures.append(edge.source_rank)
         if failures:
@@ -151,21 +159,32 @@ class PipelineBatchRuntime:
             raise error or RuntimeError("PP transport failed")
         values = self.transport.receive(self.result, step=step, microbatch=0)
         if not values.request_ids:
+            self.quarantined=True
             raise error or RuntimeError("PP remote model stage failed")
         indices = self.transport.receive(self.result, step=step, microbatch=0)
         if (values.request_ids != request_ids or indices.request_ids != request_ids
                 or values.payload.shape != indices.payload.shape
                 or values.payload.shape[0] != len(request_ids)
                 or indices.payload.dtype != torch.long):
+            self.quarantined=True
             raise ValueError("PP result frames disagree with request order")
         return {item: (values.payload[index], indices.payload[index])
                 for index, item in enumerate(request_ids)}
 
     def close(self):
-        if not self.closed:
-            self.closed = True
-            if not self.transport.broken:
-                self._command(4)
+        if self.closed:
+            return
+        if self.close_error is not None:
+            raise RuntimeError("PP group cleanup unproved; restart required") from self.close_error
+        self.closing=True
+        try:
+            if self.transport.broken:
+                raise RuntimeError("PP group is broken: cannot confirm peer cleanup")
+            self._acks(self._command(4))
+        except BaseException as error:
+            self.close_error=error
+            raise
+        self.closed=True
 
 
 def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
@@ -182,6 +201,7 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
     states = {}
     step_number = 0
     failures = []
+    stop_step=None
     try:
         while True:
             if control_store is not None:
@@ -197,6 +217,7 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                 raise ValueError("PP command sequence changed")
             step_number += 1
             if opcode == 4:
+                stop_step=step
                 return failures
             if opcode in (1, 2):
                 accepted = 1
@@ -259,7 +280,15 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                     raise
                 _failure(transport, outgoing, step)
     finally:
-        if states:
-            kv_runtime.quiesce()
-            for state in states.values():
-                kv_runtime.release(state)
+        drained=False
+        try:
+            if states:
+                kv_runtime.quiesce()
+                for rid in tuple(states):
+                    kv_runtime.release(states[rid])
+                    del states[rid]
+            drained=True
+        finally:
+            if stop_step is not None and not transport.broken:
+                transport.send(ack, _frame(transport,ack,stop_step,(0,),
+                    torch.tensor([[int(drained)]],dtype=torch.long,device=transport.device)))
