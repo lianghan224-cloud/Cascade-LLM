@@ -443,7 +443,16 @@ class ContinuousBatchScheduler:
                     self.executor.kv_cache = cache
                 distributed_work = getattr(self.model_runtime, "run_batch_work_item", None)
                 if self._hybrid is not None:
-                    outputs = self._hybrid.run_hybrid_work_item(chosen, tokens, positions)
+                    group_runner=getattr(self._hybrid,"run_group_work_item",None)
+                    if group_runner is None:
+                        outputs=self._hybrid.run_hybrid_work_item(chosen,tokens,positions)
+                    else:
+                        intents={needs_prefill[index] for index in chosen_indices}
+                        if len(intents)!=1 or not self._schedule.capability.phase_separated:
+                            raise ValueError("group hybrid execution needs an explicit homogeneous work item")
+                        meta=WorkItemMeta.capture("prefill" if intents.pop() else "decode",
+                              tuple(item.state for item in chosen),tuple(map(len,tokens)),positions)
+                        outputs=group_runner(meta,chosen,tokens,positions)
                 elif distributed_work is None:
                     outputs = run_batch_work_item(
                         self.executor, self.model_runtime,

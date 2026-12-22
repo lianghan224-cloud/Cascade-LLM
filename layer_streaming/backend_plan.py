@@ -128,6 +128,26 @@ class BackendPlan:
             raise ValueError("backend plan storage plan changed after qualification")
         return self.linear
 
+    def with_hybrid_budget(self, budget):
+        """Bind an explicit hybrid group research factory to its checked resource envelope."""
+        from .qwen4_streaming_binding import StreamingBudget
+        from .benchmarking import comparison_fingerprint
+        self.require()
+        if (self.binding.task != "qwen4_private_group" or type(budget) is not StreamingBudget
+                or budget.config_identity != comparison_fingerprint(self.spec.config)
+                or not budget.group_budget() or budget.max_batch_requests != self.width):
+            raise ValueError("hybrid backend plan scope or budget does not match")
+        return _seal(replace(self,_execution_plan=budget,
+                             _storage_fingerprint=comparison_fingerprint(budget.as_dict())))
+
+    def require_hybrid_budget(self, config, budget, device):
+        from .benchmarking import comparison_fingerprint
+        self.require_config(config)
+        self._check_device(device)
+        if (self.binding.task != "qwen4_private_group" or self.plan_only or self._execution_plan is not budget
+                or self._storage_fingerprint != comparison_fingerprint(budget.as_dict())):
+            raise ValueError("live hybrid group requires its exact resource-bound backend plan")
+
     def with_phased_service(self, registry, *, prefill, decode, research_plan=None):
         """Reuse the existing exact registry/provider and model qualification."""
         self.require()

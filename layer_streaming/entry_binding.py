@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from importlib import import_module
 
 from .model_registry import ModelSpec, builtin_families, require_entry, resolve_model
-from .research_entry import PRIVATE_B1
+from .research_entry import PRIVATE_PROTOCOLS
 
 
 _ALIGNED = ("layer_streaming.aligned_bf16", "AlignedLlamaBF16")
@@ -19,7 +19,7 @@ _FACTORIES = {
     **{family.route: family.executor_factory for family in builtin_families()
        if family.executor_factory is not None},
     "aligned": _ALIGNED,
-    **{key: descriptor for profile in PRIVATE_B1.values() for _, key, descriptor in profile.devices},
+    **{key: descriptor for profile in PRIVATE_PROTOCOLS.values() for _, key, descriptor in profile.devices},
     "cpu_reference": _CPU_REF,
 }
 
@@ -90,8 +90,8 @@ def decide_entry(model, task, *, device=None, plan_only=False, phased=None, pref
 
     if task in ("identify", "plan"):
         return bind("metadata", constraints=("no model execution",))
-    if task in PRIVATE_B1:
-        profile = PRIVATE_B1[task]
+    if task in PRIVATE_PROTOCOLS:
+        profile = PRIVATE_PROTOCOLS[task]
         chosen = profile.select(family.private_entry, task, device, width, prefill, decode)
         if chosen is None:
             return bind("rejected", reason=profile.rejection)
