@@ -34,6 +34,7 @@ def loaded_weights(views):
             end=hi
     if not bindings:raise ValueError("empty loaded weight inventory")
     return {"unique_weight_bytes":sum(dtypes.values()),"dtype_bytes":dict(dtypes),"binding_content_sha256":digest(bindings),
+            "logical_content_sha256":digest([[n,sha,dt,shape] for n,canonical,sha,dt,shape in bindings]),
             "logical_tensors":len(bindings),"unique_tensors":len(seen),"method":"actual_loaded_cpu_tensors_sha256"}
 
 def runtime_weights(rt):
@@ -42,23 +43,58 @@ def runtime_weights(rt):
     if isinstance(getattr(rt,"weights",None),dict):return loaded_weights(rt.weights.items())
     return {"unique_weight_bytes":None,"reason":"unsupported actual store; disk/plan bytes forbidden"}
 
+def nvml_whole_bytes(uuid):
+    import ctypes as C
+    lib=C.CDLL("libnvidia-ml.so.1")
+    def ok(rc):
+        if rc!=0:raise RuntimeError("NVML error "+str(rc))
+    class Mem(C.Structure):
+        _fields_=[("total",C.c_ulonglong),("free",C.c_ulonglong),("used",C.c_ulonglong)]
+    ok(lib.nvmlInit_v2())
+    try:
+        handle=C.c_void_p();ok(lib.nvmlDeviceGetHandleByUUID(uuid.encode(),C.byref(handle)))
+        if hasattr(lib,"nvmlDeviceGetMigMode"):
+            current=C.c_uint();pending=C.c_uint();rc=lib.nvmlDeviceGetMigMode(handle,C.byref(current),C.byref(pending))
+            if rc not in (0,3) or (rc==0 and current.value):raise RuntimeError("MIG/non-whole device or unsupported identity")
+        m=Mem();ok(lib.nvmlDeviceGetMemoryInfo(handle,C.byref(m)))
+        if m.total<=0:raise RuntimeError("missing physical VRAM bytes")
+        return int(m.total)
+    finally:ok(lib.nvmlShutdown())
+
+def card_identity(device):
+    import torch
+    card=None
+    if device.type=="cuda":
+        i=device.index if device.index is not None else torch.cuda.current_device()
+        p=torch.cuda.get_device_properties(i)
+        if getattr(p,"uuid",None) is None:
+            # Older Torch builds: ask the already initialized CUDA runtime for the logical device's PCI ID.
+            import ctypes as C
+            major=torch.version.cuda.split(".")[0];cudart=C.CDLL("libcudart.so."+major);pci=C.create_string_buffer(64)
+            if cudart.cudaDeviceGetPCIBusId(pci,64,i)!=0:raise RuntimeError("cannot identify CUDA PCI device")
+            uid=subprocess.check_output(["nvidia-smi","-i",pci.value.decode(),"--query-gpu=uuid","--format=csv,noheader"],
+                                        text=True,timeout=10).strip()
+        else:uid=str(p.uuid)
+        if uid.startswith("MIG-"):raise ValueError("MIG device is not an entire physical card")
+        if not uid.startswith("GPU-"):uid="GPU-"+uid
+        q=subprocess.check_output(["nvidia-smi","-i",uid,"--query-gpu=uuid,driver_version,memory.total",
+            "--format=csv,noheader,nounits"],text=True,timeout=10).strip().split(", ")
+        if len(q)!=3 or q[0].lower()!=uid.lower():raise ValueError("UUID mismatch or non-whole card")
+        card={"uuid":uid,"name":p.name,"sm":[p.major,p.minor],"physical_vram_bytes":nvml_whole_bytes(uid),"nvidia_smi_mib":int(q[2]),
+              "cuda_visible_bytes":int(p.total_memory),"driver":q[1],"physical_source":"NVML whole device total bytes; UUID cross-checked with nvidia-smi"}
+    return card
+
 def runtime_id(svc):
     import torch
     s=svc.scheduler;rt=s.model_runtime;c=s.executor.config
     raw=c.to_dict() if hasattr(c,"to_dict") else vars(c)
     device=torch.device(rt.device);card=None
-    if device.type=="cuda":
-        i=device.index if device.index is not None else torch.cuda.current_device()
-        p=torch.cuda.get_device_properties(i)
-        if getattr(p,"uuid",None) is None:raise ValueError("CUDA UUID unavailable")
-        uid=str(p.uuid)
-        if not uid.startswith("GPU-"):uid="GPU-"+uid
-        q=subprocess.check_output(["nvidia-smi","-i",uid,"--query-gpu=uuid,driver_version,memory.total",
-            "--format=csv,noheader,nounits"],text=True,timeout=10).strip().split(", ")
-        if len(q)!=3 or q[0].lower()!=uid.lower():raise ValueError("UUID mismatch or non-whole card")
-        card={"uuid":uid,"name":p.name,"sm":[p.major,p.minor],"physical_vram_bytes":int(q[2])*2**20,
-              "cuda_visible_bytes":int(p.total_memory),"driver":q[1],"physical_source":"nvidia-smi MiB"}
-    return {"device_type":device.type,"card":card,"torch":str(torch.__version__),"cuda_build":torch.version.cuda,
+    card=card_identity(device)
+    import importlib.metadata
+    import platform
+    return {"python":platform.python_version(),"transformers":importlib.metadata.version("transformers"),
+        "host_machine_fingerprint":hashlib.sha256(Path("/etc/machine-id").read_bytes()).hexdigest(),
+        "torch_build_sha256":digest(torch.__config__.show()),"device_type":device.type,"card":card,"torch":str(torch.__version__),"cuda_build":torch.version.cuda,
         "config_sha256":digest(raw),"weights":runtime_weights(rt),"runtime":type(rt).__qualname__,
         "executor":type(s.executor).__qualname__,"actual_scheduler_controls":list(s._schedule.control_limits)}
 

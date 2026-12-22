@@ -12,10 +12,16 @@ def run_http(model,device,req,warmups,repeats,timeout):
     import torch
     cfg=copy.deepcopy(model.generation_config);cfg.eos_token_id=None;cfg.do_sample=False;cfg.num_beams=1
     cfg.pad_token_id=0 if cfg.pad_token_id is None else cfg.pad_token_id
-    gate=threading.Lock();seq=[0];queue={};counts=Counter()
+    gate=threading.Lock();obs_lock=threading.Lock();observed=[0,0];seq=[0];queue={};counts=Counter()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
         def do_POST(self):
+            with obs_lock:
+                observed[0]+=1;observed[1]=max(observed)
+            try:self.serve_model()
+            finally:
+                with obs_lock:observed[0]-=1
+        def serve_model(self):
             t=time.perf_counter()
             if self.path!="/v1/generate":self.send_error(404);return
             b=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -47,11 +53,11 @@ def run_http(model,device,req,warmups,repeats,timeout):
     runs=[]
     try:
         for _ in range(warmups+repeats):
-            barrier=threading.Barrier(len(req));url=f"http://127.0.0.1:{server.server_port}/v1/generate"
+            observed[1]=0;barrier=threading.Barrier(len(req));url=f"http://127.0.0.1:{server.server_port}/v1/generate"
             with ThreadPoolExecutor(max_workers=len(req)) as pool:
                 fs=[pool.submit(post,url,r,barrier,timeout) for r in req];rr=[f.result() for f in fs]
             for row in rr:row["queue_seconds"]=queue.get(row["request_id"])
-            runs.append({"requests":rr,"wall_seconds":max(r["end"] for r in rr)-min(r["start"] for r in rr)})
+            runs.append({"offered_concurrency":len(req),"observed_http_concurrency":observed[1],"requests":rr,"wall_seconds":max(r["end"] for r in rr)-min(r["start"] for r in rr)})
             if any(r["status"]!="finished" for r in rr):break
     finally:
         server.shutdown();server.server_close();thread.join()

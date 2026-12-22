@@ -10,11 +10,11 @@ import threading
 import uuid
 from .d3_capture import burst,workload
 from .d3_observe import digest,runtime_id
-from .d3_score import score,historical
+from .d3_score import score,historical,validate_trial
 
 def source_hash():
     root=Path(__file__).resolve().parents[1]
-    paths=list((root/"layer_streaming").rglob("*.py"))+list((root/"tools").glob("d3_*.py"))
+    paths=[p for p in (root/"layer_streaming").rglob("*") if p.suffix in (".py",".cu",".cuh",".c",".cc",".cpp",".h",".hpp")]+list((root/"tools").glob("d3_*.py"))
     for directory in ("csrc","kernels","cuda"):
         if (root/directory).exists():paths+=list((root/directory).rglob("*.cu"))+list((root/directory).rglob("*.cpp"))
     return digest([(p.relative_to(root).as_posix(),hashlib.sha256(p.read_bytes()).hexdigest()) for p in sorted(paths)])
@@ -37,6 +37,7 @@ def measure(start_service,manifest,spec,arm,mode,pair,warmups,timeout,*,allow_cu
         if torch.device(svc.scheduler.model_runtime.device).type=="cuda" and not allow_cuda:
             raise ValueError("not authorized for CUDA")
         ident=runtime_id(svc);ident["manifest_sha256"]=digest(manifest);ident["source_sha256"]=source_hash()
+        ident["entry_identity"]=getattr(svc,"entry_identity",None)
         ident["layer_count"]=int(svc.scheduler.executor.config.num_hidden_layers)
         rt=svc.scheduler.model_runtime
         # Stable loaded placement only; live high-water counters never enter the pairing identity.
@@ -51,11 +52,19 @@ def measure(start_service,manifest,spec,arm,mode,pair,warmups,timeout,*,allow_cu
         ident["thread_env"]={k:os.environ.get(k) for k in ("OMP_NUM_THREADS","MKL_NUM_THREADS","CUBLAS_WORKSPACE_CONFIG")}
         ident["torch_num_threads"]=torch.get_num_threads()
         payload["identity"]=ident
+        gitroot=Path(__file__).resolve().parents[1]
+        try:payload["git_provenance"]=subprocess.check_output(["git","rev-parse","HEAD","HEAD^{tree}"],cwd=gitroot,text=True,stderr=subprocess.DEVNULL).splitlines()
+        except (OSError,subprocess.CalledProcessError):payload["git_provenance"]=None
+        if mode=="diagnostic" and ident["device_type"]=="cuda":
+            from tools.native_varlen_http_capture import RouteSink
+            svc.scheduler.kv_runtime.enable_attention_route_events(RouteSink())
         def clients():
             try:
                 for _ in range(warmups):
                     payload["warmups"].append(burst(server,svc,spec,arm,"timing",ident,timeout))
+                    validate_trial(payload["warmups"][-1],spec["requests"])
                 payload["trial"]=burst(server,svc,spec,arm,mode,ident,timeout)
+                validate_trial(payload["trial"],spec["requests"])
                 payload["status"]="ok"
             except Exception as e:payload.update(status="failed",error=type(e).__name__+": "+str(e))
             finally:server.shutdown()
@@ -79,14 +88,24 @@ def main(argv=None):
             s.add_argument("--repeat-id",required=True)
         else:s.add_argument("--repeats",type=int,default=3);s.add_argument("--historical",type=Path)
     sc=subs.add_parser("score");sc.add_argument("receipts",type=Path,nargs="+");sc.add_argument("--historical",type=Path)
-    sc.add_argument("--output",required=True,type=Path)
+    sc.add_argument("--output",required=True,type=Path);sc.add_argument("--external",type=Path)
     a=p.parse_args(argv)
     if a.action=="score":
         try:
-            r=score([read(f) for f in a.receipts]);r["regression"]=historical(r,read(a.historical) if a.historical else None)
-        except (ValueError,KeyError,TypeError,IndexError) as e:r={"status":"incomparable_or_failed","reason":str(e)}
+            records=[read(f) for f in a.receipts]
+            r=score(records)
+            if a.external:
+                from .d3_external_score import compare
+                r["external"]=compare(records,read(a.external))
+            r["regression"]=historical(r,read(a.historical) if a.historical else None)
+        except (ValueError,KeyError,TypeError,IndexError) as e:
+            r={"status":"incomparable_or_failed","reason":str(e),"hardware_speedup_claim":False,"observed":[]}
+            for path in a.receipts:
+                raw=read(path);t=raw.get("trial",{});r["observed"].append({"file":path.name,"trial_status":raw.get("status"),
+                    "requested":t.get("requested"),"completed":t.get("completed"),"completion_rate":t.get("completion_rate"),
+                    "error":raw.get("error")})
         save(a.output,r);return int("reason" in r)
-    cfg=read(a.manifest);spec=read(a.workload);workload(spec)
+    cfg=read(a.manifest);spec=read(a.workload);workload(spec);wire_sha256=hashlib.sha256(Path(a.workload).read_bytes()).hexdigest()
     if cfg.get("profile")!="cpu_dense_reference" and not a.allow_cuda:
         p.error("non-CPU profile is disabled without --allow-cuda")
     if a.warmups<2 or a.timeout<=0:p.error("need at least 2 warmups, positive timeout")
@@ -96,7 +115,7 @@ def main(argv=None):
         if a.output.exists():p.error("refuse to overwrite raw evidence")
         data=measure(lambda cb:serve_manifest(m,host="127.0.0.1",port=0,on_listening=cb),cfg,spec,
              a.arm,a.mode,a.repeat_id,a.warmups,a.timeout,allow_cuda=a.allow_cuda)
-        save(a.output,data);return int(data["status"]!="ok")
+        data["workload_file_sha256"]=wire_sha256;save(a.output,data);return int(data["status"]!="ok")
     if a.repeats<3:p.error("at least three independent pairs required")
     a.output.mkdir(parents=True,exist_ok=False);paths=[]
     for mode,count in (("diagnostic",1),("timing",a.repeats)):

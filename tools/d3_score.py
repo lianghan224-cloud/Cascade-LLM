@@ -42,7 +42,20 @@ def validate_trial(t,req):
 def output(t):return [r["token_ids"] for r in t["requests"]]
 def tps(t):return sum(len(r["token_ids"]) for r in t["requests"])/t["wall_seconds"]
 
-def inspect_diag(t,device,arm,nlayers):
+def route_ok(b,providers):
+    require(isinstance(b,(list,tuple)) and len(b)==13 and b[4]=="cuda_event","missing physical route")
+    phase="decode" if b[2]=="native_decode" else "prefill" if b[2]=="configured_prefill" else None
+    provider=providers.get(phase)
+    require(provider and b[0]==providers["decode"] and b[1]==provider and b[3] is False and
+            b[5:8]==[provider,provider,phase] and type(b[8])==int and b[8]>0,"unexpected provider/phase/reference")
+    if phase=="decode":
+        from layer_streaming.attention.paged.native_varlen_research import TICK
+        from layer_streaming.attention.paged.native_flash_sdpa_b2 import VARLEN_OP
+        require(b[9:13]==[TICK,VARLEN_OP,b[8],1] and type(b[11])==int and type(b[12])==int,
+                "missing, substituted or serialized physical decode")
+    return phase
+
+def inspect_diag(t,device,arm,nlayers,providers):
     ticks=t["ticks"];routes=t["routes"]
     require(bool(ticks),"missing physical diagnostic run")
     if arm=="sequential":require(max(x["selected_width"] for x in ticks)==1,"baseline not actually sequential")
@@ -56,12 +69,20 @@ def inspect_diag(t,device,arm,nlayers):
         rr=[r for r in routes if r["tick"]==index]
         require(len(rr)==nlayers,"missing/extra attention invocation")
         require(all(r["fallback"] is None and r["status"]=="submitted" for r in rr),"fallback/incomplete operator")
+        require({r["layer"] for r in rr}==set(range(nlayers)) and all(r["request_ids"]==x["request_ids"]
+            and r["path"]=="paged_dispatcher" and r["engine_invoked"] is True for r in rr),"wrong layer, owner or path")
+        physical={}
         for r in rr:
             b=r["binding"]
+            require(route_ok(b,providers)==x["phase"] and b[8]==x["selected_width"],"diagnostic route and scheduler disagree")
+            if x["phase"]=="decode":physical[b[10]]=physical.get(b[10],0)+b[12]
             require(b and len(b)==13 and b[4]=="cuda_event" and b[5] and b[6] and b[8]==x["selected_width"],"provider binding")
             if x["phase"]=="decode":
                 require(b[2]=="native_decode" and not b[3] and b[10] and type(b[11])==int and b[11]>0 and b[12]>0,"invalid physical decode width")
                 marks["physical_decode_widths"].append(b[11])
+        if physical:
+            aten={a["op"]:a["calls"] for a in x["aten"]}
+            require(all(aten.get(name)==count for name,count in physical.items()),"ATen/operator receipt mismatch")
     return marks
 
 def score(records):
@@ -69,9 +90,14 @@ def score(records):
     require(bool(records),"no receipts")
     first=records[0];spec=first["workload"];req=workload(spec)
     ident=first["identity"];device=ident["device_type"];key=digest(ident)
+    providers=(ident.get("entry_identity") or {}).get("phase_providers",{})
+    if device=="cuda":
+        require(bool(ident["weights"].get("unique_weight_bytes")) and bool(ident["weights"].get("logical_content_sha256"))
+                and bool(providers.get("prefill")) and bool(providers.get("decode")),"unverified actual weights or service")
     ref=None;arms={"sequential":{},"batch":{}};d={};seen=set()
     for f in records:
         require(f["schema"]=="cascade.d3.receipt.v1" and f["status"]=="ok","failed trial or invalid receipt")
+        require(f.get("workload_file_sha256")==first.get("workload_file_sha256"),"different frozen workload JSON bytes")
         require(f["workload"]==spec and digest(f["identity"])==key,"incomparable actual device, loaded weights, service configuration, code or workload")
         require(f["process_run_id"] not in seen and f["process_run_id"],"process receipt reused")
         seen.add(f["process_run_id"])
@@ -80,7 +106,12 @@ def score(records):
         for t in [*f["warmups"],f["trial"]]:
             validate_trial(t,req)
             if device=="cuda":
-                cnt=t["route_counter"];expected=cnt["work_items"]*ident["layer_count"]
+                cnt=t["route_counter"]
+                for *b,count in cnt["rows"]:
+                    require(type(count)==int and count>0,"invalid call count")
+                    route_ok(b,providers)
+                    if a=="sequential":require(b[8]==1,"timed baseline not sequential")
+                expected=cnt["work_items"]*ident["layer_count"]
                 require(expected>0 and not cnt["invalid"] and sum(x[-1] for x in cnt["rows"])==expected
                    and t["cuda_events_completed"]==expected,"timed/diagnostic route or CUDA completion evidence missing")
             if ref is None:ref=output(t)
@@ -88,7 +119,7 @@ def score(records):
         t=f["trial"];mode=f["mode"]
         if mode=="diagnostic":
             require(a not in d,"duplicate diagnostics")
-            d[a]=inspect_diag(t,device,a,ident.get("layer_count",0))
+            d[a]=inspect_diag(t,device,a,ident.get("layer_count",0),providers)
         else:
             require(mode=="timing" and not(t["ticks"] or t["routes"]),"diagnostic data used in timing")
             i=f["repeat_id"];require(i not in arms[a],"duplicate arm in pair");arms[a][i]=t
@@ -96,7 +127,8 @@ def score(records):
     require(set(arms["batch"])==set(arms["sequential"]) and len(arms["batch"])>=3,"need >=3 complete paired independent repeats")
     pairs=sorted(arms["batch"]);g=[tps(arms["batch"][i])/tps(arms["sequential"][i])-1 for i in pairs]
     p=ident["weights"].get("unique_weight_bytes");card=ident["card"];v=card["physical_vram_bytes"] if card else None
-    actual_batch=any(w>1 for w in d["batch"]["physical_decode_widths"])
+    actual_batch=any(w>1 for w in d["batch"]["physical_decode_widths"]) and all(any(
+        row[2]=="native_decode" and row[11]>1 for row in t["route_counter"]["rows"]) for t in arms["batch"].values())
     all_t=[t for rr in arms.values() for t in rr.values()]
     resources_complete=all(t["resources"]["whole_card_sampled_peak_bytes"] and
             t["resources"]["torch_process_allocated_peak_bytes"] and t["resources"]["torch_process_reserved_peak_bytes"] and
@@ -104,8 +136,10 @@ def score(records):
     return {"scope":"performance_only; independent logits, external comparator and suite coverage are separate mandatory gates",
        "device_type":device,"identity":ident,"workload_sha256":digest(spec),"pairs":pairs,"paired_fractional_gains":g,
        "median_fractional_gain":median(g),"completion_rate":1.0,"diagnostic":d,"actual_weights_exceed_card":(p>v if v and p else None),
+       "workload_file_sha256":first.get("workload_file_sha256"),
+       "release_qualification":"NOT_ESTABLISHED: independent full-logit/HF/stress and complete model matrix must be joined separately",
        "matched_measurement":"real_card" if device=="cuda" and resources_complete else "cpu_or_incomplete",
-       "hardware_speedup_claim":bool(device=="cuda" and resources_complete and actual_batch and len(req)>1 and min(g)>0 and median(g)>=.1),
+       "hardware_speedup_claim":bool(device=="cuda" and resources_complete and actual_batch and len(req)>1 and min(g)>0 and median(g)>=.1-1e-12),
        "by_arm":{a:summarize(list(rr.values())) for a,rr in arms.items()}}
 
 def historical(current,previous):

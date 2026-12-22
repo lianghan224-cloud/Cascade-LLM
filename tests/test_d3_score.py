@@ -65,3 +65,29 @@ class D3Contracts(unittest.TestCase):
         self.assertEqual(historical(x,y)["status"],"regression_reproduce_and_investigate")
         y["identity"]["executor"]="new";self.assertEqual(historical(x,y)["status"],"incomparable")
 
+
+    def test_diagnostic_rejects_missing_or_serialized_physical_receipt(self):
+        from layer_streaming.attention.paged.native_varlen_research import NAME,TICK,PREFILL
+        from layer_streaming.attention.paged.native_flash_sdpa_b2 import VARLEN_OP
+        from tools.d3_score import inspect_diag
+        providers={"decode":NAME,"prefill":PREFILL}
+        b=[NAME,NAME,"native_decode",False,"cuda_event",NAME,NAME,"decode",3,TICK,VARLEN_OP,3,1]
+        t={"ticks":[{"phase":"decode","request_ids":[1,2,3],"selected_width":3,
+            "aten":[{"op":"aten::mm","lhs":[3,8],"calls":1},{"op":VARLEN_OP,"lhs":[],"calls":1}]}],
+           "routes":[{"tick":0,"layer":0,"request_ids":[1,2,3],"path":"paged_dispatcher","engine_invoked":True,
+                      "status":"submitted","fallback":None,"binding":b}],"cuda_events_completed":1}
+        # Pure artificial ledger to test the validator; no device query or hardware evidence.
+        self.assertEqual(inspect_diag(t,"cuda","batch",1,providers)["physical_decode_widths"],[3])
+        for key,value in (("layer",5),("request_ids",[1,2,4]),("engine_invoked",False),("fallback","unexpected")):
+            bad=copy.deepcopy(t);bad["routes"][0][key]=value
+            with self.assertRaises(ValueError):inspect_diag(bad,"cuda","batch",1,providers)
+        for pos,value in ((11,1),(5,"other"),(4,"host")):
+            bad=copy.deepcopy(t);bad["routes"][0]["binding"][pos]=value
+            with self.assertRaises(ValueError):inspect_diag(bad,"cuda","batch",1,providers)
+        bad=copy.deepcopy(t);bad["ticks"][0]["aten"].pop()
+        with self.assertRaises(ValueError):inspect_diag(bad,"cuda","batch",1,providers)
+    def test_external_missing_weight_binding_never_matches(self):
+        from tools.d3_external_score import compare
+        x=fixtures()
+        for r in x:r["identity"]["manifest_sha256"]="test"
+        self.assertEqual(compare(x,{"status":"oom"})["status"],"incomparable")

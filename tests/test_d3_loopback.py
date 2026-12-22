@@ -11,7 +11,7 @@ from tools.d3_benchmark import measure
 from tools.d3_score import validate_trial
 
 def fixture(callback):
-    torch.manual_seed(7)
+    torch.random.default_generator.manual_seed(7)
     cfg=LlamaConfig(hidden_size=16,intermediate_size=32,num_attention_heads=4,num_key_value_heads=2,
         num_hidden_layers=1,vocab_size=64,max_position_embeddings=128)
     w=ResidentWeights(LlamaForCausalLM(cfg).to(torch.bfloat16).eval().state_dict())
@@ -45,3 +45,25 @@ class D3Loopback(unittest.TestCase):
             outputs.append([q["token_ids"] for q in r["trial"]["requests"]])
         self.assertEqual(outputs[0],outputs[1])
 
+
+    def test_client_cancel_and_followup_from_real_sse(self):
+        import threading
+        from tools.d3_capture import post
+        out={};err=[]
+        def listening(server,svc):
+            def client():
+                try:
+                    url=f"http://127.0.0.1:{server.server_port}/v1/generate";events=[]
+                    req={"id":"victim","input_ids":[2,3,7],"max_new_tokens":12}
+                    out["cancel"]=post(url,req,threading.Barrier(1),10,on_event=lambda event,data:events.append((event,data)),cancel_after=1)
+                    out["events"]=events
+                    out["survivor"]=post(url,dict(req,id="next",max_new_tokens=2),threading.Barrier(1),10)
+                except Exception as e:err.append(e)
+                finally:server.shutdown()
+            t=threading.Thread(target=client);t.start()
+        fixture(listening)
+        if err:raise err[0]
+        self.assertEqual(out["cancel"]["finish_reason"],"client_cancelled")
+        self.assertEqual(len(out["cancel"]["token_ids"]),1)
+        self.assertEqual(out["events"][0][1]["request_id"],out["cancel"]["server_request_id"])
+        self.assertEqual(out["survivor"]["status"],"finished")

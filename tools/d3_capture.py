@@ -20,7 +20,8 @@ def workload(d):
                 or type(r.get("max_new_tokens"))!=int or r["max_new_tokens"]<=0):raise ValueError("invalid prompt/length")
     return d["requests"]
 
-def post(url,r,barrier,timeout):
+def post(url,r,barrier,timeout,*,on_event=None,cancel_after=None):
+    if cancel_after is not None and (type(cancel_after)!=int or cancel_after<=0):raise ValueError('positive cancellation token count required')
     body=json.dumps({"prompt_tokens":r["input_ids"],"sampling":{"top_k":1,"max_new_tokens":r["max_new_tokens"]},
                      "eos_token_ids":[],"seed":0}).encode()
     request=Request(url,body,{"Content-Type":"application/json"},method="POST")
@@ -34,16 +35,22 @@ def post(url,r,barrier,timeout):
                 if line.startswith("event: "):ev=line[7:]
                 if not line.startswith("data: "):continue
                 data=json.loads(line[6:])
+                if status not in ("missing_terminal",):raise ValueError("duplicate or post-terminal event")
                 if ev=="token":
                     if rid is not None and rid!=data["request_id"]:raise ValueError("crossed token streams")
                     rid=data["request_id"];ids.append(data["token_id"]);stamps.append(time.perf_counter())
-                elif ev=="done":status=data["status"]
+                    if on_event is not None:on_event("token",dict(data))
+                    if cancel_after is not None and len(ids)==cancel_after:
+                        status="client_cancelled";break
+                elif ev=="done":
+                    status=data["status"]
+                    if on_event is not None:on_event("done",dict(data))
                 elif ev=="error":error=data.get("error");status="server_error"
     except Exception as e:
         status="http_error";error=str(e)
         if hasattr(e,"read"):error+=" "+e.read(2048).decode(errors="replace")
     return {"sample_id":r["id"],"request_id":rid,"status":status,"error":error,"token_ids":ids,
-       "start":start,"end":time.perf_counter(),"token_delivered":stamps,"ttft":stamps[0]-start if stamps else None,
+       "server_request_id":rid,"finish_reason":status,"start":start,"end":time.perf_counter(),"token_delivered":stamps,"ttft":stamps[0]-start if stamps else None,
        "tpot":(stamps[-1]-stamps[0])/(len(stamps)-1) if len(stamps)>1 else None}
 
 def burst(server,svc,spec,arm,mode,identity,timeout=300):
@@ -108,9 +115,11 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
                         or kw.get("fallback_reason") is not None or opid is None or opid in proof_ids):
                         bad_count[0]+=1
                     else:
-                        proof_ids.add(opid);tally[(b[2],b[6],b[10],b[11])]+=1;fences.append(f)
+                        proof_ids.add(opid);tally[tuple(b)]+=1;fences.append(f)
                 if current[0] is not None:
-                    routes.append({"tick":current[0],"binding":list(b) if b else None,"status":kw.get("status"),
+                    ctx=kw.get("route_context") or {}
+                    routes.append({"tick":current[0],"layer":ctx.get("layer"),"request_ids":ctx.get("request_ids"),
+                                   "path":kw.get("execution_path"),"engine_invoked":ctx.get("engine_invoked"),"binding":list(b) if b else None,"status":kw.get("status"),
                                    "fallback":kw.get("fallback_reason"),"engine":kw.get("engine")})
 
                 return rec(**kw)
@@ -125,7 +134,11 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
     for row in rows:
         rid=row["request_id"];row["queue_seconds"]=dispatched[rid]-entered[rid] if rid in entered and rid in dispatched else None
     counts=sum(len(r["token_ids"]) for r in rows)
-    return {"requests":rows,"wall_seconds":max(r["end"] for r in rows)-min(r["start"] for r in rows),
+    ok=[r for r,s in zip(rows,req) if r["status"]=="finished" and len(r["token_ids"])==s["max_new_tokens"]]
+    wall=max(r["end"] for r in rows)-min(r["start"] for r in rows)
+    return {"requested":len(req),"completed":len(ok),"completion_rate":len(ok)/len(req),
+      "output_tokens_from_completed_requests":sum(len(r["token_ids"]) for r in ok),
+      "output_tokens_per_second_if_all_completed":counts/wall if len(ok)==len(req) and wall>0 else None,"requests":rows,"wall_seconds":max(r["end"] for r in rows)-min(r["start"] for r in rows),
       "offered_concurrency":len(req),"observed_http_concurrency":peak[1],"ticks":ticks,"routes":routes,
       "route_counter":{"work_items":work_count[0],"invalid":bad_count[0],"rows":[[*k,v] for k,v in tally.items()]},
       "cuda_events_completed":len(fences) if fences and all(getattr(f,"cuda_event",None) is not None and f.cuda_event.query() for f in fences) else 0,
