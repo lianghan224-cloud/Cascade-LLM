@@ -65,6 +65,7 @@ def service_capture(service_main,args,case,arm,timeout=300,*,selected_only=False
                 if arm=="free":result=live_free(server,svc,case,timeout,cuda=True,selected_only=selected_only)
                 else:result=run_scheduler(svc.scheduler,case,arm,cuda=True,selected_only=selected_only)
                 demand(not svc.cleanup_errors,"service cleanup errors")
+                result["entry_identity"]=getattr(svc,"entry_identity",None)
                 outputs.append(result)
             except BaseException as e:errors.append(e)
             finally:server.shutdown()

@@ -101,14 +101,14 @@ class ReleaseD2(unittest.TestCase):
         from tools.native_varlen_evidence import NAME,PREFILL,TICK,VARLEN_OP
         c={"tick":3,"phase":"prefill","owners":["s0","s1"],"request_ids":[1,2],"ids":[[7],[5]],"positions":[[16],[7]]}
         b=[NAME,PREFILL,"configured_prefill",False,"cuda_event",PREFILL,PREFILL,"prefill",2,None,None,None,None]
-        e=dict(tick=3,layer=0,completion_fence_id="synthetic-oracle",status="completed",fallback=False,unresolved_error=False,
+        e=dict(tick=3,layer=0,cuda_event_observed=True,event_class="torch.cuda.streams.Event",completion_fence_id="synthetic-oracle",status="completed",fallback=False,unresolved_error=False,
             engine_invoked=True,route_result="engine_returned",execution_path="paged_dispatcher",request_ids=[1,2],engine=PREFILL,
             dispatcher_backend=PREFILL,dispatcher_selected=PREFILL,binding=b,ops={"aten::_scaled_dot_product_attention_math":2},
             workload="short_suffix")
         # This is parser-only data. No GPU producer receipt nor CUDA status issued by validate_routes.
         validate_routes([c],[e],1)
         for q in [dict(e,workload="decode"),dict(e,workload="full_prefill"),dict(e,ops={VARLEN_OP:1}),
-                  dict(e,status="submitted"),dict(e,request_ids=[2,1])]:
+                  dict(e,status="submitted"),dict(e,cuda_event_observed=False),dict(e,request_ids=[2,1])]:
             with self.assertRaises(ValueError):validate_routes([c],[q],1)
         with self.assertRaises(ValueError):validate_routes([c],[e,e],1)
 
@@ -123,3 +123,11 @@ class ReleaseD2(unittest.TestCase):
         self.assertEqual(report["natural_greedy"]["0"]["first_divergent_generated_index"],0)
         self.assertEqual(report["natural_greedy"]["0"]["same_prefix_rows"],3)
         self.assertFalse(report["strict"])
+
+
+    def test_offline_grade_rejects_cpu_or_fictitious_hardware(self):
+        # Real scope is minted only by live producer + clean pinned checkout. Here isolate its next guard.
+        from tools.qualify_release_d2 import validate_identity
+        with patch("tools.qualify_release_d2.source_id",return_value={}),patch("tools.qualify_release_d2.checked_sources",return_value=True):
+            for hd in ({},{"torch":"2.4.1+cu121","device_name":"CPU"}, {"gpu_uuid":"0"*32,"driver_version":12010}):
+                with self.assertRaisesRegex(ValueError,"physical card"):validate_identity({"source":{},"device":hd},[])

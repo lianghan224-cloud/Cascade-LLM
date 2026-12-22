@@ -115,7 +115,8 @@ class ActualCapture:
             f=kw.get("completion_fence");key=getattr(f,"operation_id",None)
             demand(self.current is not None and key and key not in self.pending and
                    isinstance(getattr(f,"cuda_event",None),torch.cuda.Event),"real event not recorded")
-            record(**kw); self.pending[key]={"tick":self.tick,"binding":list(kw["native_phase_binding"])}
+            record(**kw); self.pending[key]={"tick":self.tick,"binding":list(kw["native_phase_binding"]),
+                "cuda_event_observed":True,"event_class":type(f.cuda_event).__module__+"."+type(f.cuda_event).__qualname__}
         def layer(req,idx,q,*args,**kwargs):
             demand(q.is_cuda and self.current is not None and (self.tick,idx) not in self.probes,"repeated/foreign layer")
             with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof:

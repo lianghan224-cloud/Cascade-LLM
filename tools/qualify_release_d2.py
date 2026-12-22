@@ -53,6 +53,44 @@ def load_arm(directory):
            value["identity"]==report["identity"],"unbound run metadata")
     return report,value["data"]
 
+def validate_identity(ident,runs):
+    """Credential-free offline gate: a CPU/mock receipt, dirty tree or unpinned package cannot qualify."""
+    import re
+    from layer_streaming.attention.paged.native_flash_sdpa_b2 import VARLEN_SCHEMA
+    from .qualify_generic_decode import ROOT
+    h=ident.get("device",{})
+    def sha(v):return isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v) is not None
+    demand(ident.get("source")==source_id() and checked_sources(ident["source"]), "grade in exact clean checkout")
+    demand(re.fullmatch("[0-9a-f]{32}",str(h.get("gpu_uuid",""))) and int(h["gpu_uuid"],16)!=0 and
+           type(h.get("driver_version")) is int and h["driver_version"]>0 and
+           re.fullmatch("[0-9a-fA-F]+:[0-9a-fA-F]+:[0-9a-fA-F]+[.][0-9a-fA-F]+",str(h.get("pci",""))) and
+           h.get("device_name") and h.get("torch")=="2.4.1+cu121" and h.get("cuda_build")=="12.1" and
+           h.get("sm") in ("sm80","sm86","sm89","sm90") and ident.get("abi")==VARLEN_SCHEMA and
+           ident.get("dtype")=="bf16","missing physical card/software ABI identity")
+    demand(sha(ident.get("wheel",{}).get("sha256")) and ident["wheel"].get("checked_python_files",0)>0 and
+           {"config.json","model.safetensors.index.json"}<=set(ident.get("checkpoint",{})) and
+           any(n.endswith(".safetensors") for n in ident["checkpoint"]) and
+           all(sha(v) for v in ident["checkpoint"].values()) and ident.get("tokenizer") and
+           all(sha(v) for v in ident["tokenizer"].values()) and sha(ident.get("case_sha256")),"checkpoint/wheel/tokenizer identity")
+    checked={}
+    for run in runs:
+        for name,value in run["runtime_sources"].items():
+            path=(ROOT/name).resolve()
+            demand(not Path(name).is_absolute() and path.is_relative_to(ROOT) and path.is_file(),"foreign runtime source")
+            if name not in checked:checked[name]=digest(path)
+            demand(checked[name]==value,"runtime source fingerprint mismatch")
+        demand("tools/release_d2_capture.py" in run["runtime_sources"],"missing actual capture module")
+
+def check_entry(m,case,ckpt,sm,workspace,weight):
+    from layer_streaming.entry_manifest import NATIVE
+    l=case["limits"]; controls=dict(m.limits)
+    demand(m.profile==NATIVE and m.checkpoint==ckpt and dict(m.native)==dict(sm=sm,workspace_mib=workspace,
+           max_context=l["max_context_tokens"],prefill_batch_tokens=l["max_batch_tokens"]), "entry target/plan mismatch")
+    for key,wanted in dict(page_size=l["page_size"],page_count=l["page_count"],max_active=l["max_active"],
+            max_batch_size=l["max_batch_requests"],prefill_chunk_tokens=l["prefill_chunk_tokens"],
+            gpu_weight_budget_mib=weight).items():
+        demand(controls[key]==wanted,"entry/case mismatch: "+key)
+
 def grade_directories(case,dirs):
     reports=[];data=[]
     for path in dirs:
@@ -64,12 +102,16 @@ def grade_directories(case,dirs):
            "not independent identical-environment runs")
     demand(reports[2]["pid"]!=reports[3]["pid"] and (reports[2]["ended_ns"]<=reports[3]["started_ns"] or reports[3]["ended_ns"]<=reports[2]["started_ns"]),
            "singleton reruns must run separately")
+    validate_identity(ident,reports)
     demand(ident["case"]==case,"case substitution")
+    assembled=[]
     for a,b in zip(reports,data):
         if a["arm"]!="hf":
+            if ident.get("entry_manifest_sha256"):assembled.append(b["entry_identity"])
             validate_routes(b["calls"],b["events"],b["layers"])
             if a["arm"] in ("free","teacher"):
                 normal=b["ordinary_control"]
+                if ident.get("entry_manifest_sha256"):assembled.append(normal["entry_identity"])
                 validate_routes(normal["calls"],normal["events"],normal["layers"])
                 check_ordinary_projection(b,normal)
         else:
@@ -78,7 +120,14 @@ def grade_directories(case,dirs):
                     seq=b[group][r["id"]]
                     demand(len(seq["ops"])==len(r["forced_ids"])+1 and all(x==
                         [{"layer":i,"ops":{"aten::_scaled_dot_product_flash_attention":1}} for i in range(ident["layers"])] for x in seq["ops"]),"HF physical path")
+    if ident.get("entry_manifest_sha256"):
+        demand(len(assembled)==6 and all(x==assembled[0] for x in assembled) and
+               assembled[0]["profile"]=="native_varlen_research" and assembled[0]["device"]=="cuda:0" and
+               assembled[0]["checkpoint_sha256"]==ident["entry_checkpoint_sha256"],"unified entry mismatch")
     result=grade_numbers(case,*data)
+    result.update(identity=ident,entry_identity=assembled[0] if assembled else None,
+        practical_status="PRACTICAL_PASS" if result["practical"] else "PRACTICAL_FAIL",
+        strict_status="STRICT_PASS_THIS_PANEL" if result["strict"] else "STRICT_FAIL")
     result["runs"]=[{"arm":a["arm"],"raw_sha256":a["raw_sha256"],"run_id":a["run_id"]} for a in reports]
     result["scope"]="this case/checkout/device/checkpoint only; diagnostic instrumentation is NOT a timing benchmark"
     return result
@@ -87,6 +136,7 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);p.add_argument("arm",choices=("plan","hf","teacher","serial","free","grade"))
     p.add_argument("--case",required=True,type=Path);p.add_argument("--output",required=True,type=Path)
     p.add_argument("--checkpoint",type=Path);p.add_argument("--manifest",type=Path,default=MANIFEST);p.add_argument("--wheel",type=Path)
+    p.add_argument("--entry-manifest",type=Path,help="explicit validated unified Native service; must match this case")
     p.add_argument("--sm");p.add_argument("--workspace-mib",type=int,default=128);p.add_argument("--gpu-weight-mib",type=int,default=4096)
     p.add_argument("--timeout",type=float,default=300);p.add_argument("--inputs",nargs=5,type=Path,metavar=("TEACHER","HF","SERIAL_1","SERIAL_2","HTTP_FREE"))
     a=p.parse_args(argv); case=json.loads(a.case.read_text());case_check(case);out=a.output;out.mkdir(parents=True,exist_ok=False)
@@ -99,8 +149,15 @@ def main(argv=None):
     ckpt=a.checkpoint.resolve(); cfg=json.loads((ckpt/"config.json").read_text());case_check(case,cfg["vocab_size"])
     argv=build_args(case,ckpt,a.sm,a.workspace_mib,a.gpu_weight_mib)
     with (out/"plan.json").open("x") as f,redirect_stdout(f):serve(argv+["--plan-only"])
+    entry=None;entry_sha=None
+    if a.entry_manifest is not None:
+        from layer_streaming.entry_manifest import load_manifest,serve_manifest
+        entry=load_manifest(a.entry_manifest);entry_sha=digest(a.entry_manifest);check_entry(entry,case,ckpt,a.sm,a.workspace_mib,a.gpu_weight_mib)
+        def serve(_args,*,on_listening):
+            entry.verify()
+            return serve_manifest(entry,on_listening=on_listening)
     if a.arm=="plan":
-        write_json(out/"receipt.json",{"scope":"PLAN_ONLY_GPU_NOT_RUN","case":case,"argv":argv});return 0
+        write_json(out/"receipt.json",{"scope":"PLAN_ONLY_GPU_NOT_RUN","case":case,"argv":argv,"entry_manifest_sha256":entry_sha});return 0
     import torch,transformers
     from layer_streaming.attention_target import AttentionTarget
     from layer_streaming.attention.paged.native_flash_sdpa_b2 import native_varlen_flash_op
@@ -112,6 +169,7 @@ def main(argv=None):
     ident={"case":case,"case_sha256":digest(a.case),"args":argv,"abi":schema,"source":src,"wheel":wid,
        "checkpoint":weight,"checkpoint_meta":extra,"tokenizer":tok,"device":hw,"dtype":"bf16","layers":cfg["num_hidden_layers"],
        "transformers":str(transformers.__version__),"python":sys.version,"argv_schema":"native_varlen_ragged_v1"}
+    ident.update(entry_manifest_sha256=entry_sha, entry_checkpoint_sha256=entry.sha256 if entry else None)
     rid=str(uuid.uuid4());started=time.time_ns()
     if a.arm=="hf":
         from .release_d2_capture import hf_capture

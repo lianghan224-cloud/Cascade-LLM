@@ -10,7 +10,7 @@ def validate_routes(calls,events,layers):
         k=(e.get("tick"),e.get("layer"));demand(k in pairs,"duplicate/unbound layer");c=pairs.pop(k)
         w=len(c["owners"]); dec=c["phase"]=="decode"; p=NAME if dec else PREFILL; b=e.get("binding");ops=e.get("ops")
         f=e.get("completion_fence_id")
-        demand(type(f) is str and f and f!="unavailable" and f not in fences and e.get("status")=="completed" and
+        demand(e.get("cuda_event_observed") is True and e.get("event_class")=="torch.cuda.streams.Event" and type(f) is str and f and f!="unavailable" and f not in fences and e.get("status")=="completed" and
             e.get("fallback") is False and e.get("unresolved_error") is False and e.get("engine_invoked") is True and
             e.get("route_result")=="engine_returned" and e.get("execution_path")=="paged_dispatcher" and
             e.get("request_ids")==c["request_ids"] and e.get("engine")==e.get("dispatcher_backend")==e.get("dispatcher_selected")==p,
