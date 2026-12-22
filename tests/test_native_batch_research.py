@@ -95,6 +95,12 @@ class ResearchScopeCPU(unittest.TestCase):
         for attr,obj in [('singleton',oo.singleton),('lower',oo.lower),('admission_profile',replace(b.admission_profile))]:
             with self.subTest(attr=attr),patch.object(b,attr,obj),self.assertRaises(KVUnsupportedError):
                 b._bound_target()
+        for attr,obj in [('admission_profile',replace(b.singleton.admission_profile)),
+                         ('_research_scope',None),('_experimental_target',p.target)]:
+            with self.subTest(leaf_attr=attr),patch.object(b.singleton,attr,obj),self.assertRaises(KVUnsupportedError):
+                p.resolve_service(r)
+        with patch.object(b.lower,'singleton',oo.singleton),self.assertRaises(KVUnsupportedError):
+            p.resolve_service(r)
         with self.assertRaises(KeyError): r.get(PACKED_LONG)
         with self.assertRaises(ValueError): other.resolve_service(r)
         r.register(rr.get(PRE),replace=True)

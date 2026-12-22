@@ -75,8 +75,17 @@ class _Scope:
     singleton: object
     lower: object
 
-    def checked(self, owner):
-        if (owner is not self.owner or owner.name != type(owner).name
+    def checked(self, owner, _visited=None):
+        # A B4 graph shares its B1 object with its lower B2; visit it only once.
+        visited = {} if _visited is None else _visited
+        identity = id(owner)
+        if identity in visited:
+            if not visited[identity]:
+                raise KVUnsupportedError("cyclic Native research provider graph")
+            return self.plan
+        visited[identity] = False
+        if (owner._research_scope is not self or owner is not self.owner or owner.name != type(owner).name
+                or owner._experimental_target is not None
                 or owner.admission_profile is not self.profile
                 or type(owner).admission_profile is not self.original
                 or owner.geometry != self.profile.geometry or owner.workspace_bytes != self.profile.workspace_bytes
@@ -85,6 +94,16 @@ class _Scope:
                 or getattr(owner, 'singleton', None) is not self.singleton
                 or getattr(owner, 'lower', None) is not self.lower):
             raise KVUnsupportedError("Native batch research provider or leaf identity changed")
+        # Authenticate the complete (at most B4 -> B2 -> B1) prebuilt graph.
+        # Reusing the same child object is insufficient if its scope/profile drifted.
+        for child in (self.lower, self.singleton):
+            if child is not None:
+                leaf = child._research_scope
+                if type(leaf) is not _Scope or leaf.plan is not self.plan:
+                    raise KVUnsupportedError("Native research child lost its bound scope")
+                if leaf.checked(child, visited) is not self.plan:
+                    raise KVUnsupportedError("Native research child lost its bound scope")
+        visited[identity] = True
         return self.plan
 
 
