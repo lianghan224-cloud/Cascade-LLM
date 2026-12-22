@@ -165,6 +165,42 @@ class TypedDenseWeightsTest(unittest.TestCase):
         data["schema_version"]=1
         with self.assertRaisesRegex(ValueError,"schema version 2"): ExecutionPlan.from_dict(data)
 
+    def test_schema_downgrade_cannot_bypass_registered_same_shape_permutation(self):
+        from layer_streaming import BackendSelection, build_backend_phase_plan
+        class Permutation(Opaque):
+            def _catalog(self,c,policy):
+                g,ws,_ = super()._catalog(c,policy)
+                keys={w.key:w.key for w in ws}
+                if c.get("swap",True):
+                    a,b="model.layers.0.mlp.gate_proj.weight","model.layers.0.mlp.up_proj.weight"
+                    keys[a],keys[b]=keys[b],keys[a]
+                return g,ws,keys
+        unregister_model_adapter(NAME)
+        register_model_adapter(NAME,Permutation,layer_semantics=StandardAttentionLayer("dense","none"))
+        def sidecar(plan):
+            sel=BackendSelection("bf16_linear","bf16_linear")
+            return build_backend_phase_plan(plan,sel).as_dict()["execution_plan_schema_version"]
+        plain=LlamaModelAdapter().build_execution_plan(dict(self.c,model_type="llama"),self.policy)
+        self.assertEqual(sidecar(plain),1)
+        for swap in (False,True):
+            cfg=dict(self.c,swap=swap)
+            mapped=Permutation().build_execution_plan(cfg,self.policy)
+            self.assertEqual((mapped.schema_version,sidecar(mapped)),(2,2))
+            self.assertEqual(len(mapped.source_names),2 if swap else 0)
+            data=mapped.as_dict()
+            self.assertEqual(ExecutionPlan.from_dict(data).as_dict(),data)
+            data.pop("source_names");data.pop("source_policy");data["schema_version"]=1
+            downgraded=ExecutionPlan.from_dict(data)
+            with tempfile.TemporaryDirectory() as loc:
+                path=Path(loc);(path/"config.json").write_text(json.dumps(cfg))
+                mapped.verify_checkpoint_binding(path)
+                store=MultiDtypeWeightStore.__new__(MultiDtypeWeightStore);store.plan=downgraded
+                with patch("layer_streaming.multi_dtype_store.safe_open",side_effect=AssertionError("payload read")):
+                    with self.assertRaisesRegex(ValueError,"requires schema version 2"):
+                        store.load_checkpoint(path)
+                    with self.assertRaisesRegex(ValueError,"requires schema version 2"):
+                        store.load_packed_int4_checkpoint(path,layout="gptq",group_size=32)
+
     def test_unchanged_legacy_v1_bytes(self):
         # Recorded with the independent 6ec685dc baseline, not regenerated on test.
         import hashlib

@@ -376,6 +376,12 @@ class CheckpointValidationError(ValueError):
         super().__init__(result.format_errors())
 
 
+def _requires_dense_policy(adapter):
+    """Only the exact built-in identity convention is legacy-v1 compatible."""
+    decl=getattr(type(adapter),"dense_weight_bindings",None)
+    return decl is not None and decl is not LlamaModelAdapter.dense_weight_bindings
+
+
 class ModelAdapter:
     def build_geometry(self, config):
         raise NotImplementedError
@@ -400,6 +406,7 @@ class ModelAdapter:
             raise ValueError("adapter geometry disagrees with registered model identity")
         specs=tuple(self.enumerate_weights(config,policy=policy))
         return build_execution_plan(geometry,specs,policy,layers=layers,
+                                    bind_policy=_requires_dense_policy(self),
                                     bindings=declaration(config,policy,geometry,specs,layers))
 
     def validate_checkpoint(self, index, config, policy=None):

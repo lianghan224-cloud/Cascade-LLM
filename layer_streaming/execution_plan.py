@@ -199,9 +199,13 @@ class ExecutionPlan:
             raise ValueError("invalid or unused checkpoint source mapping")
         if len({mapping.get(k,k) for k in self.weights})!=len(self.weights):
             raise ValueError("duplicate physical checkpoint source")
-        if bool(mapping)!=(self.source_policy is not None) or (mapping and not isinstance(self.source_policy,str)):
+        if (mapping and self.source_policy is None) or (self.source_policy is not None and not isinstance(self.source_policy,str)):
             raise ValueError("mapped source keys require a rebindable policy")
         object.__setattr__(self,"source_names",MappingProxyType(mapping))
+
+    @property
+    def schema_version(self):
+        return 2 if self.source_policy is not None else EXECUTION_PLAN_SCHEMA_VERSION
 
     def source_name(self,logical):
         if logical not in self.weights: raise KeyError(logical)
@@ -209,9 +213,21 @@ class ExecutionPlan:
 
     def verify_checkpoint_binding(self,checkpoint):
         """Never authorize a same-shaped tensor swap using only a serialized plan/header."""
-        if not self.source_names: return
-        from .adapter import ExecutionPolicy
-        from .model_registry import resolve_model
+        from pathlib import Path
+        from .adapter import ExecutionPolicy, _requires_dense_policy
+        from .model_registry import raw_config, resolve_model
+        if self.schema_version==1:
+            # A v2 checkpoint may merely permute existing names with equal shapes.
+            # Looking only at the plan, or at the safetensors header, cannot detect
+            # an omitted mapping. Consult the actual checkpoint's registered adapter.
+            cfg=raw_config(checkpoint) if (Path(checkpoint)/"config.json").is_file() else {}
+            candidate=cfg if cfg.get("model_type") is not None or cfg.get("architectures") else {"model_type":self.geometry.model_type}
+            actual=resolve_model(candidate)
+            if actual.model_type!=self.geometry.model_type:
+                raise ValueError("checkpoint and legacy plan model identity differ")
+            if _requires_dense_policy(actual.adapter()):
+                raise ValueError("registered checkpoint binding requires schema version 2")
+            return
         from .specs import QuantizationSpec
         opts=json.loads(self.source_policy)
         if opts.get("quantization") is not None:
@@ -260,8 +276,8 @@ class ExecutionPlan:
 
     def as_dict(self):
         return {
-            "schema_version": 2 if self.source_names else EXECUTION_PLAN_SCHEMA_VERSION,
-            **({"source_names": dict(sorted(self.source_names.items())), "source_policy": self.source_policy} if self.source_names else {}),
+            "schema_version": self.schema_version,
+            **({"source_names": dict(sorted(self.source_names.items())), "source_policy": self.source_policy} if self.schema_version==2 else {}),
             "model_id": self.model_id,
             "geometry": self.geometry.as_dict(),
             "granularity": self.granularity.value,
@@ -317,7 +333,7 @@ class ExecutionPlan:
 
         value = dict(value)
         version = int(value.pop("schema_version", 0))
-        if (version==1 and ("source_names" in value or "source_policy" in value)) or (version==2 and not value.get("source_names")):
+        if (version==1 and ("source_names" in value or "source_policy" in value)) or (version==2 and ("source_names" not in value or not isinstance(value.get("source_policy"),str))):
             raise ValueError("source-name remaps require explicit plan schema version 2")
         if version not in (EXECUTION_PLAN_SCHEMA_VERSION,2):
             raise ValueError(
@@ -386,7 +402,7 @@ def _build_region_layout(specs):
     return offsets, regions
 
 
-def build_execution_plan(geometry, weight_specs, policy, *, bindings=None, layers=None):
+def build_execution_plan(geometry, weight_specs, policy, *, bindings=None, layers=None, bind_policy=False):
     """Build the generic mixed-dtype plan without allocating model weights."""
 
     granularity = Granularity(policy.granularity)
@@ -524,5 +540,5 @@ def build_execution_plan(geometry, weight_specs, policy, *, bindings=None, layer
         vocab=vocab,
         slot_count=int(policy.slot_count),
         source_names=sources,
-        source_policy=(json.dumps(asdict(policy),sort_keys=True,separators=(",",":")) if sources else None),
+        source_policy=(json.dumps(asdict(policy),sort_keys=True,separators=(",",":")) if sources or bind_policy else None),
     )

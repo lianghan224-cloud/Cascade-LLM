@@ -285,7 +285,7 @@ class BackendPhasePlan:
                 "decode_backends": dict(self.decode_backends),
                 "workspace_bytes": int(self.workspace_bytes),
                 "device_sm": self.device_sm,
-                "execution_plan_schema_version": 1,
+                "execution_plan_schema_version": self._owner_plan.schema_version,
             }
         )
         return result

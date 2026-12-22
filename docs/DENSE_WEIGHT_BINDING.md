@@ -13,7 +13,10 @@ attention provider. Declaration alone is not consent for public serving.
 
 The shared planner validates coverage, semantic geometry, physical shapes and
 roles, quant companions and explicit tied-head ownership. Legacy plans serialize
-byte-for-byte as v1. Only renamed plans serialize as v2; the loader reconstructs
+byte-for-byte as v1. Custom binding declarations serialize as v2 even when a
+particular config retains identity names. An untrusted snapshot cannot remove
+the mapping and downgrade to v1: the loader checks the actual checkpoint adapter.
+For v2 the loader reconstructs
 the full plan against the checkpoint's actual config and registered adapter
 before payload access. An edited same-shape gate/up map is rejected. A trusted
 adapter could still declare an incorrect upstream tensor with the same shape:

@@ -205,8 +205,9 @@ class MultiDtypeWeightStore:
     def load_packed_int4_checkpoint(self, checkpoint, *, layout, group_size,
                                     manifest=None):
         """Decode a preflighted AWQ/GPTQ checkpoint into the dense CPU arena."""
-        if self.plan.source_names:
+        if self.plan.schema_version==2:
             raise ValueError("packed-int4 source remapping needs an explicit packed layout declaration")
+        self.plan.verify_checkpoint_binding(checkpoint)
         from .packed_quant import decode_packed_int4, validate_packed_int4_checkpoint
 
         manifest = manifest or validate_packed_int4_checkpoint(
