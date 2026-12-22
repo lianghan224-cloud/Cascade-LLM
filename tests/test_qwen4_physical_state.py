@@ -22,6 +22,66 @@ def fill(p,lease,start,stop,off=0):
 
 
 class PhysicalStates(unittest.TestCase):
+    def test_ragged_group_physical_pages_and_state_publish(self):
+        c=StateCoordinator([StateSpec("physical_pages",per_unit=1,unit_tokens=2)],
+                           {"physical_pages":12})
+        p=pool(12)
+        leases=[c.reserve(i,6) for i in range(3)]
+        batch,_=c.begin_batch(zip(leases,(0,0,0),(1,3,5)))
+        group=p.begin_batch(batch)
+        with self.assertRaises(RuntimeError):
+            group.transactions[0].mark_submitted()
+        c.mark_batch_submitted(batch);group.mark_submitted()
+        for i,tx in enumerate(group.transactions):
+            for layer in (1,3):
+                k=data(tx.step.start,tx.step.stop,i*100+layer)
+                tx.append(layer,k,k+50)
+                self.assertTrue(torch.equal(tx.read(layer)[0],k))
+        waits=[]
+        c.publish_batch(batch,(1,2,3),wait=lambda:group.commit(lambda:waits.append(True)))
+        self.assertEqual(waits,[True])
+        self.assertEqual([c.position(l) for l in leases],[1,3,5])
+        self.assertEqual(p.snapshot()["allocated_pages"],6)
+        for lease in leases:
+            p.validate_release(lease);c.validate_release(lease)
+            p.release(lease);c.release(lease)
+        self.assertEqual(p.snapshot()["allocated_pages"],0)
+        self.assertEqual(c.snapshot()["owners"],0)
+
+    def test_ragged_group_capacity_and_fence_fail_closed(self):
+        c=StateCoordinator([StateSpec("physical_pages",per_unit=1,unit_tokens=2)],
+                           {"physical_pages":12})
+        leases=[c.reserve(i,6) for i in range(3)]
+        batch,_=c.begin_batch(zip(leases,(0,0,0),(1,3,5)))
+        p=pool(5)
+        with self.assertRaises(BufferError):
+            p.begin_batch(batch)
+        self.assertEqual(p.snapshot()["allocated_pages"],0)
+        self.assertEqual(p.snapshot()["pending"],0)
+        c.abort_batch_staged(batch)
+        p=pool(6)
+        batch,_=c.begin_batch(zip(leases,(0,0,0),(1,3,5)))
+        group=p.begin_batch(batch)
+        group.abort();c.abort_batch_staged(batch)
+        self.assertEqual(p.snapshot()["allocated_pages"],0)
+        batch,_=c.begin_batch(zip(leases,(0,0,0),(1,3,5)))
+        group=p.begin_batch(batch); c.mark_batch_submitted(batch);group.mark_submitted()
+        for tx in group.transactions:
+            for layer in (1,3):
+                k=data(tx.step.start,tx.step.stop,layer)
+                tx.append(layer,k,k)
+        def fail():
+            raise TimeoutError("batch fence")
+        with self.assertRaises(TimeoutError):
+            c.publish_batch(batch,(None,)*3,wait=lambda:group.commit(fail))
+        self.assertEqual(set(p.snapshot()["quarantined"]),{0,1,2})
+        self.assertEqual(set(c.snapshot()["quarantined"]),{0,1,2})
+        self.assertEqual(p.snapshot()["allocated_pages"],6)
+        for lease in leases:
+            with self.assertRaises(RuntimeError):
+                p.release(lease)
+
+
     def test_noncontiguous_absolute_reads_and_two_live_owners(self):
         p=pool()
         a,b=Lease(4,1),Lease(8,2)

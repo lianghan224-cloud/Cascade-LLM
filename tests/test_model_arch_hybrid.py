@@ -13,6 +13,59 @@ from layer_streaming.qwen4_state_adapter import Qwen4ResearchCPU, qwen4_cpu_stat
 from layer_streaming.qwen4_text_cpu import qwen4_text_logits_cpu
 
 
+class SharedBatchStateTransactionTest(unittest.TestCase):
+    def coordinator(self):
+        return StateCoordinator((StateSpec("pages", per_unit=1, unit_tokens=4),),
+                                {"pages": 12})
+
+    def test_atomic_ragged_batch_commit_and_next_step(self):
+        c = self.coordinator()
+        leases = [c.reserve(i, 8) for i in range(5)]
+        batch, old = c.begin_batch((lease, 0, i+1) for i, lease in enumerate(leases))
+        self.assertEqual(old, (None,)*5)
+        with self.assertRaisesRegex(ValueError, "batch owner"):
+            c.mark_submitted(batch.steps[0])
+        c.mark_batch_submitted(batch)
+        checked = []
+        def complete():
+            checked.append(tuple(c.position(lease) for lease in leases))
+            with self.assertRaises(RuntimeError):
+                c.release(leases[2])
+        c.publish_batch(batch, tuple(range(5)), wait=complete)
+        self.assertEqual(checked, [(0,)*5])
+        self.assertEqual([c.position(lease) for lease in leases], [1,2,3,4,5])
+        follow, prior = c.begin_batch((lease,i+1,1) for i, lease in enumerate(leases))
+        self.assertEqual(prior, tuple(range(5)))
+        c.abort_batch_staged(follow)
+        for lease in leases:
+            c.release(lease)
+        self.assertEqual(c.snapshot()["owners"], 0)
+        self.assertEqual(c.snapshot()["used"], {"pages": 0})
+
+    def test_invalid_group_is_all_or_none_and_fence_failure_quarantines_all(self):
+        c = self.coordinator()
+        a, b, d = (c.reserve(i, 8) for i in range(3))
+        for invalid in (((a,0,1),(b,1,1)), ((a,0,1),(a,0,2)),
+                        ((a,0,1),(d,0,9))):
+            with self.assertRaises(ValueError):
+                c.begin_batch(invalid)
+        batch, _ = c.begin_batch(((a,0,1),(b,0,2),(d,0,3)))
+        c.mark_batch_submitted(batch)
+        with self.assertRaises(RuntimeError):
+            c.abort_batch_staged(batch)
+        def fail():
+            raise RuntimeError("completion missing")
+        with self.assertRaisesRegex(RuntimeError, "completion missing"):
+            c.publish_batch(batch, (object(),object(),object()), wait=fail)
+        self.assertEqual(set(c.snapshot()["quarantined"]), {0,1,2})
+        self.assertEqual(c.snapshot()["used"], {"pages": 6})
+        for lease in (a,b,d):
+            with self.assertRaises(RuntimeError):
+                c.release(lease)
+        with self.assertRaises(RuntimeError):
+            c.reserve(4,1)
+
+
 class StateAccountingTest(unittest.TestCase):
     def setUp(self):
         self.co = StateCoordinator((StateSpec("pages", per_unit=1, unit_tokens=4),
