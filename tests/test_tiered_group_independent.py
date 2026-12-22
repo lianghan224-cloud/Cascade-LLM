@@ -252,4 +252,3 @@ class IndependentTieredRagged(unittest.TestCase):
                     self.assertEqual((summary['failed_calls'],summary['total_calls']),(1,1))
                 finally:r.close()
                 self.assertEqual(r.page_pool.allocated_pages,0)
-
