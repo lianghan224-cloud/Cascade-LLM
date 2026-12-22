@@ -191,6 +191,9 @@ class Llama31DecodeExecutor:
         rotary.original_inv_freq = rotary.inv_freq
         return rotary
 
+    def set_weight_consumer_observer(self, observer):
+        self._weight_consumer_observer = observer
+
     def set_linear_contract(self, callback):
         self._linear_contract = callback
 
@@ -233,12 +236,21 @@ class Llama31DecodeExecutor:
             # The current streaming slot holds the weights for all these calls.
             if hidden_states.ndim != 3 or hidden_states.shape[:2] != (1, sum(lengths)):
                 raise ValueError("request-wise GEMM needs packed ragged activations")
-            output = torch.cat(
-                [execute(chunk) for chunk in hidden_states.split(lengths, dim=-2)],
-                dim=-2,
-            )
+            observer = getattr(self, "_weight_consumer_observer", None)
+            chunks = hidden_states.split(lengths, dim=-2)
+            outputs = []
+            for i, chunk in enumerate(chunks):
+                outputs.append(execute(chunk))
+                if observer is not None:
+                    observer(key, (cache.states[i].request_id,), chunk.numel() // chunk.shape[-1])
+            output = torch.cat(outputs, dim=-2)
         else:
             output = execute(hidden_states)
+            observer = getattr(self, "_weight_consumer_observer", None)
+            if observer is not None:
+                base = getattr(cache, "cache", cache)
+                states = getattr(base, "states", ()) or ((base.state,) if hasattr(base, "state") else ())
+                observer(key, tuple(s.request_id for s in states), hidden_states.numel() // hidden_states.shape[-1])
         if self.linear_profile_callback is not None:
             self.linear_profile_callback("end", key)
         if self.linear_trace_callback is not None:

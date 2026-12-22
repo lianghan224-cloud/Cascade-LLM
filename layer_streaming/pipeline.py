@@ -311,11 +311,8 @@ class H2DScheduler:
                 )
             except BaseException as error:
                 job.cancel.set()
-                if lease is not None:
-                    try:
-                        self.free_slot_queue.put_nowait(lease)
-                    except queue.Full:
-                        pass
+                # Submission may have written partial payload. Never return the old
+                # lease: its fence predates this failed copy. Close drains or quarantines.
                 try:
                     self._publish(
                         PipelineFailure(job, "h2d_scheduler", error),
@@ -531,4 +528,6 @@ class PipelineRuntimeCore:
         self.stop_event.set()
         self.producer.close()
         self.scheduler.close()
+        if self.producer.thread.is_alive() or self.scheduler.thread.is_alive():
+            raise PipelineError("transfer worker still live; close must be retried")
         self._closed = True

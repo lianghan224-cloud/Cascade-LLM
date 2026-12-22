@@ -52,6 +52,7 @@ class MultiDtypeWeightStore:
         staging_slot_count=None,
     ):
         self.plan = plan
+        self.load_generation = 0
         self.mode = MultiDtypeStoreMode(mode)
         self.staging_slot_count = int(
             staging_slot_count
@@ -200,6 +201,7 @@ class MultiDtypeWeightStore:
             # Loaded bytes are not externally visible as a valid store.
             self.close()
             raise
+        self.load_generation += 1
         return manifest
 
     def load_packed_int4_checkpoint(self, checkpoint, *, layout, group_size,
@@ -242,6 +244,7 @@ class MultiDtypeWeightStore:
         except BaseException:
             self.close()
             raise
+        self.load_generation += 1
         return manifest
 
     def stage_unit(self, unit, staging_slot_index):

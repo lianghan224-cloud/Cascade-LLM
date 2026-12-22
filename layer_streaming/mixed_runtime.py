@@ -1,5 +1,6 @@
 """Generic byte-slot runtime for dense, INT8, and packed INT4 weights."""
 
+import uuid
 import threading
 import time
 
@@ -14,6 +15,7 @@ from .pipeline import (
 )
 from .placement import build_static_transformer_placement
 from .specs import DTYPE_BYTES
+from .transfer_accounting import WeightTransferLedger
 from .timeline import analyze_copy_compute_timeline
 
 
@@ -27,6 +29,8 @@ _TORCH_DTYPES = {
 
 _STREAM_POOL_LOCK = threading.Lock()
 _STREAM_PAIRS = {}
+# Failed shutdown retains the last owner; close() can retry, or restart the process.
+_QUARANTINED_WEIGHT_RUNTIMES = {}
 
 
 def _shared_stream_pair(device):
@@ -371,6 +375,17 @@ class MixedDtypeRuntime:
         self._used_stage_event_keys = set()
         self.last_profile = None
         self._closed = False
+        self._step_lock = threading.Lock()
+        self._closing = False
+        self._transfer_ledger = None
+        self._transfer_failure = None
+        self._capture_transfers = False
+        self._transfer_sink = None
+        self._capture_errors = 0
+        self._runtime_identity = uuid.uuid4().hex
+        self._weight_generation = getattr(store, "load_generation", 0)
+        self._completed_work_items = self._completed_payload = self._completed_copies = 0
+        self._last_transfer = None
         self.pipeline = PipelineRuntimeCore(
             plan=plan,
             store=store,
@@ -574,6 +589,16 @@ class MixedDtypeRuntime:
         index = prepared.index
         unit = prepared.unit
         slot = self.transfer_slots[lease.slot_index]
+        if torch.is_tensor(prepared.source):
+            if (prepared.source.dtype != torch.uint8 or prepared.source.ndim != 1 or
+                    prepared.source.numel() != unit.transfer_bytes):
+                raise ValueError("staged streamed payload does not match planned byte extent")
+        else:
+            planned = tuple((t.device_offset, t.storage_bytes) for t in unit.tensors)
+            supplied = tuple((off, v.numel()) for off,v in prepared.source)
+            if supplied != planned or any(v.dtype != torch.uint8 or v.ndim != 1 for _,v in prepared.source):
+                raise ValueError("direct streamed pieces do not match planned byte ranges")
+        entry = self._transfer_ledger.start(unit, lease, prepared.source)
         with torch.cuda.device(self.device):
             if lease.reuse_event is not None:
                 self.copy_stream.wait_event(lease.reuse_event)
@@ -586,17 +611,22 @@ class MixedDtypeRuntime:
                     slot[: unit.transfer_bytes].copy_(
                         prepared.source, non_blocking=True
                     )
+                    entry.commands += 1
+                    entry.bytes += prepared.source.numel() * prepared.source.element_size()
                 else:
                     for offset, source in prepared.source:
                         slot[offset : offset + source.numel()].copy_(
                             source, non_blocking=True
                         )
+                        entry.commands += 1
+                        entry.bytes += source.numel() * source.element_size()
                 if self.profile:
                     self._timing_events["copy_end"][index].record(
                         self.copy_stream
                     )
                 ready = self.ready_events[index]
                 ready.record(self.copy_stream)
+                self._transfer_ledger.submitted(entry, ready)
         return ready
 
     def register_grouped_linear_events(self, names):
@@ -621,6 +651,26 @@ class MixedDtypeRuntime:
             ).view(spec.storage_shape)
         return result
 
+    def enable_transfer_capture(self, enabled=True, *, sink=None):
+        """Enable per-physical-GEMM evidence; payload counters are always on."""
+        if type(enabled) is not bool or self._step_lock.locked():
+            raise ValueError("transfer capture must change between work items")
+        if sink is not None and (not enabled or not callable(sink)):
+            raise ValueError("transfer sink must be callable while capture is enabled")
+        self._transfer_sink = sink
+        self._capture_transfers = enabled
+
+    def transfer_stats(self):
+        ledger = self._transfer_ledger
+        return dict(scope="streamed_transformer_units_only", physical_pcie_bytes=None,
+                    cumulative_completed_copy_payload_bytes=self._completed_payload,
+                    cumulative_completed_copy_commands=self._completed_copies,
+                    completed_work_items=self._completed_work_items, capture_errors=self._capture_errors,
+                    failed_or_quarantined=self._transfer_failure is not None,
+                    owned_transfer_slots_live=0 if ledger is None else len(ledger.slots),
+                    unproved_transfer_slots=0 if ledger is None or self._transfer_failure is None else len(ledger.slots),
+                    last_work_item=self._last_transfer)
+
     def _consume(self, ready, compute_unit, state):
         index = ready.index
         unit = ready.unit
@@ -639,7 +689,14 @@ class MixedDtypeRuntime:
                     self.backend_names,
                     dequant_events=self._dequant_events, phase_plan=self.backend_phase_plan,
                 )
-                state = compute_unit(unit, views, state)
+                hook = getattr(compute_unit, "set_weight_consumer_observer", None)
+                if hook is not None and self._capture_transfers and self._transfer_ledger.request_ids:
+                    hook(lambda name, owners, m: self._transfer_ledger.gemm(unit.unit_id, name, owners, m))
+                try:
+                    state = compute_unit(unit, views, state)
+                finally:
+                    if hook is not None:
+                        hook(None)
                 self.used_backends.update(views.used_backends)
                 self.used_providers.update(views.used_providers)
                 self._used_dequant_events.extend(views.used_dequant_events)
@@ -650,6 +707,7 @@ class MixedDtypeRuntime:
                     )
                 free = self.free_events[index]
                 free.record(self.compute_stream)
+        self._transfer_ledger.consumed(unit.unit_id, ready.ready_event, free)
         return state, free
 
     def _consume_resident(self, unit, compute_unit, state):
@@ -675,6 +733,29 @@ class MixedDtypeRuntime:
         return self.run_units(compute_unit, state)
 
     def run_units(self, compute_unit, state, units=None):
+        if self._closed:
+            raise RuntimeError("runtime is closed")
+        if units is not None:
+            units = tuple(units)
+            known = {u.unit_id for u in self.plan.units}
+            if len({u.unit_id for u in units}) != len(units) or any(u.unit_id not in known for u in units):
+                raise ValueError("runtime work units must be unique planned units")
+            if not units:
+                return state
+        if not self._step_lock.acquire(blocking=False):
+            raise RuntimeError("concurrent weight transfer work item")
+        try:
+            if self._closing or self._transfer_failure is not None:
+                raise RuntimeError("weight transfer runtime quarantined; close or restart")
+            return self._run_units(compute_unit, state, units)
+        except BaseException as exc:
+            if self._transfer_ledger is not None:
+                self._transfer_failure = type(exc).__name__
+            raise
+        finally:
+            self._step_lock.release()
+
+    def _run_units(self, compute_unit, state, units=None):
         if self._closed:
             raise RuntimeError("runtime is closed")
         if units is None:
@@ -730,6 +811,15 @@ class MixedDtypeRuntime:
                         self._used_stage_event_keys.add(key)
 
             compute_unit.set_stage_profiler(record_stage)
+        generation = getattr(self.store, "load_generation", 0)
+        if generation != self._weight_generation:
+            raise RuntimeError("weight store changed after runtime binding")
+        cache = getattr(compute_unit, "kv_cache", None)
+        base = getattr(cache, "cache", cache)
+        states = getattr(base, "states", ()) or ((base.state,) if hasattr(base, "state") else ())
+        owners = tuple(s.request_id for s in states) if self._capture_transfers else ()
+        self._transfer_ledger = WeightTransferLedger(streamed_units, self.device, generation,
+                                                     owners, detailed=self._capture_transfers)
         self.start_event.record(self.coordinator)
         self.copy_stream.wait_event(self.start_event)
         self.compute_stream.wait_event(self.start_event)
@@ -788,6 +878,26 @@ class MixedDtypeRuntime:
         if last_free is not None:
             self.coordinator.wait_event(last_free)
         self.coordinator.synchronize()
+        self._last_transfer = self._transfer_ledger.finish()
+        self._last_transfer.update(runtime_instance=self._runtime_identity,
+            resident_units=tuple(u.unit_id for u in resident_units),
+            store_mode=self.store.mode.value,
+            phase=getattr(getattr(base, "work_item_meta", None), "phase", None),
+            scope="streamed_transformer_units_only",
+            checked_physical_pcie=False)
+
+        if self._capture_transfers:
+            meta = getattr(base, "work_item_meta", None)
+            self._last_transfer["starts"] = getattr(meta,"starts",None)
+            if self._transfer_sink is not None:
+                try:
+                    self._transfer_sink(self._last_transfer)
+                except Exception:
+                    self._capture_errors += 1  # Completed model work must never be replayed.
+        self._completed_work_items += 1
+        self._completed_payload += self._last_transfer["payload_bytes"]
+        self._completed_copies += self._last_transfer["commands"]
+        self._transfer_ledger = None
         result = dict(self.pipeline.last_stats)
         result.update(self.store.profile_stats())
         result["wall_ms"] = (time.perf_counter() - started) * 1000.0
@@ -961,7 +1071,24 @@ class MixedDtypeRuntime:
     def close(self):
         if self._closed:
             return
-        self.pipeline.close()
+        if not self._step_lock.acquire(blocking=False):
+            raise RuntimeError("cannot close runtime during active weight step")
+        try:
+            self._closing = True
+            self.pipeline.close()
+            if self._transfer_failure is not None:
+                self.copy_stream.synchronize()
+                self.compute_stream.synchronize()
+        except BaseException:
+            # Outer ExitStack may close the resident and store even if this fails.
+            # Keep the original buffer objects, not only their mutable containers.
+            _QUARANTINED_WEIGHT_RUNTIMES[id(self)] = (self, getattr(self.resident, "arena", None),
+                tuple(getattr(self.store, "staging_slots", ())), tuple(getattr(self.store, "regions", {}).values()))
+            raise
+        finally:
+            self._step_lock.release()
+        _QUARANTINED_WEIGHT_RUNTIMES.pop(id(self), None)
+        self._transfer_ledger = None
         self.transfer_slots = []
         self.workspace_slots = []
         self.ready_events = []

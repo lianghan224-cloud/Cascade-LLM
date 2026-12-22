@@ -67,6 +67,7 @@ class BatchWorkItemTest(unittest.TestCase):
         cache.states = tuple(SimpleNamespace(request_id=index + 10) for index in range(batch_size))
         if kind is RaggedBatchKVCache:
             cache.query_lengths = None
+            cache.work_item_meta = None
         return cache
 
     def test_fixed_and_ragged_batches_use_one_runtime_call(self):
