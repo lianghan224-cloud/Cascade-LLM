@@ -1110,6 +1110,15 @@
     "tests/test_docker_source_integrity.py": {
       "executable": false
     },
+    "tests/test_dynamic_group_independent.py": {
+      "executable": false
+    },
+    "tests/test_dynamic_varlen_independent.py": {
+      "executable": false
+    },
+    "tests/test_dynamic_varlen_route_independent.py": {
+      "executable": false
+    },
     "tests/test_engine_resources.py": {
       "executable": false
     },
@@ -1360,6 +1369,9 @@
       "executable": false
     },
     "tests/test_parallel_grid.py": {
+      "executable": false
+    },
+    "tests/test_parametric_host_execution_chain.py": {
       "executable": false
     },
     "tests/test_phase2_adapter_config_contract.py": {

@@ -81,7 +81,8 @@
       "test_qwen4_streaming",
       "test_qwen4_streaming_binding",
       "test_qwen4_artifact_gates",
-      "test_benchmark_request_lifecycle"
+      "test_benchmark_request_lifecycle",
+      "test_dynamic_group_independent"
     ],
     "model_compat": [
       "test_registered_family_semantics",
@@ -126,7 +127,10 @@
       "test_generation_session",
       "test_native_varlen_research",
       "test_native_dynamic_service",
-      "test_native_b2_offline"
+      "test_native_b2_offline",
+      "test_dynamic_varlen_independent",
+      "test_dynamic_varlen_route_independent",
+      "test_parametric_host_execution_chain"
     ]
   },
   "method_allowlists": {
@@ -299,6 +303,12 @@
       ],
       "test_benchmark_request_lifecycle": [
         "BenchmarkRequestLifecycleTest.test_synthetic_tokens_run_as_one_session_and_release_request"
+      ],
+      "test_dynamic_group_independent": [
+        "GroupIndependent.test_group_wait_holds_every_owner_and_advances_once",
+        "GroupIndependent.test_failed_joint_fence_retains_all_members_no_new_reservations",
+        "GroupIndependent.test_failed_staging_group_does_not_leave_new_physical_owner",
+        "GroupIndependent.test_failed_third_staging_preserves_existing_history_at_same_generation"
       ]
     },
     "backend_plan": {
@@ -412,6 +422,22 @@
         "ScheduleTests.test_legacy_scheduler_still_batches_prefills",
         "PackTests.test_unequal_cross_page_bits_and_empty_slot_echo",
         "CLIPlanTests.test_exact_cli_plan_tuples_and_negative_options"
+      ],
+      "test_dynamic_varlen_independent": [
+        "DynamicPackIndependent.test_ragged_n1_n3_n5_n7_n9_numerics_vs_independent_fp64",
+        "DynamicPackIndependent.test_actual_payload_not_padding_and_one_byte_budget_boundary",
+        "DynamicPackIndependent.test_legacy_shape_keeps_byte_for_byte_operand_parity",
+        "DynamicPackIndependent.test_metadata_mutations_reject_before_native_execution",
+        "DynamicPackIndependent.test_geometry_row_cap_and_context_rejections"
+      ],
+      "test_dynamic_varlen_route_independent": [
+        "DynamicRoutingIndependent.test_real_dispatcher_selected_width_not_just_printed_or_split",
+        "DynamicRoutingIndependent.test_failed_op_propagates_no_second_op_or_gather",
+        "DynamicRoutingIndependent.test_binding_vs_qualification_vs_schedule_are_separate"
+      ],
+      "test_parametric_host_execution_chain": [
+        "TinyHostChain.test_real_n3_n5_n7_n9_then_cancel_join_and_owner_release",
+        "TinyHostChain.test_injected_post_forward_failure_does_not_replay_finished_work"
       ]
     }
   },
