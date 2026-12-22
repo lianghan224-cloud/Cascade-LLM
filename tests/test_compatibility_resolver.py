@@ -82,6 +82,25 @@ class CompatibilityResolverTest(unittest.TestCase):
                                        RuntimeFeatureProfile.from_dict(legacy), request())
         self.assertFalse(result.supported)
 
+    def test_backend_alias_resolves_only_unique_loaded_provider(self):
+        from dataclasses import replace
+        old=self.registry.get("cutlass_w8a16_sm86_abi2")
+        alternative=replace(old,provider_name="alternative_sm86_abi3",provider_abi=3,provider_version="3")
+        self.registry.register(alternative)
+        hardware=fake_hardware_profile("sm86")
+        base=runtime("sm86",True,(2,3))
+        first=self.resolver.resolve(hardware,base,request())
+        self.assertTrue(first.supported)
+        self.assertEqual(first.provider_name,old.provider_name)
+        both=replace(base,loaded_provider_bindings=base.loaded_provider_bindings+(
+            (alternative.provider_name,alternative.backend_name,3,"sm86"),))
+        result=self.resolver.resolve(hardware,both,request())
+        self.assertFalse(result.supported)
+        self.assertIn("ambiguous",result.reasons[0])
+        exact=self.resolver.resolve(hardware,both,request(backend=alternative.provider_name))
+        self.assertTrue(exact.supported)
+        self.assertEqual(exact.provider_name,alternative.provider_name)
+
     def test_future_architectures_are_declared_but_unavailable(self):
         for architecture in ("sm80", "sm89", "sm90"):
             decision = self.resolver.resolve(

@@ -48,6 +48,21 @@ class CompatibilityResolver:
                 warnings=(),
                 explicit_fallback_available=self._fallback_available(request),
             )
+        exact = tuple(c for c in matching_arch if c.provider_name == request.backend_requested)
+        if exact:
+            matching_arch = exact
+        if len(matching_arch) > 1:
+            available = tuple(c for c in matching_arch if not c.requires_extension or
+                              (c.provider_name, c.backend_name, c.provider_abi,
+                               hardware.architecture) in runtime.loaded_provider_bindings)
+            if len(available) != 1:
+                return CompatibilityDecision(
+                    supported=False, provider_name=None, status="unsupported",
+                    reasons=("ambiguous or unavailable provider binding; select exact provider: "
+                             + ", ".join(c.provider_name for c in matching_arch),),
+                    warnings=(), explicit_fallback_available=self._fallback_available(request),
+                )
+            matching_arch = available
         capability = matching_arch[0]
         reasons = []
         warnings = []
