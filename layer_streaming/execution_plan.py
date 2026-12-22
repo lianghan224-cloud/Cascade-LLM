@@ -11,6 +11,7 @@ from .specs import DTYPE_BYTES, WeightSpec, align_up
 
 
 EXECUTION_PLAN_SCHEMA_VERSION = 1
+MAPPED_EXECUTION_PLAN_SCHEMA_VERSION = 2
 
 
 def storage_region_name(spec):
@@ -188,9 +189,9 @@ class ExecutionPlan:
     workspace_bytes: int
     vocab: VocabPlacement
     slot_count: int = 2
-    source_names: Mapping[str,str] = field(default_factory=dict)
+    source_names: Mapping[str,str] = field(default_factory=dict, metadata={"since_execution_plan_schema": MAPPED_EXECUTION_PLAN_SCHEMA_VERSION})
 
-    source_policy: str | None = None
+    source_policy: str | None = field(default=None, metadata={"since_execution_plan_schema": MAPPED_EXECUTION_PLAN_SCHEMA_VERSION})
 
     def __post_init__(self):
         if not isinstance(self.source_names,Mapping): raise ValueError("invalid checkpoint source mapping")
@@ -205,7 +206,7 @@ class ExecutionPlan:
 
     @property
     def schema_version(self):
-        return 2 if self.source_policy is not None else EXECUTION_PLAN_SCHEMA_VERSION
+        return MAPPED_EXECUTION_PLAN_SCHEMA_VERSION if self.source_policy is not None else EXECUTION_PLAN_SCHEMA_VERSION
 
     def source_name(self,logical):
         if logical not in self.weights: raise KeyError(logical)
