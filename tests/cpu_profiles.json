@@ -94,6 +94,10 @@
       "test_batch_service_plan",
       "test_serve_entry"
     ],
+    "generic_v13": [
+      "test_generic_decode_entry",
+      "test_generic_decode_route"
+    ],
     "backend_optimization": [
       "test_qwen4_transfer_ledger",
       "test_qwen4_fixed_head",

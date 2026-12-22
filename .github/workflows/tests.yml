@@ -40,3 +40,4 @@ jobs:
           python tools/run_cpu_profile.py --profile backend_plan --output /tmp/cascade-ci-backend-plan
           python tools/run_cpu_profile.py --profile model_compat --output /tmp/cascade-ci-model-compat
           python tools/run_cpu_profile.py --profile backend_optimization --output /tmp/cascade-ci-backend-optimization
+          python tools/run_cpu_profile.py --profile generic_v13 --output /tmp/cascade-ci-generic-v13
