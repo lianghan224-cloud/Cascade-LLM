@@ -237,3 +237,73 @@ class Flash2PagedBF16Research(Flash2PagedBF16):
         return replace(super().capability(),page_sizes=(self.plan.page_size,),head_dims=(d,),
                        supports_mha=h==k,supports_mqa=h>k==1,supports_gqa=h>k>1,
                        supports_ragged_batch=self.plan.max_batch_requests>1)
+    @property
+    def admission(self):
+        """Bind physical research limits at the runtime boundary, not only launch."""
+        return self
+
+    def validate_runtime(self, runtime, allow_reference=False):
+        from ...kv_policy import KVStoragePolicy, KVAccuracy, KVSelectionPolicy, KVReusePolicy
+        plan=self.plan
+        policy=runtime.policy
+        bound(policy.attention_backend==self.name
+              and runtime.dispatcher.prefill_provider_name==self.name
+              and runtime.dispatcher.attention_backend is self and not allow_reference
+              and policy.storage==KVStoragePolicy.GPU and policy.accuracy==KVAccuracy.EXACT
+              and policy.selection==KVSelectionPolicy.DENSE and policy.reuse==KVReusePolicy.REQUEST_ONLY
+              and runtime.dtype==torch.bfloat16
+              and (runtime.num_query_heads,runtime.num_kv_heads,runtime.head_dim)==plan.geometry
+              and runtime.page_size==plan.page_size,
+              "direct FA2 research requires exact bound runtime and explicit same provider phases")
+        self._check_device(runtime.device)
+        # Verify the real registered operator before allocating a physical pool.
+        flash2_kernel()
+
+    def validate_page_capacity(self,count,reserved):
+        from .flash2_physical import INT32
+        k,d=self.plan.geometry[1:]
+        bound(type(count) is int and type(reserved) is int and 0<=reserved<count
+              and count*k*self.plan.page_size*d<=INT32,
+              "direct FA2 physical page pool exceeds index/span bound")
+
+    def validate_request_length(self,length):
+        bound(type(length) is int and 1<=length<=self.plan.max_visible_length,
+              "direct FA2 request reserve exceeds explicit context")
+
+    def admit_append(self,requests,query_lengths):
+        plan=self.plan
+        n=len(requests)
+        bound(1<=n<=plan.max_batch_requests and len(query_lengths)==n
+              and len({r.request_id for r in requests})==n,
+              "direct FA2 append width or owner invalid")
+        for state,q in zip(requests,query_lengths):
+            pending=state.pending_append
+            start=state.sequence_length if pending is None else pending.start
+            bound(type(q) is int and 1<=q<=plan.max_query_tokens
+                  and type(start) is int and start>=0
+                  and (pending is None or pending.token_count==q)
+                  and start+q<=plan.max_visible_length,
+                  "direct FA2 append exceeds query/context bound")
+
+    def admit_stream(self,device):
+        self._check_device(device)
+        with torch.cuda.device(device):
+            bound(not torch.cuda.is_current_stream_capturing(),
+                  "direct FA2 CUDA Graph capture not supported")
+
+    def admit_attention(self,batch,query,device,causal,return_logsumexp,workload,page_count):
+        plan=self.plan
+        n=batch.batch_size
+        q,s=batch.host_query_lengths,batch.host_sequence_lengths
+        bound(type(n) is int and 1<=n<=plan.max_batch_requests
+              and type(q) is tuple and type(s) is tuple and len(q)==len(s)==n
+              and all(type(x) is int and x>0 for x in (*q,*s))
+              and all(x<=y for x,y in zip(q,s))
+              and causal is True and return_logsumexp is False
+              and workload in self.workload_kinds
+              and (workload!="decode" or (q==(1,)*n and min(s)>=2))
+              and query.shape==(sum(q),plan.geometry[0],plan.geometry[2])
+              and query.dtype==torch.bfloat16 and query.device==device,
+              "direct FA2 invalid owner, workload, or query before selection")
+        self.validate_page_capacity(page_count,0)
+        self._check_dimensions(n,max(s),max(q),plan.geometry,plan.page_size)
