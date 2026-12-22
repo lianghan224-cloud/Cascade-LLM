@@ -13,7 +13,7 @@ CHECKSUMS = ("SOURCE_SHA256SUMS", "TEST_SHA256SUMS")
 LAYOUT = "DOCKER_SOURCE_LAYOUT.json"
 SEAL_FILES = (*CHECKSUMS, LAYOUT)
 SOURCE_DIRS = frozenset((".github", "benchmarks", "configs", "deployment",
-                        "docker", "layer_streaming", "providers", "scripts", "tools"))
+                        "docker", "layer_streaming", "providers", "requirements", "scripts", "tools"))
 SOURCE_FILES = frozenset((".dockerignore", ".env.example", "README.md",
                          "compose.dev.yaml", "compose.yaml", "pyproject.toml",
                          "requirements.cpu.lock", "requirements.lock"))

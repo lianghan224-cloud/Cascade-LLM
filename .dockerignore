@@ -8,6 +8,8 @@
 !pyproject.toml
 !requirements.cpu.lock
 !requirements.lock
+!requirements
+!requirements/**
 !SOURCE_SHA256SUMS
 !TEST_SHA256SUMS
 !DOCKER_SOURCE_LAYOUT.json
