@@ -144,6 +144,14 @@ def _check_returned_path(row, route, phase, provider):
         if leaf != provider or width != 1:
             raise ValueError('unexpected G1 Prefill implementation or width')
         return
+    from layer_streaming.attention.paged.native_varlen_research import NAME as DYNAMIC, TICK
+    if route == DYNAMIC:
+        from layer_streaming.attention.paged.native_flash_sdpa_b2 import VARLEN_OP
+        if (type(row.get("attention_batch_size")) is not int or row["attention_batch_size"]!=width
+                or type(row.get("attention_operator_calls")) is not int or row["attention_operator_calls"]!=1
+                or (leaf,row.get("native_tick"),row.get("native_op"))!=(DYNAMIC,TICK,VARLEN_OP)):
+            raise ValueError("wrong dynamic physical leaf, width, operator, or call count")
+        return
     from layer_streaming.attention.paged.native_flash_sdpa import (
         NATIVE_FLASH_SDPA_DECODE, NATIVE_FLASH_SDPA_DECODE_2K, NATIVE_FLASH_SDPA_MHA_DECODE, OP_NAME)
     from layer_streaming.attention.paged.native_flash_sdpa_b2 import NAME as B2, VARLEN_OP
@@ -165,14 +173,15 @@ def _check_returned_path(row, route, phase, provider):
         raise ValueError('unexpected physical decode provider, operator or call count')
 
 
-def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=None, scheduled_widths=None):
+def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=None, scheduled_widths=None, dynamic=False):
     """Reconcile successful dispatch with independent completed calls, by phase."""
     from collections import Counter
     ledger = stats.get('actual_attention_execution_summary')
     routing = stats.get('provider_routing_summary')
     if not all(isinstance(x, dict) and x.get('schema_version') == 2 for x in (ledger, routing)):
         raise ValueError('missing or legacy actual provider ledger')
-    if route not in {B2_SHORT, *(spec[1] for spec in PROFILES.values())}:
+    from layer_streaming.attention.paged.native_varlen_research import NAME as DYNAMIC
+    if (route!=DYNAMIC if dynamic else route not in {B2_SHORT, *(spec[1] for spec in PROFILES.values())}):
         raise ValueError('not a bound G1 Native replay profile')
     if any(ledger.get(k) != 0 for k in ('fallback_calls', 'failed_calls', 'pending_calls', 'unresolved_error_calls')):
         raise ValueError('fallback, failure or completion uncertainty in actual attention')
@@ -250,6 +259,58 @@ def load_reference(path, *, model, prompts, count, identity, attention, vocab_si
     return ref,sha256(path)
 
 
+def produce_hf_reference(a, checkpoint, identity, prompts, count, *, research_ident=None, original_stamps=None, stamps=None):
+    """Shared independent HF producer for fixed and parameterized qualification."""
+    import torch
+    from tools.qwen4_artifact_identity import checkpoint_identity
+    # Independent Transformers CPU, never imports Cascade model math.
+    import transformers
+    from transformers import AutoModelForCausalLM
+    ref_device='cuda:0' if a.reference_gpu else 'cpu'
+    hf=AutoModelForCausalLM.from_pretrained(checkpoint,local_files_only=True,
+                  torch_dtype=torch.bfloat16,attn_implementation=a.reference_attn,device_map=ref_device).eval()
+    refs=[]
+    witness={}
+    if research_ident is not None:
+        import inspect
+        from tools.qualify_generic_decode import digest
+        if getattr(hf.config,'_attn_implementation',None)!='sdpa' or next(hf.parameters()).dtype!=torch.bfloat16:
+            raise ValueError('actual HF implementation or dtype was not intended')
+        witness={'identity':research_ident,'hf_class':type(hf).__name__,
+                 'hf_source_sha256':digest(Path(inspect.getfile(type(hf)))),'ops':[]}
+
+    with torch.inference_mode():
+        for ids in prompts:
+            seq=torch.tensor([ids],dtype=torch.long,device=ref_device)
+            rows=[]; tokens=[]; past=None; sample_ops=[]
+            from contextlib import nullcontext
+            for _ in range(count):
+                profile=(torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU])
+                         if research_ident is not None else nullcontext())
+                with profile as probe:
+                    out=hf(input_ids=seq,past_key_values=past,use_cache=True)
+                if research_ident is not None:
+                    sample_ops.append({event.key:event.count for event in probe.key_averages()
+                                      if event.key.startswith("aten::_scaled_dot_product")})
+                past=out.past_key_values
+                row=out.logits[0,-1].float().cpu()
+                rows.append(row)
+                token=int(row.argmax())
+                tokens.append(token)
+                seq=torch.tensor([[token]],dtype=torch.long,device=ref_device)
+            if research_ident is not None: witness['ops'].append(sample_ops)
+            refs.append({'token_ids':tokens,'logits':torch.stack(rows)})
+    if checkpoint_identity(checkpoint)!=identity:
+        raise ValueError('checkpoint changed during reference generation')
+    if research_ident is not None:
+        if original_stamps != stamps(): raise ValueError('checkpoint changed during HF execution')
+        check_hf_run(witness,research_ident,requests=len(prompts),steps=count,layers=hf.config.num_hidden_layers)
+    torch.save({'research_witness':witness,'producer':'transformers.independent_greedy','model':a.model,'checkpoint_identity':identity,
+                'recorded_steps':count,'dtype':'bfloat16','transformers':str(transformers.__version__),'prompts':prompts,'reference':refs,'device':ref_device,
+                'attn_implementation':a.reference_attn,'torch':str(torch.__version__)},a.output/'hf_reference.pt')
+    return ref_device
+
+
 def main(argv=None):
     a=parser().parse_args(argv)
     if a.reference_gpu and not a.reference_only:
@@ -311,51 +372,9 @@ def main(argv=None):
         return 0
     import torch
     if a.reference_only:
-        # Independent Transformers CPU, never imports Cascade model math.
-        import transformers
-        from transformers import AutoModelForCausalLM
-        ref_device='cuda:0' if a.reference_gpu else 'cpu'
-        hf=AutoModelForCausalLM.from_pretrained(checkpoint,local_files_only=True,
-                      torch_dtype=torch.bfloat16,attn_implementation=a.reference_attn,device_map=ref_device).eval()
-        refs=[]
-        witness={}
-        if research_ident is not None:
-            import inspect
-            from tools.qualify_generic_decode import digest
-            if getattr(hf.config,'_attn_implementation',None)!='sdpa' or next(hf.parameters()).dtype!=torch.bfloat16:
-                raise ValueError('actual HF implementation or dtype was not intended')
-            witness={'identity':research_ident,'hf_class':type(hf).__name__,
-                     'hf_source_sha256':digest(Path(inspect.getfile(type(hf)))),'ops':[]}
-
-        with torch.inference_mode():
-            for ids in prompts:
-                seq=torch.tensor([ids],dtype=torch.long,device=ref_device)
-                rows=[]; tokens=[]; past=None; sample_ops=[]
-                from contextlib import nullcontext
-                for _ in range(count):
-                    profile=(torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU])
-                             if research_ident is not None else nullcontext())
-                    with profile as probe:
-                        out=hf(input_ids=seq,past_key_values=past,use_cache=True)
-                    if research_ident is not None:
-                        sample_ops.append({event.key:event.count for event in probe.key_averages()
-                                          if event.key.startswith("aten::_scaled_dot_product")})
-                    past=out.past_key_values
-                    row=out.logits[0,-1].float().cpu()
-                    rows.append(row)
-                    token=int(row.argmax())
-                    tokens.append(token)
-                    seq=torch.tensor([[token]],dtype=torch.long,device=ref_device)
-                if research_ident is not None: witness['ops'].append(sample_ops)
-                refs.append({'token_ids':tokens,'logits':torch.stack(rows)})
-        if checkpoint_identity(checkpoint)!=identity:
-            raise ValueError('checkpoint changed during reference generation')
-        if research_ident is not None:
-            if original_stamps != stamps(): raise ValueError('checkpoint changed during HF execution')
-            check_hf_run(witness,research_ident,requests=len(prompts),steps=count,layers=hf.config.num_hidden_layers)
-        torch.save({'research_witness':witness,'producer':'transformers.independent_greedy','model':a.model,'checkpoint_identity':identity,
-                    'recorded_steps':count,'dtype':'bfloat16','transformers':str(transformers.__version__),'prompts':prompts,'reference':refs,'device':ref_device,
-                    'attn_implementation':a.reference_attn,'torch':str(torch.__version__)},a.output/'hf_reference.pt')
+        ref_device=produce_hf_reference(a,checkpoint,identity,prompts,count,research_ident=research_ident,
+                                        original_stamps=original_stamps if research_ident is not None else None,
+                                        stamps=stamps if research_ident is not None else None)
         receipt['numeric']='HF_INDEPENDENT_REFERENCE_ONLY'
         receipt['reference_device']=ref_device
         receipt['reference_attn']=a.reference_attn

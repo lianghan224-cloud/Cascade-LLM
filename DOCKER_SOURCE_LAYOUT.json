@@ -1320,6 +1320,12 @@
     "tests/test_native_route_ledger.py": {
       "executable": false
     },
+    "tests/test_native_varlen_http_loopback.py": {
+      "executable": false
+    },
+    "tests/test_native_varlen_replay_qualification.py": {
+      "executable": false
+    },
     "tests/test_native_varlen_research.py": {
       "executable": false
     },
@@ -1788,6 +1794,12 @@
     "tools/make_qwen4_research_fixture.py": {
       "executable": false
     },
+    "tools/native_varlen_evidence.py": {
+      "executable": false
+    },
+    "tools/native_varlen_http_capture.py": {
+      "executable": false
+    },
     "tools/plan_kv_exclusive_qualification.py": {
       "executable": false
     },
@@ -1846,6 +1858,9 @@
       "executable": false
     },
     "tools/qualify_llama_pp2_nccl.py": {
+      "executable": false
+    },
+    "tools/qualify_native_varlen.py": {
       "executable": false
     },
     "tools/qualify_paged_hardware.py": {

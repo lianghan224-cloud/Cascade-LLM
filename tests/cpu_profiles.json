@@ -134,7 +134,8 @@
       "test_dynamic_varlen_independent",
       "test_dynamic_varlen_route_independent",
       "test_parametric_host_execution_chain",
-      "test_typed_dense_weights"
+      "test_typed_dense_weights",
+      "test_native_varlen_replay_qualification"
     ],
     "tiered_research": [
       "test_tiered_dense_ragged_research",
@@ -476,6 +477,11 @@
         "TypedDenseWeightsTest.test_serialized_same_shape_swap_rejected_before_payload_read",
         "TypedDenseWeightsTest.test_schema_downgrade_cannot_bypass_registered_same_shape_permutation",
         "TypedDenseWeightsTest.test_unchanged_legacy_v1_bytes"
+      ],
+      "test_native_varlen_replay_qualification": [
+        "NativeVarlenWitness.test_n3_n5_n7_ragged_continuous_evidence_does_not_qualify_cuda",
+        "NativeVarlenWitness.test_invalid_events_counts_owner_abi_rejected",
+        "NativeVarlenWitness.test_wrong_join_cancel_rows_ordered_top10_rejected"
       ]
     },
     "tiered_research": {
@@ -523,6 +529,7 @@
     "test_device_paged_attention_abi": "CONDITIONAL; mixed CPU and actual GPU cases",
     "test_rgkv_device_attention_gate": "CONDITIONAL; explicit CUDA skip guards and CPU tensorized cases",
     "test_kv_metrics": "CONDITIONAL; exact CPU methods run in tiered_research; test_real_cuda_completion_event requires GPU",
-    "test_kv_framework_v1": "CONDITIONAL; includes real device cases; only the exact CPU allowlist runs in kv_retirement"
+    "test_kv_framework_v1": "CONDITIONAL; includes real device cases; only the exact CPU allowlist runs in kv_retirement",
+    "test_native_varlen_http_loopback": "REAL_LOCALHOST; execute separately with explicit CPU-only guard, not offline profiles"
   }
 }
