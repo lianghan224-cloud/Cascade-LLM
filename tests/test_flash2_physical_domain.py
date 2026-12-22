@@ -94,6 +94,22 @@ class DirectPagedPhysicalTest(unittest.TestCase):
             with self.assertRaises(KVUnsupportedError):f._check_device(torch.device("cuda:2"))
             with self.assertRaises(KVUnsupportedError):f._check_device(torch.device("cpu"))
 
+    def test_no_previous_row_table_during_next_index_cast(self):
+        # The bound counts a single live row table, not two equally long tables.
+        import weakref
+        f=Flash2PagedBF16Research(PLAN);r,_=make(PLAN)
+        rows=f.prepare_rows(r,"prefill");last=[];calls=[]
+        r.flat_block_table=r.flat_block_table.long()
+        orig=torch.Tensor.to
+        def checked_cast(t,*a,**k):
+            if t.dtype==torch.int64 and t.untyped_storage().data_ptr()==r.flat_block_table.untyped_storage().data_ptr():
+                calls.append(t.numel())
+                if last:self.assertIsNone(last[-1]())
+            return orig(t,*a,**k)
+        def mock_leaf(**kw): last.append(weakref.ref(kw["block_table"]))
+        with patch.object(torch.Tensor,"to",checked_cast): f._launch_rows(r,rows,mock_leaf)
+        self.assertEqual(calls,[2,1,1])
+
     def test_pinned_build_and_cuda_operator_schema(self):
         verify_build("0.10.1","2.7.1+cu126","12.6");verify_build("0.10.1","2.7.1+cu128","12.8")
         for args in (("0.10.2","2.7.1+cu126","12.6"),("0.10.1","2.7.1+cu126","12.8"),("0.10.1","2.8.0+cpu",None)):

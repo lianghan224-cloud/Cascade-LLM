@@ -203,6 +203,9 @@ class Flash2PagedBF16(PagedAttentionBackend):
                    cu_seqlens_q=ptr, max_seqlen_q=end - start, seqused_k=used,
                    max_seqlen_k=n, causal=True, block_table=table, fa_version=2,
                    softmax_scale=float(request.softmax_scale), window_size=(-1, -1))
+            # Without explicit release Python still holds this row while allocating
+            # the next cast; same-stream device reuse needs no extra barrier.
+            del table,ptr,used
         return output
 
     def prefill(self, request):
