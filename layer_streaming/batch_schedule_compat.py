@@ -37,6 +37,8 @@ def _project_batch_capability(backend, selected, *, prefill_name=_NO_DISPATCHER,
                 or profile.geometry != backend.plan.geometry or profile.page_size != backend.plan.page_size
                 or profile.max_visible_length != backend.plan.max_visible_length
                 or profile.max_request_length != backend.plan.max_visible_length):
+            if getattr(getattr(backend, "plan", None), "max_prefill_batch_tokens", None) is not None:
+                raise ValueError("ragged research phase contract requires its bound Native Decode, Gather Prefill and aggregate token limit")
             raise ValueError("dynamic Decode requires a bound research provider and explicit singleton Gather Prefill")
         ragged=backend.plan.max_prefill_batch_tokens is not None
         return BatchScheduleCapability(

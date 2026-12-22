@@ -195,7 +195,8 @@ class NativeVarlenResearchBackend(NativeFlashSDPADecodeBackend):
             self._check(type(q) is int and q>=1 and type(start) is int and start>=0
                         and (pending is None or pending.token_count==q) and start+q<=self.max_visible_length
                         and (ragged or (n==1 and start==0 and q<=self.max_full_prefill) or (start>=1 and q==1)),
-                        "only one full Prefill or cached terminal Q1 rows allowed")
+                        ("ragged Prefill/Decode append exceeds owner, token, context or transaction bounds" if ragged
+                         else "only one full Prefill or cached terminal Q1 rows allowed"))
 
     def admit_attention(self,batch,query,device,causal,return_logsumexp,workload,page_count):
         self._bound_target()
