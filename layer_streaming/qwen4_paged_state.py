@@ -335,13 +335,13 @@ class BatchPageTransaction:
     def transactions(self):
         return self._transactions
 
-    def _check(self, phase):
+    def _check(self, *phases):
         if len(self.transactions) != len(self._batch.steps):
             raise ValueError("batch page transaction count changed")
         for tx, step in zip(self.transactions, self._batch.steps):
             if tx._group is not self or tx.step is not step:
                 raise ValueError("batch page plan identity changed")
-            tx._expect(phase)
+            tx._expect(*phases)
 
     def mark_submitted(self):
         with self._pool._lock:
@@ -361,7 +361,11 @@ class BatchPageTransaction:
 
     def quarantine(self, error, *retained):
         with self._pool._lock:
-            self._check("submitted")
+            if all(tx._phase == "quarantined" for tx in self.transactions):
+                return
+            # Coordinator submission may have occurred before page-side marking;
+            # an uncertain failure between both marks must retain these slots.
+            self._check("prepared", "submitted")
             for tx in self.transactions:
                 tx._retain(error, retained)
 

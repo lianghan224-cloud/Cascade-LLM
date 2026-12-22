@@ -48,6 +48,23 @@ class PhysicalStates(unittest.TestCase):
         self.assertEqual(p.snapshot()["allocated_pages"],0)
         self.assertEqual(c.snapshot()["owners"],0)
 
+    def test_batch_submission_mark_failure_retains_prepared_pages(self):
+        c=StateCoordinator([StateSpec("physical_pages",per_unit=1,unit_tokens=2)],
+                           {"physical_pages":4})
+        a,b=c.reserve(1,2),c.reserve(2,2)
+        batch,_=c.begin_batch(((a,0,1),(b,0,2)))
+        p=pool(4); group=p.begin_batch(batch)
+        c.mark_batch_submitted(batch)
+        error=RuntimeError("page submission mark uncertain")
+        group.quarantine(error);c.quarantine_batch(batch,error)
+        group.quarantine(error) # repeated cleanup never frees/re-marks
+        self.assertEqual(set(p.snapshot()["quarantined"]),{1,2})
+        self.assertEqual(p.snapshot()["allocated_pages"],2)
+        self.assertEqual(set(c.snapshot()["quarantined"]),{1,2})
+        for lease in (a,b):
+            with self.assertRaises(RuntimeError):p.release(lease)
+            with self.assertRaises(RuntimeError):c.release(lease)
+
     def test_ragged_group_capacity_and_fence_fail_closed(self):
         c=StateCoordinator([StateSpec("physical_pages",per_unit=1,unit_tokens=2)],
                            {"physical_pages":12})
