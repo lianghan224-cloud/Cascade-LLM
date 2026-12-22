@@ -48,6 +48,20 @@ class TransferLedger:
         self.layer, self.ops, self.routes = -1, [], []
         self.running, self.pending = defaultdict(Counter), {}
 
+    def begin_batch(self,request_ids,phase,positions,lengths):
+        """One physical transfer tick with its ordered owner spans.
+
+        Shared bytes belong to the tick: never duplicate them as per-request
+        transfers, physical PCIe counters, or completed transactions.
+        """
+        ids,pos,lens=tuple(request_ids),tuple(positions),tuple(lengths)
+        if (not ids or len(ids)!=len(set(ids)) or not len(ids)==len(pos)==len(lens)
+                or any(type(x) is not int for x in (*ids,*pos,*lens))
+                or any(x<0 for x in pos) or any(x<1 for x in lens)):
+            raise ValueError("invalid multi-owner transfer ledger spans")
+        self.begin(None,phase,None,sum(lens))
+        self.context.update(batch_width=len(ids),request_ids=ids,positions=pos,query_lengths=lens)
+
     def op(self, group, direction, n, stream, *, slot=None, generation=None,
            prefetch=False, cpu_alias=False, expert=None):
         if self.context is None or type(n) is not int or n <= 0:
@@ -198,7 +212,14 @@ class TransferLedger:
             with self._csv.open('a',newline='') as f:
                 writer=csv.writer(f)
                 for key,values in sorted(groups.items()):
-                    writer.writerow((*ctx.values(),*key,*(values[f] for f in SIZE_FIELDS)))
+                    # Preserve the B1 CSV column positions. For shared ticks
+                    # the owner/position cells hold ordered JSON arrays. JSONL
+                    # additionally records the per-owner query lengths.
+                    prefix=[ctx[k] for k in ('run_id','mode','step','request_id','phase','position','tokens','status')]
+                    if 'request_ids' in ctx:
+                        prefix[3]=json.dumps(ctx['request_ids'])
+                        prefix[5]=json.dumps(ctx['positions'])
+                    writer.writerow((*prefix,*key,*(values[f] for f in SIZE_FIELDS)))
     def require_valid(self):
         if self.evidence_error or self.context is not None:
             raise RuntimeError('incomplete transfer evidence: '+str(self.evidence_error or 'active step'))

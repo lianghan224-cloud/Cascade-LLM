@@ -39,6 +39,12 @@ class TransferPlan:
     resident_head_tiles: int = 0
     resident_head_bytes: int = 0
     dispatch_buffer_bytes: int = 0
+    max_batch_requests: int = 1
+    max_batch_tokens: int | None = None
+
+    @property
+    def step_token_capacity(self):
+        return self.max_batch_tokens if self.max_batch_tokens is not None else self.max_prefill_tokens
 
     @property
     def pack_dispatch_indices(self):
@@ -64,6 +70,8 @@ class TransferPlan:
 
     def as_dict(self):
         fields=asdict(self)
+        if self.max_batch_requests==1 and self.max_batch_tokens is None:
+            del fields["max_batch_requests"],fields["max_batch_tokens"]
         if not self.resident_head_tiles:
             del fields["resident_head_tiles"],fields["resident_head_bytes"]
         if not self.pack_dispatch_indices:
@@ -74,11 +82,23 @@ class TransferPlan:
                     device_slot_bytes=self.device_slot_bytes, cache_bytes=self.cache_bytes)
 
 def plan_transfer(config, *, slots=2, head_rows=4096, max_prefill_tokens=32,
-                  expert_cache_entries=0, prefetch=True,resident_head_tiles=0,pack_dispatch_indices=False):
+                  expert_cache_entries=0, prefetch=True,resident_head_tiles=0,pack_dispatch_indices=False,
+                  max_batch_requests=1,max_batch_tokens=None):
     if (type(pack_dispatch_indices) is not bool or type(slots) is not int or slots not in (1,2) or type(prefetch) is not bool or
             type(expert_cache_entries) is not int or expert_cache_entries < 0 or
             any(type(x) is not int or x < 1 for x in (head_rows, max_prefill_tokens))):
         raise ValueError("invalid bounded Qwen4 transfer controls")
+    if type(max_batch_requests) is not int or max_batch_requests < 1:
+        raise ValueError("invalid Qwen4 batch width")
+    if max_batch_tokens is None:
+        if max_batch_requests != 1:
+            raise ValueError("multi-request transfer requires an explicit total token budget")
+        step_tokens = max_prefill_tokens
+    else:
+        if (type(max_batch_tokens) is not int or
+                not max(max_prefill_tokens,max_batch_requests) <= max_batch_tokens <= max_batch_requests*max_prefill_tokens):
+            raise ValueError("invalid Qwen4 total tick token budget")
+        step_tokens = max_batch_tokens
     specs = qwen4_text_weight_specs(config)
     c = config["text_config"]
     b = dict(float32=4,bfloat16=2)[specs["lm_head.weight"][1]]
@@ -94,11 +114,12 @@ def plan_transfer(config, *, slots=2, head_rows=4096, max_prefill_tokens=32,
     # Embedding/PLE demand packs contain only gathered rows; never a full table.
     size = max(max(common.values()), ebytes,
                b*c["hidden_size"]*min(head_rows,c["vocab_size"]),
-               b*max_prefill_tokens*max(c["hidden_size"],c["ple_embed_dim"]))
+               b*step_tokens*max(c["hidden_size"],c["ple_embed_dim"]))
     return TransferPlan(slots,size,ebytes,head_rows,max_prefill_tokens,expert_cache_entries,
                         prefetch,tuple(sorted(common.items())),
                         len(c["layer_types"])*c["num_experts_per_tok"]*ebytes,resident_head_tiles,resident,
-                        16*max_prefill_tokens*c["num_experts_per_tok"] if pack_dispatch_indices else 0)
+                        16*step_tokens*c["num_experts_per_tok"] if pack_dispatch_indices else 0,
+                        max_batch_requests,max_batch_tokens)
 
 class IndexedWeights:
     """Order of axes is checked *before* selecting a single physical expert."""
@@ -290,7 +311,7 @@ class _Transport:
         return self.ledger.copy(rec,call,blocking=blocking)
 
     @contextmanager
-    def packed_routing(self, idx, *, num_experts, top_k):
+    def packed_routing(self, idx, *, num_experts, top_k, row_lengths=None):
         """Consume only inside scope, on our compute stream.
 
         Existing blocking router D2H proves prior same-stream consumers and H2D
@@ -308,9 +329,19 @@ class _Transport:
                 raise RuntimeError("router must use bound compute stream/device")
             host_idx=self.data_copy("router_ids","D2H",idx,
                 lambda:idx.detach().to("cpu",non_blocking=False),cpu_alias=True,blocking=True)
+            if row_lengths is not None:
+                if (type(row_lengths) is not tuple or not 1<=len(row_lengths)<=self.plan.max_batch_requests
+                        or any(type(t) is not int or t<1 for t in row_lengths)
+                        or sum(row_lengths)!=len(idx) or num_experts*len(row_lengths)>2**63-1):
+                    raise ValueError("invalid packed expert/owner groups")
+                # Encode a pair (expert ID, request ordinal) only on CPU. The
+                # physical router D2H remains an exact copy of the raw device IDs.
+                host_idx=host_idx*len(row_lengths)
+                for row,slice_ in enumerate(host_idx.split(row_lengths)): slice_.add_(row)
+                num_experts*=len(row_lengths)
             host,dev=self._dispatch
             plan=pack_dispatch_indices(host_idx,num_experts=num_experts,top_k=top_k,
-                                       max_query_tokens=self.plan.max_prefill_tokens,out=host)
+                                       max_query_tokens=self.plan.step_token_capacity,out=host)
             v=dev[:plan.payload.numel()]
             self.data_copy("dispatch_indices_packed","H2D",plan.payload,
                            lambda:v.copy_(plan.payload,non_blocking=self.compute is not None))
