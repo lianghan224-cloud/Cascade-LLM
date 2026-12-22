@@ -82,7 +82,9 @@
       "test_qwen4_streaming_binding",
       "test_qwen4_artifact_gates",
       "test_benchmark_request_lifecycle",
-      "test_dynamic_group_independent"
+      "test_dynamic_group_independent",
+      "test_qwen4_layer_major",
+      "test_qwen4_group_service"
     ],
     "model_compat": [
       "test_registered_family_semantics",
@@ -268,7 +270,8 @@
         "PhysicalStates.test_sparse_boundary_groups_and_unfilled_tail_in_shuffled_pool",
         "PhysicalStates.test_same_owner_page_alias_and_reordering_rejected_before_write",
         "PhysicalStates.test_ragged_group_physical_pages_and_state_publish",
-        "PhysicalStates.test_ragged_group_capacity_and_fence_fail_closed"
+        "PhysicalStates.test_ragged_group_capacity_and_fence_fail_closed",
+        "PhysicalStates.test_batch_submission_mark_failure_retains_prepared_pages"
       ],
       "test_qwen4_streaming": [
         "Qwen4StreamingTests.test_slot_plans_dedup_cache_and_layer_math",
@@ -309,6 +312,21 @@
         "GroupIndependent.test_failed_joint_fence_retains_all_members_no_new_reservations",
         "GroupIndependent.test_failed_staging_group_does_not_leave_new_physical_owner",
         "GroupIndependent.test_failed_third_staging_preserves_existing_history_at_same_generation"
+      ],
+      "test_qwen4_layer_major": [
+        "LayerMajor.test_unequal_requests_qsa_cross_pages_exact_and_unioned",
+        "LayerMajor.test_owner_order_limit_and_alias_reject_before_work",
+        "LayerMajor.test_plan_preserves_old_serialization_and_bounds",
+        "LayerMajor.test_n1_new_route_and_later_failure_no_publication"
+      ],
+      "test_qwen4_group_service": [
+        "Qwen4GroupService.test_separate_budget_and_entry_fail_closed",
+        "Qwen4GroupService.test_group_decode_mixed_lengths_join_cancel_against_independent_b1",
+        "Qwen4GroupService.test_failure_does_not_publish_any_owner_or_repeat_compute",
+        "Qwen4GroupService.test_singleton_group_capacity_and_live_token_checks",
+        "Qwen4GroupService.test_post_commit_sink_failure_invalidates_evidence_not_request",
+        "Qwen4GroupService.test_post_commit_ledger_exception_never_replays_model_tick",
+        "Qwen4GroupService.test_wrong_returned_state_is_never_published"
       ]
     },
     "backend_plan": {

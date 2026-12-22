@@ -753,6 +753,9 @@
     "layer_streaming/qwen4_dispatch.py": {
       "executable": false
     },
+    "layer_streaming/qwen4_group_binding.py": {
+      "executable": false
+    },
     "layer_streaming/qwen4_paged_state.py": {
       "executable": false
     },
@@ -1491,6 +1494,12 @@
     "tests/test_qwen4_fixed_head.py": {
       "executable": false
     },
+    "tests/test_qwen4_group_service.py": {
+      "executable": false
+    },
+    "tests/test_qwen4_layer_major.py": {
+      "executable": false
+    },
     "tests/test_qwen4_pack_dispatch_cpu.py": {
       "executable": false
     },
@@ -1846,6 +1855,9 @@
       "executable": false
     },
     "tools/qwen4_cache_replay.py": {
+      "executable": false
+    },
+    "tools/qwen4_group_research.py": {
       "executable": false
     },
     "tools/qwen4_streaming_research.py": {
