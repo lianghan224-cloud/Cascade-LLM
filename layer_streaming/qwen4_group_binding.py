@@ -105,7 +105,7 @@ class _GroupBinding(_StreamingBinding):
                 self._executor._check_state(payload,stop)
             pending=[]
             for rid,pos,n,row in zip(meta.request_ids,meta.starts,meta.query_lengths,logits):
-                if (not torch.is_tensor(row) or not row.is_floating_point() or row.device!=self.device
+                if (not torch.is_tensor(row) or row.dtype!=self._executor.dtype or row.device!=self.device
                         or tuple(row.shape)!=(1,n,self.config.vocab_size)):
                     raise ValueError("group logits have wrong request shape/device")
                 pending.append((rid,pos,row,row[0,-1].topk(self.top_k)))

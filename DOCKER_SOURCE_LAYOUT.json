@@ -1494,6 +1494,9 @@
     "tests/test_qwen4_fixed_head.py": {
       "executable": false
     },
+    "tests/test_qwen4_group_publication_independent.py": {
+      "executable": false
+    },
     "tests/test_qwen4_group_service.py": {
       "executable": false
     },

@@ -191,3 +191,17 @@ class Qwen4GroupService(unittest.TestCase):
         self.assertEqual(b.completed_groups,2)
         self.assertTrue(b.coordinator.snapshot()["quarantined"])
         self.assertTrue(b.pool.snapshot()["quarantined"])
+
+    def test_wrong_floating_logits_dtype_is_not_a_valid_group_result(self):
+        c,w=fixture();b,s=group(c,w,width=2,live=2)
+        for rid in (1,2): s.submit(rid,[rid],SamplingConfig(top_k=1,max_new_tokens=3,temperature=0))
+        s.step();s.step()
+        original=b._executor.step_batch
+        def wrong(*args,**kw):
+            logits,state,proof=original(*args,**kw)
+            return (logits[0],logits[1].float()),state,proof
+        with patch.object(b._executor,"step_batch",side_effect=wrong):
+            with self.assertRaisesRegex(ValueError,"group logits"): s.step()
+        self.assertEqual(b.completed_groups,2)
+        self.assertTrue(b.coordinator.snapshot()["quarantined"])
+        self.assertTrue(b.pool.snapshot()["quarantined"])

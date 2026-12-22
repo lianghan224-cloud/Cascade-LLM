@@ -84,7 +84,8 @@
       "test_benchmark_request_lifecycle",
       "test_dynamic_group_independent",
       "test_qwen4_layer_major",
-      "test_qwen4_group_service"
+      "test_qwen4_group_service",
+      "test_qwen4_group_publication_independent"
     ],
     "model_compat": [
       "test_registered_family_semantics",
@@ -326,7 +327,12 @@
         "Qwen4GroupService.test_singleton_group_capacity_and_live_token_checks",
         "Qwen4GroupService.test_post_commit_sink_failure_invalidates_evidence_not_request",
         "Qwen4GroupService.test_post_commit_ledger_exception_never_replays_model_tick",
-        "Qwen4GroupService.test_wrong_returned_state_is_never_published"
+        "Qwen4GroupService.test_wrong_returned_state_is_never_published",
+        "Qwen4GroupService.test_wrong_floating_logits_dtype_is_not_a_valid_group_result"
+      ],
+      "test_qwen4_group_publication_independent": [
+        "GroupPublicationIndependent.test_unknown_fence_blocks_all_sinks_retries_and_page_id_reuse",
+        "GroupPublicationIndependent.test_partial_diagnostic_error_occurs_only_postcommit_and_is_not_replayed"
       ]
     },
     "backend_plan": {
