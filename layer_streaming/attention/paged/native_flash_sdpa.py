@@ -358,7 +358,9 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
                              request.key_pool_view.shape[0])
         self._check_execution_device(request.query.device)
         op = _resolve_op(self._experimental_target)
-        rows = dense_ranges(request, expected_geometry=self.geometry)
+        rows = dense_ranges(request, expected_geometry=self.geometry,
+                            page_size=self.admission_profile.page_size,max_batch=1,max_query=1,
+                            max_visible=self.max_visible_length)
         self._check(len(rows) == 1 and rows[0][:2] == (0, 1), "requires one Decode row")
         physical = self._metadata_integers(request.flat_block_table)
         valid = self._metadata_integers(request.page_valid_tokens)

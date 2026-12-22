@@ -13,6 +13,7 @@ class PagedWorkspaceShape:
     page_size: int
     dtype: str
     dtype_bytes: int
+    max_query_length: int | None = None  # optional actual per-request bound
 
     def validate(self):
         for name in (

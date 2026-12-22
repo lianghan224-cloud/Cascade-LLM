@@ -12,32 +12,37 @@ from .capability import PagedAttentionCapability
 from .workspace import PagedWorkspaceEstimate
 
 
+from .flash2_physical import (Flash2PagedResearchPlan, INT32, SM, bound,
+                              verify_build, verify_operator)
+from .routing import classify_paged_workload
+
+
 @lru_cache(maxsize=1)
 def flash2_kernel():
-    if version("vllm") != "0.10.1":
-        raise KVUnsupportedError("BF16 provider requires the qualified vLLM 0.10.1 CUDA operators")
+    verify_build(version("vllm"), torch.__version__, torch.version.cuda)
     if torch.__version__ == "2.7.1+cu126":
-        # The pinned Linux wheel exposes these operators without an engine.
         dist = distribution("vllm")
         for lib in ("_C", "vllm_flash_attn/_vllm_fa2_C"):
             torch.ops.load_library(str(dist.locate_file(f"vllm/{lib}.abi3.so")))
-        return _paged_varlen
-    from vllm.vllm_flash_attn import flash_attn_varlen_func
+    else:
+        # Install the pinned vLLM binding; never choose FA3 or another operator.
+        from vllm.vllm_flash_attn import _vllm_fa2_C  # noqa: F401
+    op=verify_operator(torch.ops._vllm_fa2_C.varlen_fwd.default)
+    from functools import partial
+    return partial(_paged_varlen, op=op)
 
-    return flash_attn_varlen_func
 
-
-def _paged_varlen(*, q, k, v, out, cu_seqlens_q, max_seqlen_q, seqused_k,
+def _paged_varlen(*, op, q, k, v, out, cu_seqlens_q, max_seqlen_q, seqused_k,
                   max_seqlen_k, causal, block_table, fa_version, softmax_scale, window_size):
     if fa_version != 2 or not causal or window_size != (-1, -1):
         raise KVUnsupportedError("expected full causal FlashAttention2")
-    torch.ops._vllm_fa2_C.varlen_fwd(
+    op(
         q, k, v, out, cu_seqlens_q, torch.zeros_like(cu_seqlens_q), seqused_k,
         None, block_table, None, max_seqlen_q, max_seqlen_k, 0.0, softmax_scale,
         False, True, -1, -1, 0.0, False, None)
 
 
-def dense_ranges(request, *, expected_geometry=(32, 8, 128)):
+def dense_ranges(request, *, expected_geometry=(32, 8, 128), page_size=16, max_batch=16, max_query=512, max_visible=16384):
     """Accept only dense, contiguous logical pages and a strictly causal suffix."""
     batch = request.batch_view
     if request.value_pool_view.dtype != torch.bfloat16:
@@ -48,7 +53,7 @@ def dense_ranges(request, *, expected_geometry=(32, 8, 128)):
                    request.query_positions):
         if vector.ndim != 1 or vector.dtype not in (torch.int32, torch.int64):
             raise KVUnsupportedError("expected integer page and token vectors")
-    if not request.causal or request.return_logsumexp or not request.selected_pages.exact:
+    if request.causal is not True or request.return_logsumexp is not False or request.selected_pages.exact is not True:
         raise KVUnsupportedError("FlashAttention2 requires exact dense causal attention")
     if request.selected_pages.selection_name != "dense":
         raise KVUnsupportedError("sparse selection is not supported")
@@ -58,7 +63,7 @@ def dense_ranges(request, *, expected_geometry=(32, 8, 128)):
     if geometry != expected_geometry:
         kind = "MHA" if expected_geometry[0] == expected_geometry[1] else "GQA"
         raise KVUnsupportedError("unsupported {} geometry".format(kind))
-    if request.page_size != 16 or not 1 <= batch.batch_size <= 16:
+    if request.page_size != page_size or type(batch.batch_size) is not int or not 1 <= batch.batch_size <= max_batch:
         raise KVUnsupportedError("invalid block size or batch size")
     for actual, expected in (
         (request.flat_block_table, batch.flat_block_table),
@@ -90,10 +95,10 @@ def dense_ranges(request, *, expected_geometry=(32, 8, 128)):
     for index, (n, q) in enumerate(zip(lengths, queries)):
         left, right = boundaries[index:index + 2]
         start, end = qbound[index:index + 2]
-        count = (n + 15) // 16
-        if not (1 <= q <= min(n, 512) and n <= 16384 and right - left == count
+        count = (n + page_size - 1) // page_size
+        if not (1 <= q <= min(n, max_query) and n <= max_visible and right - left == count
                 and end - start == q and logical[left:right] == list(range(count))
-                and valid[left:right] == [16] * (count - 1) + [n - 16 * (count - 1)]
+                and valid[left:right] == [page_size] * (count - 1) + [n - page_size * (count - 1)]
                 and positions[start:end] == list(range(n - q, n))):
             raise KVUnsupportedError("non-dense table, invalid causal positions or unsupported length")
         rows.append((start, end, left, right, n))
@@ -118,39 +123,114 @@ class Flash2PagedBF16(PagedAttentionBackend):
             numerical_contract_version=1, requires_full_kv_workspace=False,
             requires_full_score_matrix=False, qualification_status="experimental")
 
+    # An immutable historical admission envelope, NOT the mathematical FA2 limit.
+    plan = Flash2PagedResearchPlan(0,(32,8,128),16,16,16384,512,scratch_limit)
+
+    def _check_dimensions(self,n,s,q,geometry,page_size):
+        plan=self.plan
+        bound(all(type(x) is int for x in (n,s,q,*geometry,page_size))
+              and 1<=n<=plan.max_batch_requests and 1<=q<=min(s,plan.max_query_tokens)
+              and s<=plan.max_visible_length and tuple(geometry)==plan.geometry and page_size==plan.page_size,
+              "outside declared direct FA2 batch/context/query/geometry domain")
+        bound(plan.workspace_bound(n,q,s)<=plan.workspace_bytes,"insufficient direct FA2 workspace")
+
     def estimate_workspace_shape(self, shape):
         self.validate_shape(shape)
-        if (shape.batch_size > 16 or shape.max_sequence_length > 16384
-                or (shape.num_query_heads, shape.num_kv_heads) != (32, 8)):
-            raise KVUnsupportedError("outside the qualified FlashAttention2 geometry")
-        return PagedWorkspaceEstimate(self.scratch_limit, self.name, False, False, False)
+        q=getattr(shape,"max_query_length",None)
+        self._check_dimensions(shape.batch_size, shape.max_sequence_length,
+                              min(shape.max_sequence_length,self.plan.max_query_tokens) if q is None else q,
+                              (shape.num_query_heads,shape.num_kv_heads,shape.head_dim),shape.page_size)
+        bound(shape.dtype_bytes==2 and shape.dtype=="bf16","BF16 paged FA2 requires 2-byte elements")
+        return PagedWorkspaceEstimate(self.plan.workspace_bytes,self.name,False,False,False)
+
+    def prepare_rows(self,request,phase=None):
+        plan=self.plan; batch=request.batch_view
+        kind=classify_paged_workload(batch,phase=phase)
+        bound(phase is None or phase==kind.backend_method,"paged FA2 phase does not match host work item")
+        rows=dense_ranges(request,expected_geometry=plan.geometry,page_size=plan.page_size,
+                          max_batch=plan.max_batch_requests,max_query=plan.max_query_tokens,max_visible=plan.max_visible_length)
+        if phase=="decode":
+            bound(all(end-start==1 and n>1 for start,end,_,_,n in rows),"Decode cannot include an initial Prefill row")
+        h,k,d=plan.geometry; p=plan.page_size
+        q,key,val=request.query,request.key_pool_view,request.value_pool_view
+        self._check_dimensions(len(rows),max(r[4] for r in rows),max(r[1]-r[0] for r in rows),
+                               (request.num_query_heads,request.num_kv_heads,request.head_dim),request.page_size)
+        bound(q.ndim==3 and tuple(q.shape[1:])==(h,d) and key.ndim==4 and tuple(key.shape[1:])==(k,p,d)
+              and key.shape==val.shape and q.device==key.device==val.device,"invalid or mixed-device Q/K/V geometry")
+        for tensor in (key,val):
+            st=tensor.stride()
+            bound(tensor.data_ptr()%16==0 and st[0]%8==0 and st[1:]==(p*d,d,1) and st[0]>=k*p*d
+                  and (tensor.shape[0]-1)*st[0]+k*p*d<=INT32,
+                  "expected nonoverlapping HND layer page view within index bound")
+        st=q.stride()
+        bound(q.data_ptr()%16==0 and st[2]==1 and st[1]%8==st[0]%8==0
+              and st[1]>=d and st[0]>=(h-1)*st[1]+d
+              and (q.shape[0]-1)*st[0]+(h-1)*st[1]+d<=INT32, "unsupported query layout or span")
+        bound(getattr(request,"kv_dtype",None)=="bf16" and getattr(request,"output_dtype",None)=="bf16"
+              and type(request.softmax_scale) in (int,float) and 0<request.softmax_scale<=torch.finfo(torch.float32).max,"invalid attention dtype/scale")
+        ids=request.flat_block_table.tolist()
+        bound(all(len(set(ids[left:right]))==right-left for _,_,left,right,_ in rows),"duplicate page in logical request")
+        return rows
 
     def estimate_workspace(self, request):
-        return PagedWorkspaceEstimate(self.scratch_limit, self.name, False, False, False)
+        self.prepare_rows(request)
+        return PagedWorkspaceEstimate(self.plan.workspace_bytes,self.name,False,False,False)
+
+    def _check_device(self,device):
+        bound(device.type=="cuda" and device.index is not None,"direct paged FA2 requires a concrete CUDA device")
+        bound(torch.cuda.get_device_capability(device)==SM,"unrecognized architecture for direct paged FA2")
 
     def _execute(self, request, phase):
         request.validate()
-        rows = dense_ranges(request)
-        kernel = flash2_kernel()
-        output = torch.empty_like(request.query)
+        self._check_device(request.query.device)
+        rows=self.prepare_rows(request,phase)
+        kernel=flash2_kernel()
+        output=self._launch_rows(request,rows,kernel)
+        return PagedAttentionOutput(output,None,dict(provider=self.name,phase=phase,workspace_bytes=self.plan.workspace_bytes,
+            full_kv_workspace=False,full_score_matrix=False,requestwise_calls=len(rows)))
+
+    def _launch_rows(self,request,rows,kernel):
+        output = torch.empty_like(request.query,memory_format=torch.contiguous_format)
         # Only transpose the two page dimensions. The backend consumes strides
         # directly; there is no full KV gather and no per-request copy of the pool.
         key = request.key_pool_view.transpose(1, 2)
         value = request.value_pool_view.transpose(1, 2)
         for i, (start, end, left, right, n) in enumerate(rows):
-            table = request.flat_block_table[left:right].to(torch.int32).reshape(1, -1)
+            table = request.flat_block_table[left:right].to(torch.int32).contiguous().reshape(1, -1)
             ptr = request.query_indptr[i:i + 2].to(torch.int32) - start
             used = request.sequence_lengths[i:i + 1].to(torch.int32)
             kernel(q=request.query[start:end], k=key, v=value, out=output[start:end],
                    cu_seqlens_q=ptr, max_seqlen_q=end - start, seqused_k=used,
                    max_seqlen_k=n, causal=True, block_table=table, fa_version=2,
                    softmax_scale=float(request.softmax_scale), window_size=(-1, -1))
-        return PagedAttentionOutput(output, None, dict(
-            provider=self.name, phase=phase, workspace_bytes=self.scratch_limit,
-            full_kv_workspace=False, full_score_matrix=False, requestwise_calls=len(rows)))
+        return output
 
     def prefill(self, request):
         return self._execute(request, "prefill")
 
     def decode(self, request):
         return self._execute(request, "decode")
+
+
+class Flash2PagedBF16Research(Flash2PagedBF16):
+    """Explicit provider construction only. Physical feasibility is not model/GPU numerical qualification."""
+    name="flash2_paged_bf16_physical_research"
+
+    def __init__(self,plan):
+        bound(type(plan) is Flash2PagedResearchPlan,"explicit frozen FA2 research plan required")
+        self._research_plan=plan
+
+    @property
+    def plan(self):
+        return self._research_plan
+
+    def _check_device(self,device):
+        bound(device.type=="cuda" and device.index==self.plan.device_index,"wrong bound research CUDA ordinal")
+        super()._check_device(device)
+
+    def capability(self):
+        from dataclasses import replace
+        h,k,d=self.plan.geometry
+        return replace(super().capability(),page_sizes=(self.plan.page_size,),head_dims=(d,),
+                       supports_mha=h==k,supports_mqa=h>k==1,supports_gqa=h>k>1,
+                       supports_ragged_batch=self.plan.max_batch_requests>1)
