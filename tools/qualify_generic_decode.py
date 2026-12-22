@@ -393,11 +393,25 @@ def validate_model_witness(meta):
     _,layers,heads,kv_heads,_=PROFILES[model]
     receipt=meta["generic_witness"]
     validate_witness_receipt(receipt,prefill_provider=meta["requested_prefill"],layer_count=layers,steps=meta["steps"])
+    identities=set()
     for row in receipt["rows"]:
+        if row["view"]!="host_v1":
+            raise ValueError("Host-V1 qualification cannot include a Device view")
+        if row["phase"]=="decode":
+            phys=row["physical"]
+            identities.add((phys["source_sha256"],phys["retained_ptx_buffer_sha256"]))
         if (row["query_heads"],row["kv_heads"],row["head_dim"],row["softmax_scale"],row["device"])!=(
                   heads,kv_heads,128,1.0/math.sqrt(128),meta["device"]):
             raise ValueError("actual Generic geometry/scale/device does not match checkpoint")
     checked_cleanup(meta)
+    if len(identities)!=1:
+        raise ValueError("expected one Decode source/PTX identity")
+    return next(iter(identities))
+
+
+def validate_repeat_identity(original_identity, repeat):
+    if validate_model_witness(repeat)!=original_identity:
+        raise ValueError("B1 repeat Decode source/PTX mismatch")
 
 
 def compare(a):
@@ -414,7 +428,7 @@ def compare(a):
     if (c["device"]!="cuda:0" or c["requested"]!=GENERIC or c.get("sm")!=[8,6] or c.get("GPU")!="EXECUTED_UNQUALIFIED" or
             c["requested_prefill"]!="reference_paged_exact" or not c.get("generic_witness")):
         raise ValueError("not a completed original Generic capture")
-    validate_model_witness(c)
+    original_identity=validate_model_witness(c)
     import re
     expected_class={"llama":"LlamaForCausalLM","olmoe":"OlmoeForCausalLM","qwen3":"Qwen3ForCausalLM"}[model]
     if h.get("hf_class")!=expected_class or not re.fullmatch(r"[a-f0-9]{64}",str(h.get("hf_source_sha256",""))):
@@ -490,7 +504,7 @@ def compare(a):
                 any(rep.get(k)!=c.get(k) for k in ("sm","torch","cuda_build","transformers","GPU","requested","requested_prefill")) or
                 rep["source"]!=c["source"] or rep["device"]!=c["device"] or rep.get("numeric_env")!=c.get("numeric_env") or rep.get("executed_sources")!=c.get("executed_sources")):
             raise ValueError("not an independent same-source B1 repeat")
-        validate_model_witness(rep)
+        validate_repeat_identity(original_identity,rep)
         bitwise=rep["steps"]==c["steps"] and z.keys()==x.keys() and all(bitwise_equal(z[k],x[k]) for k in x)
         ok &= bitwise
     def executable_identity_ok(meta):
@@ -508,7 +522,8 @@ def compare(a):
     status="FAIL" if not ok else ("SAMPLE_PASS" if compatible and bitwise is True else "DIAGNOSTIC_ONLY")
     if status=="SAMPLE_PASS" and any(m.get("synthetic_fixture") for m in (c,h,rep)):
         status="SYNTHETIC_MATCH_NOT_QUALIFIED"
-    result=dict(status=status,model=model,mode=case["mode"],first_unequal_row=next((r["row"] for r in rows if r["unequal"]),None),
+    result=dict(status=status,model=model,mode=case["mode"],
+                decode_source_sha256=original_identity[0],decode_ptx_buffer_sha256=original_identity[1],first_unequal_row=next((r["row"] for r in rows if r["unequal"]),None),
                 first_outside_row=next((r["row"] for r in rows if r["outside"]),None),
                 first_ranking_change=next((r["row"] for r in rows if not r["ordered_top10"] or not r["stable_ordered_top10"]),None),
                 first_observed_stage_difference=first_stage,first_observed_stage_outside=first_stage_outside,

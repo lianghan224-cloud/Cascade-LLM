@@ -177,6 +177,19 @@ class TestGenericDecodeEntry(unittest.TestCase):
         report=json.loads((path/"pass"/"comparison.json").read_text())
         self.assertEqual(code,2);self.assertEqual(report["status"],"SYNTHETIC_MATCH_NOT_QUALIFIED")
         self.assertTrue(report["reference_gpu_environment_match"]);self.assertTrue(report["b1_bitwise"])
+        self.assertEqual(report["decode_ptx_buffer_sha256"],"b"*64)
+        for name,why in (("ptx_change","source/PTX mismatch"),("device_mix","Host-V1")):
+            other=deepcopy(generic)
+            for row in other["generic_witness"]["rows"]:
+                if row["phase"]!="decode": continue
+                if name=="ptx_change":
+                    # The repeat is internally consistent but differs from the first process.
+                    row["physical"]["retained_ptx_buffer_sha256"]="c"*64
+                else:
+                    row["view"]="device"
+            emit(name,other)
+            with self.assertRaisesRegex(ValueError,why):
+                g.main(args[:-1]+[str(path/name),"--output",str(path/(name+"_result"))])
         logits[0,10]=-0.
         emit("rn",generic); args[-1]=str(path/"rn")
         self.assertEqual(g.main(args+["--output",str(path/"fail")]),2)
