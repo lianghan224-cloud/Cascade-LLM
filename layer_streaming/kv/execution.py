@@ -806,7 +806,7 @@ class KVExecutionCoordinator:
             ),
         )
 
-    def _attention_completion_fence(self, result, kind, stream=None):
+    def _attention_completion_fence(self, result, kind, stream=None, *, request_ids=None, source_handles=()):
         """Record a unique Event after this call's final stream work.
 
         ``stream`` is supplied by Dense so the observation Event is recorded on
@@ -822,7 +822,7 @@ class KVExecutionCoordinator:
             with torch.cuda.device(stream.device):
                 event = torch.cuda.Event(enable_timing=False)
                 event.record(stream)
-        fence = self.runtime.ownership._fence(kind, cuda_event=event)
+        fence = self.runtime.ownership._fence(kind, cuda_event=event, request_id=request_ids, source_handles=source_handles)
         result.provider_metrics["attention_completion_fence_id"] = fence.operation_id
         return fence
 
@@ -852,7 +852,10 @@ class KVExecutionCoordinator:
         if admission is not None:
             admission.admit_append(requests, query_lengths)
             admission.admit_stream(runtime.device)
-        if runtime.active_tier_enabled and len(requests) != 1:
+        scope = getattr(runtime, "_tier_ragged_scope", None)
+        if scope is not None:
+            scope.guard_append(requests, query_lengths)
+        if scope is None and runtime.active_tier_enabled and len(requests) != 1:
             raise NotImplementedError(
                 "Active Tier append currently supports batch 1"
             )
@@ -872,6 +875,11 @@ class KVExecutionCoordinator:
             raise ValueError("KV append tensors are on the wrong device")
         if key.dtype != runtime.dtype or value.dtype != runtime.dtype:
             raise ValueError("KV append tensors have the wrong dtype")
+        if scope is not None:
+            for st in requests:
+                if st.pending_append and layer in st.pending_append.completed_layers:
+                    raise KVLifecycleError("layer was appended twice in one group tick")
+            scope._tick = (requests, query_lengths)
         pending = []
         try:
             for state, token_count in zip(requests, query_lengths):
@@ -881,16 +889,19 @@ class KVExecutionCoordinator:
                         "layer was appended twice in one transaction"
                     )
                 pending.append(transaction)
-            pages = (
-                runtime._tier_append_slot_mapping(requests[0], pending[0])
-                if runtime.active_tier_enabled
-                else torch.cat([item.slot_page_ids for item in pending])
-            )
+            if runtime.active_tier_enabled:
+                tier_pages = tuple(runtime._tier_append_slot_mapping(st, tx)
+                                   for st, tx in zip(requests, pending))
+                pages = tier_pages[0] if len(tier_pages) == 1 else torch.cat(tier_pages)
+            else:
+                pages = torch.cat([item.slot_page_ids for item in pending])
             offsets = torch.cat([item.slot_offsets for item in pending])
             key_pool, value_pool = runtime.store.layer_view(layer)
             append_handles = runtime.ownership.begin_append_kernel(
                 layer, requests, pending
             )
+            if scope is not None:
+                scope._unpublished = (layer, list(append_handles))
             try:
                 runtime.kv_kernel_backend.append_kv(
                     PagedKVAppendInput(
@@ -905,6 +916,10 @@ class KVExecutionCoordinator:
                     )
                 )
             except BaseException as original_error:
+                if scope is not None:
+                    # The outer exception handler proves completion and drains
+                    # exact unpublished pins before releasing either owner's KV.
+                    raise
                 try:
                     runtime.ownership.abort_append_kernel(append_handles)
                 except BaseException as cleanup_error:
@@ -916,6 +931,8 @@ class KVExecutionCoordinator:
             append_fence = runtime.ownership.record_append_kernel(
                 layer, append_handles
             )
+            if scope is not None:
+                scope._unpublished = None  # event registration succeeded
             if hasattr(runtime.selection, "stage_append_layer"):
                 offset = 0
                 update_started = time.perf_counter()
@@ -935,9 +952,8 @@ class KVExecutionCoordinator:
                     time.perf_counter() - update_started
                 ) * 1000.0
             if runtime.active_tier_enabled:
-                runtime._tier_publish_append_layer(
-                    requests[0], layer, append_fence
-                )
+                for state in requests:
+                    runtime._tier_publish_append_layer(state, layer, append_fence)
             for state, transaction in zip(requests, pending):
                 transaction.completed_layers.add(layer)
                 transaction.layer_fences[layer] = append_fence
@@ -945,6 +961,8 @@ class KVExecutionCoordinator:
             runtime._metrics.append_calls += 1
             runtime._metrics.append_tokens += total_tokens
         except BaseException as original_error:
+            if scope is not None:
+                scope.fail_group(requests, original_error)
             cleanup_errors = []
             for state, transaction in zip(requests, pending):
                 try:
@@ -994,6 +1012,8 @@ class KVExecutionCoordinator:
                                 changed_blocks=changed,
                             )
                 except BaseException as original_error:
+                    if scope is not None:
+                        scope.fail_group(requests, original_error)
                     cleanup_errors = []
                     publication_started = bool(
                         transaction.ownership_publication_started
@@ -1044,8 +1064,11 @@ class KVExecutionCoordinator:
                         except BaseException:
                             pass
                     raise
+        if scope is not None and all(state.pending_append is None for state in requests):
+            scope._tick = None
         if runtime.active_tier_enabled:
-            return (SlotMapping(pages, offsets),)
+            return tuple(SlotMapping(row_pages, tx.slot_offsets)
+                         for row_pages, tx in zip(tier_pages, pending))
         return tuple(
             SlotMapping(item.slot_page_ids, item.slot_offsets)
             for item in pending
@@ -1065,11 +1088,16 @@ class KVExecutionCoordinator:
     ):
         runtime = self.runtime
         requests = tuple(requests)
-        if runtime.active_tier_enabled and len(requests) != 1:
+        scope = getattr(runtime, "_tier_ragged_scope", None)
+        if scope is None and runtime.active_tier_enabled and len(requests) != 1:
             raise NotImplementedError(
                 "Active Tier attention currently supports batch 1"
             )
         query_lengths = snapshot_host_lengths(query_lengths)
+        if scope is not None:
+            scope.guard(requests, query_lengths)
+            if not causal:
+                raise ValueError("tiered dense research requires causal attention")
         total_tokens = sum(query_lengths)
         normalized_query = query
         if query.ndim == 4 and query.shape[0] == 1 and len(requests) == 1:
@@ -1142,7 +1170,7 @@ class KVExecutionCoordinator:
                 self._dense_ineligible("readiness")
                 dense_reason = "readiness"
         query = normalized_query.contiguous()
-        if dense_target:
+        if dense_target and scope is None:
             if dense_reason is None:
                 requests[0].ensure_active()
                 if not runtime.request_table.owns(requests[0]):
@@ -1293,7 +1321,7 @@ class KVExecutionCoordinator:
                 runtime._metrics.observe_decode_execution(
                     selected_metadata_d2h=int(is_cuda_bridge),
                     selected_metadata_d2h_bytes=(
-                        8 * (2 + (9 if tiered_rgkv_decode else 3) * selected_count)
+                        8 * (len(requests) + 1 + (9 if tiered_rgkv_decode else 3) * selected_count)
                         if is_cuda_bridge else 0
                     ),
                     host_scalar_readbacks=int(is_cuda_bridge),
@@ -1307,8 +1335,8 @@ class KVExecutionCoordinator:
                     python_attention_wave_count=2 * selected_count,
                 )
             return self._attend_active_tier(
-                requests[0], layer, request, selected, workload,
-                selected_entries=selected_entries,
+                requests, layer, request, selected, workload,
+                selected_entries=selected_entries, scope=scope,
             )
         if selected.logical_block_ids.device.type == "cuda":
             selected_count = int(selected.flat_page_ids.shape[0])
@@ -1494,7 +1522,7 @@ class KVExecutionCoordinator:
         return result
 
     def _attend_active_tier(
-        self, state, layer, request, selected, workload, selected_entries=None
+        self, states, layer, request, selected, workload, selected_entries=None, scope=None
     ):
         """Run exact attention through one-page residency waves."""
 
@@ -1502,8 +1530,15 @@ class KVExecutionCoordinator:
         bridged_device_selection = selected_entries is not None
         if selected_entries is None:
             selected_entries = selected.resolve_entries(
-                (state,), runtime.page_pool
+                states, runtime.page_pool
             )
+        if scope is not None:
+            owners = tuple(state for state, length in zip(states, request.batch_view.host_sequence_lengths)
+                           for _ in range((length + runtime.page_size - 1) // runtime.page_size))
+            if len(owners) != len(selected_entries):
+                raise ValueError("dense selected span does not match request page counts")
+        else:
+            owners = (states[0],) * len(selected_entries)
         handles = tuple(entry.handle for entry in selected_entries)
         selected_keys_ordered = tuple(
             runtime._tier_registered_key(entry.handle)
@@ -1522,6 +1557,7 @@ class KVExecutionCoordinator:
         @contextmanager
         def page_loader(index):
             nonlocal visit, prefetch_submissions
+            state = owners[index]
             key = selected_keys_ordered[index]
             if key is None:
                 raise KVLifecycleError(
@@ -1554,77 +1590,112 @@ class KVExecutionCoordinator:
         workload = classify_paged_workload(request.batch_view, phase=workload).value
         if runtime._metrics._route_event_sink is not None:
             self._route_started = (
-                "active_tier_streaming", workload, (state,), layer, started,
+                "active_tier_streaming", workload, states, layer, started,
             )
+        failure_phase = "compute"
+        fence = None
         try:
-            result = runtime._tier_streaming_attention.execute(
-                request,
-                page_loader,
-                page_metadata=tuple(
-                    (entry.logical_block_id, entry.valid_tokens)
-                    for entry in selected_entries
-                ),
-            )
+            if scope is not None:
+                result = runtime._tier_streaming_attention.execute_ragged_dense(
+                    request, page_loader, selected_entries, states, scope)
+            else:
+                result = runtime._tier_streaming_attention.execute(
+                    request, page_loader, page_metadata=tuple(
+                        (entry.logical_block_id, entry.valid_tokens) for entry in selected_entries))
             self._engine_returned = True
-        except BaseException as error:
+            failure_phase = "physical_readset"
+            if visited_keys != selected_keys:
+                raise KVLifecycleError(
+                    "temporary attention pin/read set diverged from Selection"
+                )
+            if not prefetched_keys.issubset(selected_keys):
+                raise KVLifecycleError(
+                    "Active Tier prefetched a page outside Selection"
+                )
+            elapsed = (time.perf_counter() - started) * 1000.0
+            runtime._metrics.attention_calls += 1
+            if workload == PagedWorkload.DECODE:
+                runtime._metrics.decode_attention_ms += elapsed
+            else:
+                runtime._metrics.prefill_attention_ms += elapsed
+            workspace_bytes = int(
+                result.provider_metrics.get("workspace_bytes", 0)
+            )
+            runtime._metrics.workspace_peak_bytes = max(
+                runtime._metrics.workspace_peak_bytes, workspace_bytes
+            )
+            failure_phase = "completion_event"
+            completion_fence = (
+                self._attention_completion_fence(
+                    result, "attention_tiered_call", request_ids=tuple(st.request_id for st in states),
+                    source_handles=handles) if scope is not None
+                else self._attention_completion_fence(result, "attention_tiered_call")
+            )
+            if completion_fence is None:
+                if scope is not None and runtime.device.type == "cuda":
+                    raise KVLifecycleError("missing group CUDA completion event")
+                fence = runtime.ownership._fence(
+                    "attention_tiered_streaming",
+                    request_id=tuple(state.request_id for state in states),
+                    source_handles=handles,
+                ).mark_completed(runtime.ownership._next_operation_epoch())
+            else:
+                fence = completion_fence
+            failure_phase = "completion_registration"
+            runtime.ownership._remember_fence(fence)
+            failure_phase = "diagnostic_publication"
+            result.provider_metrics["attention_fence_id"] = fence.operation_id
+            result.provider_metrics["selected_pin_count"] = 1
+            result.provider_metrics["tiered_selected_pages"] = len(handles)
+            result.provider_metrics["kernel_actual_read_pages"] = len(visited_keys)
+            result.provider_metrics["temporary_attention_pin_peak"] = 1
+            result.provider_metrics["prefetch_selected_only"] = True
+            result.provider_metrics["prefetch_unique_pages"] = len(prefetched_keys)
+            result.provider_metrics["prefetch_page_submissions"] = prefetch_submissions
             runtime._metrics.record_attention_execution(
                 engine=runtime._tier_streaming_attention.name,
                 workload=workload, execution_path="active_tier_streaming",
                 residency_path=("cold_page_migration" if prefetched_keys
-                                else "all_resident"), status="failed",
-                error=type(error).__name__,
-                route_context=self._route_context(
-                    (state,), layer, (time.perf_counter() - started) * 1000.0
-                ),
+                                else "all_resident"),
+                status=("submitted" if completion_fence is not None else "completed"),
+                completion_fence=completion_fence,
+                route_context=self._route_context(states, layer, elapsed),
             )
+            return result
+        except BaseException as error:
+            if scope is not None:
+                # A bookkeeping error after computation must not make a tick
+                # replayable. A registered event is not completion evidence.
+                scope.failed_attention = {
+                    "request_ids": tuple(state.request_id for state in states),
+                    "handles": handles, "fence": fence, "phase": failure_phase,
+                    "error": error, "device": str(runtime.device),
+                }
+                failed = dict(engine=runtime._tier_streaming_attention.name,
+                    workload=workload, execution_path="active_tier_streaming",
+                    residency_path=("cold_page_migration" if prefetched_keys else "all_resident"),
+                    status="failed", error=type(error).__name__,
+                    route_result=("model_output_not_published:" + failure_phase))
+                try:
+                    runtime._metrics.record_attention_execution(
+                        **failed, route_context=self._route_context(states, layer,
+                        (time.perf_counter() - started) * 1000.0))
+                except BaseException as diagnostic_error:
+                    # Never ask a failed sink to emit again. Preserve a local
+                    # failure count separately from external diagnostic delivery.
+                    error.kv_diagnostic_error = diagnostic_error
+                    runtime._metrics.record_attention_execution(**failed, emit_route=False)
+                finally:
+                    scope.fail_group(states, error)
+            else:
+                # Preserve the B1 observation contract for unscoped callers.
+                if self._engine_returned:
+                    raise
+                runtime._metrics.record_attention_execution(
+                    engine=runtime._tier_streaming_attention.name,
+                    workload=workload, execution_path="active_tier_streaming",
+                    residency_path=("cold_page_migration" if prefetched_keys else "all_resident"),
+                    status="failed", error=type(error).__name__,
+                    route_context=self._route_context(states, layer,
+                        (time.perf_counter() - started) * 1000.0))
             raise
-        if visited_keys != selected_keys:
-            raise KVLifecycleError(
-                "temporary attention pin/read set diverged from Selection"
-            )
-        if not prefetched_keys.issubset(selected_keys):
-            raise KVLifecycleError(
-                "Active Tier prefetched a page outside Selection"
-            )
-        elapsed = (time.perf_counter() - started) * 1000.0
-        runtime._metrics.attention_calls += 1
-        if workload == PagedWorkload.DECODE:
-            runtime._metrics.decode_attention_ms += elapsed
-        else:
-            runtime._metrics.prefill_attention_ms += elapsed
-        workspace_bytes = int(
-            result.provider_metrics.get("workspace_bytes", 0)
-        )
-        runtime._metrics.workspace_peak_bytes = max(
-            runtime._metrics.workspace_peak_bytes, workspace_bytes
-        )
-        completion_fence = self._attention_completion_fence(
-            result, "attention_tiered_call"
-        )
-        if completion_fence is None:
-            fence = runtime.ownership._fence(
-                "attention_tiered_streaming",
-                request_id=(state.request_id,),
-                source_handles=handles,
-            ).mark_completed(runtime.ownership._next_operation_epoch())
-        else:
-            fence = completion_fence
-        runtime.ownership._remember_fence(fence)
-        result.provider_metrics["attention_fence_id"] = fence.operation_id
-        result.provider_metrics["selected_pin_count"] = 1
-        result.provider_metrics["tiered_selected_pages"] = len(handles)
-        result.provider_metrics["kernel_actual_read_pages"] = len(visited_keys)
-        result.provider_metrics["temporary_attention_pin_peak"] = 1
-        result.provider_metrics["prefetch_selected_only"] = True
-        result.provider_metrics["prefetch_unique_pages"] = len(prefetched_keys)
-        result.provider_metrics["prefetch_page_submissions"] = prefetch_submissions
-        runtime._metrics.record_attention_execution(
-            engine=runtime._tier_streaming_attention.name,
-            workload=workload, execution_path="active_tier_streaming",
-            residency_path=("cold_page_migration" if prefetched_keys
-                            else "all_resident"),
-            status=("submitted" if completion_fence is not None else "completed"),
-            completion_fence=completion_fence,
-            route_context=self._route_context((state,), layer, elapsed),
-        )
-        return result

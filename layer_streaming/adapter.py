@@ -387,7 +387,20 @@ class ModelAdapter:
         raise NotImplementedError
 
     def build_execution_plan(self, config, policy=None):
-        raise NotImplementedError
+        from .execution_plan import build_execution_plan
+        from .model_registry import resolve_model
+        declaration=getattr(self,"dense_weight_bindings",None)
+        if not callable(declaration):
+            raise NotImplementedError("adapter has no registered dense weight contract")
+        policy = policy or ExecutionPolicy.from_config(config)
+        geometry=self.build_geometry(config)
+        model=resolve_model(config)
+        layers=model.layers
+        if model.model_type!=geometry.model_type:
+            raise ValueError("adapter geometry disagrees with registered model identity")
+        specs=tuple(self.enumerate_weights(config,policy=policy))
+        return build_execution_plan(geometry,specs,policy,layers=layers,
+                                    bindings=declaration(config,policy,geometry,specs,layers))
 
     def validate_checkpoint(self, index, config, policy=None):
         raise NotImplementedError
@@ -553,54 +566,11 @@ class LlamaModelAdapter(ModelAdapter):
                     compute_dtype=policy.lm_head_dtype,
                 )
             )
-        projection_shapes = (
-            (
-                "self_attn",
-                "q_proj",
-                "attention_q",
-                (geometry.num_attention_heads * geometry.head_dim, geometry.hidden_size),
-            ),
-            (
-                "self_attn",
-                "k_proj",
-                "attention_k",
-                (geometry.kv_width, geometry.hidden_size),
-            ),
-            (
-                "self_attn",
-                "v_proj",
-                "attention_v",
-                (geometry.kv_width, geometry.hidden_size),
-            ),
-            (
-                "self_attn",
-                "o_proj",
-                "attention_o",
-                (geometry.hidden_size, geometry.num_attention_heads * geometry.head_dim),
-            ),
-            (
-                "mlp",
-                "gate_proj",
-                "mlp_gate",
-                (geometry.intermediate_size, geometry.hidden_size),
-            ),
-            (
-                "mlp",
-                "up_proj",
-                "mlp_up",
-                (geometry.intermediate_size, geometry.hidden_size),
-            ),
-            (
-                "mlp",
-                "down_proj",
-                "mlp_down",
-                (geometry.hidden_size, geometry.intermediate_size),
-            ),
-        )
+        from .dense_weight_layout import projection_slots
         for layer in range(geometry.num_hidden_layers):
             prefix = "model.layers.{}".format(layer)
-            for block, operation, role, shape in projection_shapes:
-                key = "{}.{}.{}.weight".format(prefix, block, operation)
+            for target, role, _, shape in projection_slots(geometry):
+                key = prefix + "." + target
                 if quantization is None:
                     specs.append(
                         WeightSpec.dense(
@@ -715,13 +685,10 @@ class LlamaModelAdapter(ModelAdapter):
             vocab_chunk_bytes=policy.vocab_chunk_bytes,
         )
 
-    def build_execution_plan(self, config, policy=None):
-        from .execution_plan import build_execution_plan
-
-        policy = policy or ExecutionPolicy.from_config(config)
-        geometry = self.build_geometry(config)
-        specs = self.enumerate_weights(config, policy=policy)
-        return build_execution_plan(geometry, specs, policy)
+    def dense_weight_bindings(self,config,policy,geometry,specs,layers):
+        """Llama/Qwen Dense share the standard HF physical names; extensions can override this declaration."""
+        from .dense_weight_layout import conventional_bindings
+        return conventional_bindings(geometry,specs,layers)
 
     def build_transfer_units(self, geometry, policy):
         if policy.weight_format == WeightFormat.BF16:

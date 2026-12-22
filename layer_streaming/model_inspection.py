@@ -59,13 +59,19 @@ def weight_bindings(spec, policy=None):
         yield from hook.weight_bindings(spec, policy)
         return
     adapter = spec.adapter()
-    for w in adapter.enumerate_weights(spec.config,policy=policy):
+    physical=tuple(adapter.enumerate_weights(spec.config,policy=policy))
+    declare=getattr(adapter,"dense_weight_bindings",None)
+    if callable(declare):
+        # An adapter owns its actual physical names; inspection and execution use the same declaration.
+        yield from declare(spec.config,policy,adapter.build_geometry(spec.config),physical,spec.layers)
+        return
+    for w in physical:
         yield from _bind(w.key,w.logical_shape,w.storage_dtype,w.role,w.alias_of,w.quantization)
 
 
 def _linear(binding):
     k = binding.source
-    return len(binding.shape)==2 and (binding.role=="linear" or
+    return len(binding.shape)==2 and (binding.role in {"linear","lm_head","attention_q","attention_k","attention_v","attention_o","mlp_gate","mlp_up","mlp_down"} or
         (not k.endswith((".scale",".scales")) and
          (k=="lm_head.weight" or any(t in k for t in ("_proj.weight",".gate.weight",".w1.weight",".w2.weight",".w3.weight")))))
 

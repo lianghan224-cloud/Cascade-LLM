@@ -1,6 +1,8 @@
 """Byte-addressed, mixed-dtype execution plans."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field, replace
+import json
+from types import MappingProxyType
 from typing import Dict, Mapping, Optional, Sequence, Tuple
 
 from .backends import backend_for_weight
@@ -186,6 +188,49 @@ class ExecutionPlan:
     workspace_bytes: int
     vocab: VocabPlacement
     slot_count: int = 2
+    source_names: Mapping[str,str] = field(default_factory=dict)
+
+    source_policy: str | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.source_names,Mapping): raise ValueError("invalid checkpoint source mapping")
+        mapping=dict(self.source_names)
+        if any(k not in self.weights or not isinstance(v,str) or not v or k==v for k,v in mapping.items()):
+            raise ValueError("invalid or unused checkpoint source mapping")
+        if len({mapping.get(k,k) for k in self.weights})!=len(self.weights):
+            raise ValueError("duplicate physical checkpoint source")
+        if bool(mapping)!=(self.source_policy is not None) or (mapping and not isinstance(self.source_policy,str)):
+            raise ValueError("mapped source keys require a rebindable policy")
+        object.__setattr__(self,"source_names",MappingProxyType(mapping))
+
+    def source_name(self,logical):
+        if logical not in self.weights: raise KeyError(logical)
+        return self.source_names.get(logical,logical)
+
+    def verify_checkpoint_binding(self,checkpoint):
+        """Never authorize a same-shaped tensor swap using only a serialized plan/header."""
+        if not self.source_names: return
+        from .adapter import ExecutionPolicy
+        from .model_registry import resolve_model
+        from .specs import QuantizationSpec
+        opts=json.loads(self.source_policy)
+        if opts.get("quantization") is not None:
+            opts["quantization"]=QuantizationSpec.from_dict(opts["quantization"])
+        model=resolve_model(checkpoint)
+        if model.model_type!=self.geometry.model_type:
+            raise ValueError("checkpoint and mapped plan model identity differ")
+        adapter=model.adapter()
+        # Re-derive from the actual local config + trusted registered adapter, independent of
+        # names supplied by the serialized plan. Check offsets, units and aliases as well.
+        current=adapter.build_execution_plan(model.config,ExecutionPolicy(**opts))
+        if type(current) is not ExecutionPlan or current.as_dict()!=self.as_dict():
+            raise ValueError("mapped plan does not match registered checkpoint declarations")
+
+    def checkpoint_specs(self):
+        if not self.source_names: return tuple(self.weights.values())
+        return tuple(replace(w,name=self.source_name(k),alias_of=self.source_name(w.alias_of) if w.alias_of else None)
+                     for k,w in self.weights.items())
+
 
     @property
     def host_arena_bytes(self):
@@ -215,7 +260,8 @@ class ExecutionPlan:
 
     def as_dict(self):
         return {
-            "schema_version": EXECUTION_PLAN_SCHEMA_VERSION,
+            "schema_version": 2 if self.source_names else EXECUTION_PLAN_SCHEMA_VERSION,
+            **({"source_names": dict(sorted(self.source_names.items())), "source_policy": self.source_policy} if self.source_names else {}),
             "model_id": self.model_id,
             "geometry": self.geometry.as_dict(),
             "granularity": self.granularity.value,
@@ -271,7 +317,9 @@ class ExecutionPlan:
 
         value = dict(value)
         version = int(value.pop("schema_version", 0))
-        if version != EXECUTION_PLAN_SCHEMA_VERSION:
+        if (version==1 and ("source_names" in value or "source_policy" in value)) or (version==2 and not value.get("source_names")):
+            raise ValueError("source-name remaps require explicit plan schema version 2")
+        if version not in (EXECUTION_PLAN_SCHEMA_VERSION,2):
             raise ValueError(
                 "unsupported ExecutionPlan schema version {}".format(version)
             )
@@ -308,17 +356,6 @@ class ExecutionPlan:
         return cls(**value)
 
 
-def _operation_for(spec):
-    return spec.name.rsplit(".", 2)[-2]
-
-
-def _layer_for(spec):
-    parts = spec.name.split(".")
-    if len(parts) < 4 or parts[0:2] != ["model", "layers"]:
-        return None
-    return int(parts[2])
-
-
 def _build_region_layout(specs):
     cursors = {}
     offsets = {}
@@ -349,11 +386,12 @@ def _build_region_layout(specs):
     return offsets, regions
 
 
-def build_execution_plan(geometry, weight_specs, policy):
+def build_execution_plan(geometry, weight_specs, policy, *, bindings=None, layers=None):
     """Build the generic mixed-dtype plan without allocating model weights."""
 
     granularity = Granularity(policy.granularity)
-    specs = tuple(weight_specs)
+    from .dense_weight_layout import GROUPS, lower_dense_layout
+    specs, matrix_names, sources = lower_dense_layout(geometry,tuple(weight_specs),bindings,layers)
     by_name = {spec.name: spec for spec in specs}
     if len(by_name) != len(specs):
         raise ValueError("weight specifications contain duplicate names")
@@ -365,55 +403,7 @@ def build_execution_plan(geometry, weight_specs, policy):
             raise ValueError("alias {} refers to missing {}".format(alias, target))
     host_offsets, regions = _build_region_layout(specs)
 
-    projection_specs = [
-        spec
-        for spec in specs
-        if spec.role
-        in {
-            "attention_q",
-            "attention_k",
-            "attention_v",
-            "attention_o",
-            "mlp_gate",
-            "mlp_up",
-            "mlp_down",
-        }
-    ]
-    matrix_by_layer = {}
-    for spec in projection_specs:
-        layer = _layer_for(spec)
-        if layer is None:
-            raise ValueError("{} has no Llama layer id".format(spec.name))
-        matrix_by_layer.setdefault(layer, {})[_operation_for(spec)] = spec
-    expected_operations = (
-        "q_proj",
-        "k_proj",
-        "v_proj",
-        "o_proj",
-        "gate_proj",
-        "up_proj",
-        "down_proj",
-    )
-    for layer in range(geometry.num_hidden_layers):
-        missing = set(expected_operations).difference(matrix_by_layer.get(layer, {}))
-        if missing:
-            raise ValueError(
-                "layer {} is missing projections {}".format(
-                    layer, ", ".join(sorted(missing))
-                )
-            )
-
-    if granularity == Granularity.MATRIX:
-        groups = tuple((name, (name,)) for name in expected_operations)
-    elif granularity == Granularity.MATRIX_GROUP:
-        groups = (
-            ("qkv", ("q_proj", "k_proj", "v_proj")),
-            ("o_proj", ("o_proj",)),
-            ("gate_up", ("gate_proj", "up_proj")),
-            ("down_proj", ("down_proj",)),
-        )
-    else:
-        groups = (("layer", expected_operations),)
+    groups=GROUPS[granularity]
 
     def selected_backend(weight):
         return backend_for_weight(
@@ -428,7 +418,7 @@ def build_execution_plan(geometry, weight_specs, policy):
             tensors = []
             workspace_bytes = 0
             for member_name in member_names:
-                weight = matrix_by_layer[layer][member_name]
+                weight = by_name[matrix_names[layer][member_name]]
                 backend = selected_backend(weight)
                 quant_names = []
                 if weight.quantization is not None:
@@ -533,4 +523,6 @@ def build_execution_plan(geometry, weight_specs, policy):
         workspace_bytes=max(unit.workspace_bytes for unit in units),
         vocab=vocab,
         slot_count=int(policy.slot_count),
+        source_names=sources,
+        source_policy=(json.dumps(asdict(policy),sort_keys=True,separators=(",",":")) if sources else None),
     )

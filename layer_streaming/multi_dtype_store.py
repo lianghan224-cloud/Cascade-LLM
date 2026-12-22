@@ -160,6 +160,7 @@ class MultiDtypeWeightStore:
         return region.base_tensor[start:end].view(spec.storage_shape)
 
     def load_checkpoint(self, checkpoint, *, allow_extra=False):
+        self.plan.verify_checkpoint_binding(checkpoint)
         config_path = Path(checkpoint) / "config.json"
         if config_path.is_file():
             with config_path.open(encoding="utf-8") as source:
@@ -173,19 +174,22 @@ class MultiDtypeWeightStore:
                 return self.load_packed_int4_checkpoint(
                     checkpoint, layout=layout, group_size=group_size,
                 )
-        aliases = dict(self.plan.aliases)
+        physical_specs=self.plan.checkpoint_specs()
+        physical_to_logical={self.plan.source_name(key):key for key in self.plan.weights}
+        aliases={w.name:w.alias_of for w in physical_specs if w.alias_of}
         manifest = CheckpointManifest.from_path(checkpoint, aliases=aliases)
-        manifest.validate(tuple(self.plan.weights.values()),
+        manifest.validate(physical_specs,
                           allow_extra=allow_extra).raise_for_error()
         by_file = {}
         for name, tensor_manifest in manifest.tensors.items():
-            if name in self.plan.weights and self.plan.weights[name].alias_of is None:
+            logical=physical_to_logical.get(name)
+            if logical is not None and self.plan.weights[logical].alias_of is None:
                 by_file.setdefault(tensor_manifest.file, []).append(name)
         try:
             for filename, names in by_file.items():
                 with safe_open(filename, framework="pt", device="cpu") as source:
                     for name in names:
-                        destination = self.view(name)
+                        destination = self.view(physical_to_logical[name])
                         value = source.get_tensor(name)
                         if value.dtype != destination.dtype:
                             raise ValueError(
@@ -201,6 +205,8 @@ class MultiDtypeWeightStore:
     def load_packed_int4_checkpoint(self, checkpoint, *, layout, group_size,
                                     manifest=None):
         """Decode a preflighted AWQ/GPTQ checkpoint into the dense CPU arena."""
+        if self.plan.source_names:
+            raise ValueError("packed-int4 source remapping needs an explicit packed layout declaration")
         from .packed_quant import decode_packed_int4, validate_packed_int4_checkpoint
 
         manifest = manifest or validate_packed_int4_checkpoint(

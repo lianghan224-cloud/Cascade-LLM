@@ -15,7 +15,7 @@ from ..kv_policy import (
 )
 from .batch_state import build_paged_batch_view
 from .active_runtime import ActiveTierRuntimeMixin
-from .errors import KVLifecycleError, KVUnsupportedError
+from .errors import KVCapacityError, KVLifecycleError, KVUnsupportedError
 from .execution import KVExecutionCoordinator
 from .metrics import KVMetrics
 from .ownership import OwnershipManager
@@ -218,6 +218,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
     def _check_open(self):
         if self._closed:
             raise KVLifecycleError("KV runtime is closed")
+        scope = getattr(self, "_tier_ragged_scope", None)
+        if scope is not None:
+            scope.check()
     @property
     def provider_bundle(self):
         return self.dispatcher.bundle
@@ -238,6 +241,15 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
     ):
         with self._lock:
             self._check_open()
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.check()
+                if type(max_length) is not int or not 1 <= max_length <= scope.plan.max_context_tokens:
+                    raise ValueError("request exceeds explicit tiered context")
+                lengths = (max_length, *(st.block_table.max_length for st in self._requests.values()))
+                if sum((n + self.page_size - 1) // self.page_size for n in lengths) > min(
+                        self.page_count - self.page_pool.reserved_free_pages, self._tier_capacity_pages()):
+                    raise KVCapacityError("live request reservations exceed tiered page capacity")
             if self._provider_admission is not None:
                 self._provider_admission.validate_request_length(max_length)
             self._active_tier_admit(max_length)
@@ -252,6 +264,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         return self.request_table.request(request_id)
     def abort_append(self, state):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.interrupted_owner(state)
             self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 self._tier_abort_append(state)
@@ -265,6 +280,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
 
     def commit(self, state):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.check()
             self.request_table.owned_batch((state,))
             self._check_open()
             return self.ownership.commit(state)
@@ -282,6 +300,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
 
     def rollback(self, state, target_length, target_version=None):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.check()
             self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 raise KVUnsupportedError(
@@ -312,6 +333,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         slot_mappings=None,
     ):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.check()
             self._check_open()
             requests = self.request_table.owned_batch(requests)
             return build_paged_batch_view(
@@ -422,12 +446,18 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             return result
     def reset(self, state):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.check()
             self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 self._tier_unregister_state(state)
             return self.ownership.reset(state)
     def release(self, state):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.interrupted_owner(state)
             if state.lifecycle_state == RequestLifecycleState.RELEASED:
                 return
             self.request_table.owned_batch((state,))
@@ -480,6 +510,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             return self.profile_stats()
     def close(self):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.drain_for_cleanup()
             try:
                 if self._closed:
                     return

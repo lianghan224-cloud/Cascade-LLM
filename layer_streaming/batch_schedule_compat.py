@@ -201,6 +201,16 @@ def prepare_batch_schedule(kv_runtime, executor, model_runtime, *, max_queued, m
     if ((work_tokens is not None and (type(work_tokens) is not int or work_tokens < 1))
             or (work_requests is not None and (type(work_requests) is not int or work_requests < 1))):
         raise ValueError("model work item cannot fit one token and request")
+    scope = getattr(kv_runtime, "_tier_ragged_scope", None)
+    if scope is not None:
+        from .attention.paged.tiered_ragged_research import _Scope, TieredServiceBinding, for_schedule
+        if (type(scope) is not _Scope or type(binding) is not TieredServiceBinding
+                or binding is not scope._bound_service or scope.runtime is not kv_runtime
+                or any(type(n) is not int for n in supplied_limits)):
+            raise ValueError("continuous tiered batching needs the exact explicit research binding")
+        return for_schedule(binding, kv_runtime, executor, model_runtime, max_queued=max_queued,
+                            max_active=max_active, prefill_chunk_tokens=prefill_chunk_tokens,
+                            max_batch_size=max_batch_size, max_context_tokens=max_context_tokens)
     if kv_runtime.active_tier_enabled or kv_runtime.selection.name != "dense":
         raise ValueError("continuous batching currently requires dense GPU KV")
 
