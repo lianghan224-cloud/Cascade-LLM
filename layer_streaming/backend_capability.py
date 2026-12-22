@@ -15,7 +15,7 @@ import torch
 from .backends import (
     BackendUnavailableError,
     backend_for_weight,
-    default_backend_registry,
+    default_backend_registry, registered_linear_backend,
 )
 from .specs import normalize_dtype
 
@@ -182,7 +182,8 @@ class BackendSelection:
 
     @property
     def decode_fallback_explicit(self):
-        return "fallback" in self.decode
+        provider = default_backend_registry().get(self.decode)
+        return provider is not None and provider.info.is_fallback is True
 
     def as_dict(self):
         return {
@@ -211,6 +212,7 @@ class BackendPhasePlan:
     _owner_plan: object = field(compare=False, repr=False)
     device_name: Optional[str]
     prefill_m_limit: Optional[int] = None
+    _extension_names: frozenset = field(default_factory=frozenset, compare=False, repr=False)
 
     def check_runtime(self, plan, device):
         if plan is not self._owner_plan:
@@ -233,8 +235,12 @@ class BackendPhasePlan:
             other = current.get(name)
             # Extension registrations are mutable; builtins are fresh stateless
             # instances on every lookup. Execution always uses the original object.
-            if (other is None or (other is not provider if name.startswith("fused_")
-                                  else type(other) is not type(provider))):
+            registered = registered_linear_backend(name)
+            if (other is None
+                    or (name in self._extension_names and
+                        (registered is not provider or other is not provider))
+                    or (name not in self._extension_names and
+                        (registered is not None or type(other) is not type(provider)))):
                 raise ValueError(f"registered Linear provider changed: {name}")
 
     def check_item(self, meta, requestwise):
@@ -274,6 +280,7 @@ class BackendPhasePlan:
         result = self.selection.as_dict()
         result.update(
             {
+                "decode_fallback_explicit": self._registry[self.selection.decode].info.is_fallback is True,
                 "prefill_backends": dict(self.prefill_backends),
                 "decode_backends": dict(self.decode_backends),
                 "workspace_bytes": int(self.workspace_bytes),
@@ -485,4 +492,6 @@ def build_backend_phase_plan(
         _weights=MappingProxyType(weights), _owner_plan=plan, prefill_m_limit=prefill_m_limit,
         device_name=None if target is None else str(target),
         _registry=MappingProxyType({name: registry[name] for name in (selection.prefill, selection.decode)}),
+        _extension_names=frozenset(name for name in (selection.prefill, selection.decode)
+                                  if registered_linear_backend(name) is registry[name]),
     )

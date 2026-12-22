@@ -135,6 +135,19 @@ class BackendCapabilityTest(unittest.TestCase):
         )
         self.assertTrue(phase_plan.selection.decode_fallback_explicit)
 
+    def test_fallback_classification_uses_capability_not_name(self):
+        from unittest import mock
+        from types import SimpleNamespace
+        registry = {
+            "not_a_fallback": SimpleNamespace(info=SimpleNamespace(is_fallback=False)),
+            "explicit_dequant": SimpleNamespace(info=SimpleNamespace(is_fallback=True)),
+        }
+        with mock.patch("layer_streaming.backend_capability.default_backend_registry",
+                        return_value=registry):
+            self.assertFalse(BackendSelection("not_a_fallback","not_a_fallback").decode_fallback_explicit)
+            self.assertTrue(BackendSelection("explicit_dequant","explicit_dequant").decode_fallback_explicit)
+            self.assertFalse(BackendSelection("not_a_fallback","unknown_fallback").decode_fallback_explicit)
+
     def test_unregistered_fused_provider_fails_phase_plan(self):
         config = tiny_config()
         policy = ExecutionPolicy(

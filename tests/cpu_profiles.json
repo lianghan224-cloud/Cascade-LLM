@@ -347,7 +347,8 @@
         "BackendCapabilityTest.test_capability_reports_m_alignment_and_group_failures",
         "BackendCapabilityTest.test_qualification_rejects_decode_before_execute",
         "BackendCapabilityTest.test_phase_plan_is_sidecar_and_checks_both_phases",
-        "BackendCapabilityTest.test_unregistered_fused_provider_fails_phase_plan"
+        "BackendCapabilityTest.test_unregistered_fused_provider_fails_phase_plan",
+        "BackendCapabilityTest.test_fallback_classification_uses_capability_not_name"
       ],
       "test_batch_schedule_contract": [
         "ContractDataTest.test_contract_schema_immutable_and_no_partially_declared_mode",
