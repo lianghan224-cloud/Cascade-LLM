@@ -1,4 +1,4 @@
-"""Private Native B2 K/V packing probe, not a provider or a runner."""
+"""Dense Q1 Native varlen packing. Host metadata is checked under caller-owned pins."""
 from dataclasses import dataclass, fields
 import math
 from itertools import accumulate
@@ -40,9 +40,11 @@ class Lookup:
     q_indptr: tuple
     k_indptr: tuple
     max_k: int
+    geometry: tuple = (HQ, HKV, D)
+    page_size: int = PAGE
 
     def metrics(self):
-        repeated = len(self.flat) * D * 2 * 2
+        repeated = len(self.flat) * self.geometry[2] * 2 * 2
         descriptor = len(self.flat) * 8
         seq = 4 * (len(self.q_indptr) + len(self.k_indptr))
         return {
@@ -68,16 +70,47 @@ def integers(value, expected, label):
     return value
 
 
-def _validate_profile(rows, max_visible):
-    require(type(rows) is int and type(max_visible) is int
-            and (rows,max_visible) in ((2,MAX_VISIBLE),(4,MAX_VISIBLE),(2,2050)),
-            "the profile must pin two or four rows and a supported visible bound")
+def validate_packing_shape(rows, max_visible, geometry, page_size):
+    require(type(rows) is int and 1 <= rows < SEQ32, "invalid bounded row count")
+    require(type(max_visible) is int and 2 <= max_visible <= SEQ32, "invalid visible bound")
+    integers(geometry, 3, "head geometry")
+    h, k, d = geometry
+    require(0 < k <= h <= SEQ32 and h % k == 0, "invalid query/KV head grouping")
+    # BF16, no kernel-side padding adapter. The pinned Flash2 CUDA fwd ABI
+    # uses aligned, at-most-256-wide heads. Do not infer GPU qualification.
+    require(0 < d <= 256 and d % 8 == 0, "Flash BF16 requires aligned head dimension <= 256")
+    require(type(page_size) is int and 1 <= page_size <= SEQ32, "invalid page size")
 
 
-def validate_dense_snapshot(snap, pool_pages, *, rows=B, max_visible=MAX_VISIBLE, geometry=(HQ, HKV, D)):
-    """Check every pinned row before any operator uses the shared KV pools."""
-    _validate_profile(rows,max_visible)
-    B = rows
+def workspace_requirement(sizes, geometry, page_size, *, replicas=1):
+    """Explicit temporary tensors + conservative metadata/operator allowance.
+    Not physical allocator/driver peak or proof of native kernel internals.
+    """
+    h, _, d = geometry
+    n, total = len(sizes)*replicas, sum(sizes)*replicas
+    pages = sum((s + page_size-1)//page_size for s in sizes)*replicas
+    # BF16 repeated K and V; one int64 flattened gather; two int32 offsets.
+    pack = total*h*(4*d+8) + (n+1)*8
+    # All host-ABI metadata conversions and concatenation, worst non-aliasing.
+    metadata = 16*(9*n+3+6*pages)
+    # Output, LSE (rounded query block), RNG and allocator alignment slack.
+    aux = n*h*(2*d+128*4) + 65536
+    return pack + metadata + aux
+
+
+def _check_budget(sizes, geometry, page_size, workspace_bytes):
+    require(sum(sizes) <= SEQ32, "packed int32 sequence total overflow")
+    if workspace_bytes is not None:
+        require(type(workspace_bytes) is int and 0 < workspace_bytes <= IDX64
+                and workspace_requirement(sizes,geometry,page_size) <= workspace_bytes,
+                "packed decode exceeds explicit workspace budget")
+
+
+def validate_dense_snapshot(snap, pool_pages, *, rows=B, max_visible=MAX_VISIBLE,
+                            geometry=(HQ, HKV, D), page_size=PAGE, workspace_bytes=None):
+    """Check every row before constructing row indices for either pool."""
+    validate_packing_shape(rows, max_visible, geometry, page_size)
+    B, PAGE = rows, page_size
     require(type(snap) is Snapshot, "protected Snapshot required")
     require(type(pool_pages) is int and 1 <= pool_pages <= IDX64 // (geometry[1] * PAGE * geometry[2] * 2),
             "invalid or overflowing pool capacity")
@@ -91,13 +124,14 @@ def validate_dense_snapshot(snap, pool_pages, *, rows=B, max_visible=MAX_VISIBLE
     integers(snap.append_pages, append_size, "append pages")
     integers(snap.append_offsets, append_size, "append offsets")
     require(len(set(snap.request_ids)) == B and all(i >= 0 for i in snap.request_ids),
-            "requires two distinct request IDs" if B == 2 else "requires four distinct request IDs")
+            f"requires {B} distinct request IDs")
     require(snap.host_query == snap.observed_query == (1,)*B,
-            "requires exactly two Q1 rows" if B == 2 else "requires exactly four Q1 rows")
+            f"requires exactly {B} Q1 rows")
     require(integers(snap.query_indptr, B+1, "query indptr") == tuple(range(B+1)), "bad Q1 boundaries")
     sizes = snap.host_sequence
     require(snap.observed_sequence == sizes and all(2 <= s <= max_visible for s in sizes),
             f"causal decode requires existing visible KV, strictly bounded to {max_visible}")
+    _check_budget(sizes,geometry,PAGE,workspace_bytes)
     require(snap.positions == tuple(s-1 for s in sizes), "requires terminal positions")
     lengths = tuple((s + PAGE - 1) // PAGE for s in sizes)
     ptr = tuple(accumulate((0, *lengths)))
@@ -121,9 +155,13 @@ def validate_dense_snapshot(snap, pool_pages, *, rows=B, max_visible=MAX_VISIBLE
     return sizes,ptr,p
 
 
-def build_lookup(snap, pool_pages, *, rows=B, max_visible=MAX_VISIBLE):
+def build_lookup(snap, pool_pages, *, rows=B, max_visible=MAX_VISIBLE,
+                 geometry=(HQ,HKV,D), page_size=PAGE, workspace_bytes=None):
     """Validate fresh already-protected host facts, then produce bounded rows."""
-    sizes,ptr,p=validate_dense_snapshot(snap,pool_pages,rows=rows,max_visible=max_visible)
+    sizes,ptr,p=validate_dense_snapshot(snap,pool_pages,rows=rows,max_visible=max_visible,
+                                      geometry=geometry,page_size=page_size,workspace_bytes=workspace_bytes)
+    HQ,HKV,_=geometry
+    PAGE=page_size
     index = []
     for a,b in zip(ptr,ptr[1:]):
         for page, valid in zip(p.physical[a:b], p.valid[a:b]):
@@ -133,7 +171,7 @@ def build_lookup(snap, pool_pages, *, rows=B, max_visible=MAX_VISIBLE):
     require(total <= SEQ32 and len(index) == HQ*total
             and 0 <= min(index) <= max(index) < pool_pages*HKV*PAGE,
             "bad packed bounds")
-    return Lookup(tuple(index), tuple(range(rows+1)), tuple(accumulate((0,*sizes))), max(sizes))
+    return Lookup(tuple(index), tuple(range(rows+1)), tuple(accumulate((0,*sizes))), max(sizes),geometry,page_size)
 
 
 def _check_buffers(key, value, data_ptr):
@@ -144,7 +182,7 @@ def _check_buffers(key, value, data_ptr):
 
 
 def snapshot_from_protected_request(torch, request, device, *, rows=B, max_visible=MAX_VISIBLE,
-                                    geometry=(HQ, HKV, D)):
+                                    geometry=(HQ, HKV, D),page_size=PAGE,workspace_bytes=None):
     """Read checked metadata from an actual pinned PagedAttentionInput.
 
     Caller must hold Ownership/Location page pins and producer-readiness fences
@@ -152,8 +190,8 @@ def snapshot_from_protected_request(torch, request, device, *, rows=B, max_visib
     boundary (not DevicePagedAttentionInput). This is not an ownership guard.
     Validates every metadata shape before one bounded host readback.
     """
-    _validate_profile(rows,max_visible)
-    B = rows
+    validate_packing_shape(rows,max_visible,geometry,page_size)
+    B, PAGE = rows,page_size
     batch, selected = request.batch_view, request.selected_pages
     require((request.page_size, request.num_query_heads, request.num_kv_heads,
              request.head_dim, batch.page_size) == (PAGE, *geometry, PAGE)
@@ -170,6 +208,7 @@ def snapshot_from_protected_request(torch, request, device, *, rows=B, max_visib
     ids = integers(batch.request_ids, B, "request IDs")
     sizes = integers(batch.host_sequence_lengths, B, "host sequence length")
     require(all(2 <= s <= max_visible for s in sizes), "unbounded host lengths")
+    _check_budget(sizes,geometry,PAGE,workspace_bytes)
     queries = integers(batch.host_query_lengths, B, "host query length")
     require(queries == (1,)*B, "not Q1 decode")
     n_pages = sum((s+PAGE-1)//PAGE for s in sizes)
@@ -209,11 +248,11 @@ def snapshot_from_protected_request(torch, request, device, *, rows=B, max_visib
 
 
 def prepare_protected_snapshot(request, *, expected_device, host_abi_type, rows=B, max_visible=MAX_VISIBLE,
-                               geometry=(HQ, HKV, D)):
+                               geometry=(HQ, HKV, D),page_size=PAGE,workspace_bytes=None):
     """Read the checked pair ABI under the coordinator's original ownership pins."""
     import torch
-    _validate_profile(rows,max_visible)
-    B = rows
+    validate_packing_shape(rows,max_visible,geometry,page_size)
+    B, PAGE = rows,page_size
     require(type(request) is host_abi_type and not hasattr(request,"validate_device_decode"),
             "requires exact host ABI request type")
     device = torch.device(expected_device)
@@ -230,14 +269,18 @@ def prepare_protected_snapshot(request, *, expected_device, host_abi_type, rows=
             and tuple(key.shape[1:]) == (kv_heads,PAGE,dim)
             and key.stride() == value.stride() == hnd, "bad HND K/V shape or strides")
     _check_buffers(key,value,lambda t:t.data_ptr())
-    return snapshot_from_protected_request(torch,request,device,rows=B,max_visible=max_visible,geometry=geometry)
+    return snapshot_from_protected_request(torch,request,device,rows=B,max_visible=max_visible,geometry=geometry,
+                                           page_size=PAGE,workspace_bytes=workspace_bytes)
 
 
-def prepare_lookup_torch(request, *, expected_device, host_abi_type, rows=B, max_visible=MAX_VISIBLE):
+def prepare_lookup_torch(request, *, expected_device, host_abi_type, rows=B, max_visible=MAX_VISIBLE,
+                         geometry=(HQ,HKV,D),page_size=PAGE,workspace_bytes=None):
     """Prepare torch operands without invoking Flash or selecting a fallback."""
     snap=prepare_protected_snapshot(request,expected_device=expected_device,host_abi_type=host_abi_type,
-                                   rows=rows,max_visible=max_visible)
-    return build_lookup(snap,request.key_pool_view.shape[0],rows=rows,max_visible=max_visible)
+                                   rows=rows,max_visible=max_visible,geometry=geometry,
+                                   page_size=page_size,workspace_bytes=workspace_bytes)
+    return build_lookup(snap,request.key_pool_view.shape[0],rows=rows,max_visible=max_visible,
+                        geometry=geometry,page_size=page_size,workspace_bytes=workspace_bytes)
 
 
 def pack_torch_operands(request, lookup):
@@ -245,6 +288,7 @@ def pack_torch_operands(request, lookup):
     import torch
     query, key, value = request.query, request.key_pool_view, request.value_pool_view
     device = query.device
+    HQ, _, D = lookup.geometry
     idx = torch.tensor(lookup.flat,dtype=torch.int64,device=device)
     k,v = (x.view(-1,D).index_select(0,idx).view(-1,HQ,D) for x in (key,value))
     # One lookup allocation supplies both reads; the pointers are row delimiters,

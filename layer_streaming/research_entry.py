@@ -22,6 +22,14 @@ class PrivateB1Protocol:
         return next((key for pattern, key, _ in self.devices if re.fullmatch(pattern, device)), None)
 
 
+def trusted_batch_research_plan(plan):
+    from .attention.paged.native_batch_research import NativeBatchResearchPlan
+    if type(plan) is NativeBatchResearchPlan:
+        return True
+    from .attention.paged.native_varlen_research import NativeVarlenResearchPlan
+    return type(plan) is NativeVarlenResearchPlan
+
+
 PRIVATE_B1 = {
     "qwen3_moe_private_b1": PrivateB1Protocol(
         "reference_paged_exact",

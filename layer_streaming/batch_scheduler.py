@@ -73,8 +73,14 @@ class ContinuousBatchScheduler:
             if hybrid_binding is not None or getattr(model_runtime, "run_batch_work_item", None) is not None:
                 raise ValueError("explicit Linear phase sidecar requires a local Dense execution path")
             if self._schedule.capability.phase_separated:
-                admitted = tuple(w for w in self._schedule.capability.decode_widths if w <= self.max_batch_size)
-                if any(w not in self._linear_plan.decode_widths for w in admitted):
+                domain = self._schedule.capability.decode_widths
+                linear_domain = self._linear_plan.decode_widths
+                if type(domain) is range and type(linear_domain) is range:
+                    covered = (linear_domain.start == linear_domain.step == 1
+                               and min(domain.stop - 1, self.max_batch_size) in linear_domain)
+                else:
+                    covered = all(w in linear_domain for w in domain if w <= self.max_batch_size)
+                if not covered:
                     raise ValueError("Linear phase plan does not cover scheduled Decode widths")
             cols = bool(getattr(executor, "requestwise_linear", False))
             if self.max_batch_size > 1 and self._linear_plan.requestwise_linear != cols:

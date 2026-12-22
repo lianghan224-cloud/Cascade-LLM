@@ -11,7 +11,7 @@ class BatchScheduleCapability:
     """Declared scheduling constraints only, not an attention or numerical qualification."""
 
     prefill_mode: str = CHUNKED_MIXED
-    decode_widths: tuple[int, ...] = ()
+    decode_widths: tuple[int, ...] | range = ()
     full_prefill_tokens: int | None = None
     visible_tokens: int | None = None
     reservation_tokens: int | None = None
@@ -35,7 +35,10 @@ class BatchScheduleCapability:
         if self.prefill_mode != FULL_SINGLETON:
             raise ValueError("unknown batch prefill policy")
         widths = self.decode_widths
-        if (type(widths) is not tuple or not widths or any(type(w) is not int or w < 1 for w in widths)
+        if type(widths) is range:
+            if widths.start != 1 or widths.step != 1 or widths.stop < 2:
+                raise ValueError("dynamic Decode needs a contiguous nonempty 1..N interval")
+        elif (type(widths) is not tuple or not widths or any(type(w) is not int or w < 1 for w in widths)
                 or widths[0] != 1 or widths != tuple(sorted(set(widths)))):
             raise ValueError("decode widths must be unique increasing positive integers starting at 1")
         bounds = (self.full_prefill_tokens, self.visible_tokens, self.reservation_tokens,
@@ -65,6 +68,22 @@ class BatchScheduleCapability:
     def phase_separated(self):
         return self.prefill_mode == FULL_SINGLETON
 
+    @property
+    def dynamic_width(self):
+        """Runtime width domain, distinct from a list of frozen qualification arms."""
+        return type(self.decode_widths) is range
+
+    def permits_limits(self, max_active, max_batch_size):
+        if any(type(n) is not int or n < 1 for n in (max_active, max_batch_size)):
+            return False
+        upper = self.decode_widths[-1]
+        return (max_batch_size <= min(max_active, upper) if self.dynamic_width
+                else max_active == max_batch_size == upper)
+
+    def width_report(self):
+        return ({"min": 1, "max": self.decode_widths[-1], "policy": "contiguous_research"}
+                if self.dynamic_width else list(self.decode_widths))
+
     def choose(self, needs_prefill, limit, prefill_streak):
         """Select by position; caller rotates winners and owns all execution."""
         if not self.phase_separated:
@@ -73,7 +92,9 @@ class BatchScheduleCapability:
         ready = tuple(index for index, needed in enumerate(needs_prefill) if not needed)
         if pending is not None and (not ready or prefill_streak < self.max_consecutive_prefills):
             return (pending,), prefill_streak + 1
-        width = max((value for value in self.decode_widths if value <= min(limit, len(ready))), default=0)
+        upper = min(limit, len(ready))
+        width = (min(upper, self.decode_widths[-1]) if self.dynamic_width else
+                 max((value for value in self.decode_widths if value <= upper), default=0))
         return ready[:width], 0
 
 

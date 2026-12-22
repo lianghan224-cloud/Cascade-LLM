@@ -96,7 +96,7 @@ def serve_olmoe(args, config, parser, safety_margin_mib, *, native_batch=None, o
             native_batch.check_registered_route()
         except ValueError as error:
             parser.error(str(error))
-        if (args.max_batch_size != cap.decode_widths[-1] or args.max_active != args.max_batch_size
+        if (not cap.permits_limits(args.max_active, args.max_batch_size)
                 or args.page_size != cap.page_size or args.page_count < native_batch.min_pages
                 or args.prefill_chunk_tokens != cap.full_prefill_tokens or args.host != "127.0.0.1"
                 or args.resident_lm_head or args.slots != 2 or args.prefetch_depth != 2 or args.vocab_chunk_mib != 4
@@ -126,7 +126,8 @@ def serve_olmoe(args, config, parser, safety_margin_mib, *, native_batch=None, o
     if native_batch is not None:
         limits.update(max_context_tokens=cap.reservation_tokens,
                       attention_workspace_bytes=phased_olmoe_workspace(native_batch))
-    maximum = min(cap.full_prefill_tokens if cap else args.max_batch_size * args.prefill_chunk_tokens,
+    maximum = min(max(cap.full_prefill_tokens, args.max_batch_size) if cap and cap.dynamic_width else
+                  cap.full_prefill_tokens if cap else args.max_batch_size * args.prefill_chunk_tokens,
                   args.page_count * args.page_size)
     low, high, selected = 1, maximum, None
     while low <= high:
@@ -151,7 +152,7 @@ def serve_olmoe(args, config, parser, safety_margin_mib, *, native_batch=None, o
             "model_compatibility":args.model_compatibility,
             "mode": "single", "device": "cuda", "model_type": "olmoe",
             "capability": "cuda_streaming_pending_device_validation",
-            **({"phase_routes": dict(cap.phase_routes), "decode_widths": cap.decode_widths,
+            **({"phase_routes": dict(cap.phase_routes), "decode_widths": cap.width_report(),
                 "qualification": "experimental_pending_GPU"} if cap else {}),
             "weight_mode": "pinned_staging", "topology": {"dp": 1, "pp": 1, "ep": 1, "tp": 1},
             "scheduler": {"max_queued": args.max_queued, "max_active": args.max_active,
@@ -307,8 +308,8 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
     args = parser.parse_args(argv)
     # Private qualification harness only; no public CLI or default registry expansion.
     if _native_research_plan is not None:
-        from layer_streaming.attention.paged.native_batch_research import NativeBatchResearchPlan
-        if (type(_native_research_plan) is not NativeBatchResearchPlan
+        from layer_streaming.research_entry import trusted_batch_research_plan
+        if (not trusted_batch_research_plan(_native_research_plan)
                 or args.native_phased_decode != _native_research_plan.provider
                 or args.mode != "single" or args.device != "cuda" or args.devices is not None
                 or args.kv_prefill_backend != "gather_sdpa_prefill"):
@@ -442,9 +443,11 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
                 or args.aligned_bf16 or args.requestwise_numerics
                 or args.kv_attention_backend is not None or (not explicit_phased and args.kv_prefill_backend is not None)
                 or args.page_size != capability.page_size or args.page_count < min_pages
-                or args.prefill_chunk_tokens != prefill_cap or args.max_batch_size != width
-                or args.max_active != width or args.vocab_chunk_mib != 4 or args.host != "127.0.0.1"
+                or args.prefill_chunk_tokens != prefill_cap or not capability.permits_limits(args.max_active, args.max_batch_size)
+                or args.vocab_chunk_mib != 4 or args.host != "127.0.0.1"
                 or safety_margin_mib < 1024):
+            if capability.dynamic_width:
+                parser.error("dynamic research service exceeds batch/resource limits or has conflicting single-CUDA options")
             parser.error(f"Native B{width}{'-2K' if native_long else ''} requires a qualified single CUDA model, loopback, "
                          f"page{capability.page_size} (>={min_pages} pages), max-active=max-batch-size={width}, "
                          f"full prefill cap {prefill_cap}, 4 MiB vocab chunks, "
@@ -539,7 +542,8 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
                                     for rank, kv in zip(ranks, kv_bytes)):
         parser.error("CPU service weight and KV capacity exceeds 128 MiB per rank")
     rank_budgets = []
-    max_work_tokens = prefill_cap if native_batch else args.max_batch_size * args.prefill_chunk_tokens
+    max_work_tokens = (max(prefill_cap, args.max_batch_size) if native_batch and native_batch.capability.dynamic_width
+                       else prefill_cap if native_batch else args.max_batch_size * args.prefill_chunk_tokens)
     requestwise_linear = args.requestwise_numerics or args.aligned_bf16 or native_batch is not None
     safety_bytes = safety_margin_mib * 1024 ** 2
     if native_batch:
@@ -585,7 +589,8 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
                     **({"decode_widths": list(native_batch.capability.decode_widths),
                         "three_ready": "planned_width2_rotation"}
                        if args.native_b4_short else {}),
-                    **({"decode_widths": list(native_batch.capability.decode_widths),
+                    **({"decode_widths": native_batch.capability.width_report(),
+                        "requested_max_batch_size": args.max_batch_size,
                         "model_type": config.model_type, "lm_head": policy.lm_head_mode.value,
                         "fallback": False} if explicit_phased else {}),
                     "phase_separated": True, "workspace_reserve_bytes": native_batch.decode_workspace_bytes,

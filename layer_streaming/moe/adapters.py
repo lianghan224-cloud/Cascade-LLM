@@ -150,6 +150,13 @@ class OlmoeModelAdapter(ModelAdapter):
     consume only the sidecar's semantic objects.
     """
 
+    def declare_research_batch_model(self, config):
+        # Reuse the original expert semantics/weight-layout checks. A new Decode
+        # operator is explicitly research-only even for the original checkpoint.
+        prior = self.declare_phased_batch_model(config)
+        from ..batch_service_plan import BatchServiceModel
+        return BatchServiceModel(prior.geometry, prior.dtype, ("native_flash_sdpa_decode_varlen_research",))
+
     def declare_phased_batch_model(self, config):
         """Bounded OLMoE execution semantics; not a hardware qualification."""
         import torch

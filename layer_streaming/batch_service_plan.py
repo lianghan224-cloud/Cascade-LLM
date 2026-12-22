@@ -39,6 +39,28 @@ class BatchServiceModel:
     dense_numerics: DenseBatchNumerics | None = None
 
 
+def research_dense_facts(config, geometry, numerics):
+    """Bounded common Dense ABI for experiments, independent of checkpoint size."""
+    from .model_contracts import value
+    from .model_registry import resolve_model
+    from .specs import normalize_dtype
+    spec = resolve_model(config)
+    layers = spec.layers
+    g = geometry
+    if (not layers or not all(layer.attention in ("mha", "gqa") and layer.ffn == "dense"
+                              and layer.state_kinds == ("paged_kv",) for layer in layers)
+            or normalize_dtype(value(config, "torch_dtype")) != "bfloat16"
+            or value(config, "quantization_config") is not None or g.tie_word_embeddings
+            or g.hidden_act != "silu" or g.head_dim % 2 or g.num_attention_heads % g.num_key_value_heads
+            or any(value(config, k) for k in ("attention_bias","mlp_bias","use_sliding_window",
+                    "sliding_window","attention_dropout","attn_logit_softcapping","final_logit_softcapping"))
+            or value(config, "use_cache", True) is not True or value(config, "pretraining_tp", 1) != 1
+            or value(config, "partial_rotary_factor", 1.0) != 1.0):
+        raise ValueError("dynamic research path requires supported untied BF16 dense/full-attention semantics")
+    return BatchServiceModel((g.num_attention_heads, g.num_key_value_heads, g.head_dim), "bf16",
+                             ("native_flash_sdpa_decode_varlen_research",), numerics)
+
+
 @dataclass(frozen=True)
 class _PhasedBatchService:
     capability: BatchScheduleCapability
@@ -61,6 +83,10 @@ class _PhasedBatchService:
     @property
     def min_pages(self):
         cap = self.capability
+        if cap.dynamic_width:
+            # No guarantee all owners can reserve maximum context simultaneously:
+            # each real request is charged in BatchScheduler.submit/admit.
+            return 1
         return max(cap.min_usable_pages, cap.decode_widths[-1] * (
             (cap.reservation_tokens + cap.page_size - 1) // cap.page_size))
 
@@ -114,11 +140,17 @@ class _PhasedBatchService:
             raise ValueError("live phased batch provider changed after construction")
 
     def _model_facts(self, adapter, config):
-        declare = getattr(adapter, "declare_phased_batch_model", None)
+        declare = getattr(adapter, ("declare_research_batch_model" if self.capability.dynamic_width
+                                    else "declare_phased_batch_model"), None)
         validate_executor = getattr(adapter, "validate_phased_batch_executor", None)
         if not callable(declare) or not callable(validate_executor):
             raise ValueError("resolved model adapter has no phased batch service qualification")
         model = declare(config)
+        if self.capability.dynamic_width:
+            from .model_contracts import value
+            ceiling = value(config, "max_position_embeddings")
+            if type(ceiling) is not int or self.capability.reservation_tokens > ceiling:
+                raise ValueError("dynamic research context exceeds the model position range")
         if (type(model) is not BatchServiceModel
                 or type(model.geometry) is not tuple or len(model.geometry) != 3
                 or any(type(n) is not int or n < 1 for n in model.geometry)
@@ -236,8 +268,8 @@ def resolve_phased_batch_service(registry, *, decode, prefill, research_plan=Non
     scope = getattr(backend, "_research_scope", None)
     expected_sm = "sm86"
     if research_plan is not None:
-        from .attention.paged.native_batch_research import NativeBatchResearchPlan
-        if type(research_plan) is not NativeBatchResearchPlan or scope is None:
+        from .research_entry import trusted_batch_research_plan
+        if not trusted_batch_research_plan(research_plan) or scope is None:
             raise ValueError("an exact scoped Native batch research provider is required")
         research_plan.verify_registry(registry, decode, prefill)
         expected_sm = research_plan.target.sm
@@ -249,7 +281,8 @@ def resolve_phased_batch_service(registry, *, decode, prefill, research_plan=Non
             or type(profile.workspace_bytes) is not int or profile.workspace_bytes <= 0
             or profile.workspace_bytes != backend.workspace_bytes
             or type(prefill_workspace) is not int or prefill_workspace < 0
-            or ((prefill_workspace > 0) != (capability.min_usable_pages > 0))
+            or (not capability.dynamic_width and (prefill_workspace > 0) != (capability.min_usable_pages > 0))
+            or (capability.dynamic_width and prefill_workspace <= 0)
             or backend.is_reference or prefill_backend.is_reference
             or not decode_cap.supports_decode or not prefill_cap.supports_prefill
             or any(not getattr(cap, head_mode) or not cap.supports_partial_tail

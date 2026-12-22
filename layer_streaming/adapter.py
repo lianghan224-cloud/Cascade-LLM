@@ -467,6 +467,16 @@ class LlamaModelAdapter(ModelAdapter):
             hidden_act=str(_config_value(config, "hidden_act", "silu")),
         )
 
+    def declare_research_batch_model(self, config):
+        """Unqualified semantic binding, never the production qualification."""
+        from .batch_service_plan import DenseBatchNumerics, research_dense_facts
+        from .llama31 import Llama31DecodeExecutor
+        geometry = self.build_geometry(config)
+        rope = _config_value(config, "rope_scaling")
+        if rope is not None and (not isinstance(rope, dict) or rope.get("rope_type") != "llama3"):
+            raise ValueError("research Llama requires implemented default or Llama3 RoPE")
+        return research_dense_facts(config, geometry, DenseBatchNumerics(Llama31DecodeExecutor, False))
+
     def declare_phased_batch_model(self, config):
         """Retain the existing Llama service qualification, outside generic provisioning."""
         from .batch_service_plan import BatchServiceModel, DenseBatchNumerics

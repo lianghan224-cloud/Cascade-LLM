@@ -141,8 +141,8 @@ class BackendPlan:
         if research_plan is None:
             service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill)
         else:
-            from .attention.paged.native_batch_research import NativeBatchResearchPlan
-            if type(research_plan) is not NativeBatchResearchPlan:
+            from .research_entry import trusted_batch_research_plan
+            if not trusted_batch_research_plan(research_plan):
                 raise ValueError("invalid phased research scope")
             self._check_device("cuda:{}".format(research_plan.device_index))
             service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill,

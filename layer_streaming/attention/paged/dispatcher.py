@@ -325,7 +325,8 @@ class PagedAttentionDispatcher:
                 request, phase=workload.capability_phase, workload=workload.value
             )
             self.last_decision["workload"] = workload.value
-            if getattr(provider, "phase_separated_native_b2", False):
+            if (getattr(provider, "prepare_route_before_dispatch", False)
+                    or getattr(provider, "phase_separated_native_b2", False)):
                 prepared_decode = provider.prepare_decode(request)
                 native_tick, native_op = provider.decode_route(request)
                 self.last_decision.update(native_tick=native_tick, native_op=native_op)
