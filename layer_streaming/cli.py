@@ -236,6 +236,9 @@ def main(argv=None):
     except RuntimeError as error:
         print(str(error), file=sys.stderr)
         return 1
+    if command in {"run", "serve", "benchmark"} and any(a.split("=", 1)[0] == "--execution-manifest" for a in arguments):
+        from .entry_manifest import command_main
+        return command_main(command, arguments)
     if command == "doctor":
         return doctor(arguments, plugin_records)
     if command == "inspect":

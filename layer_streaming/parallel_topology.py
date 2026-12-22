@@ -158,13 +158,14 @@ def load_rank_host_arena(checkpoint, plan, rank, *, pinned=False):
              if plan.weights[name].alias_of is None]
     by_file = {}
     for name in names:
-        by_file.setdefault(manifest.tensors[name].file, []).append(name)
+        physical = plan.source_name(name)
+        by_file.setdefault(manifest.tensors[physical].file, []).append(name)
     views = {}
     offset = 0
     for filename, file_names in by_file.items():
         with safe_open(filename, framework="pt", device="cpu") as source:
             for name in file_names:
-                tensor = source.get_tensor(name)
+                tensor = source.get_tensor(plan.source_name(name))
                 size = tensor.numel() * tensor.element_size()
                 view = arena[offset:offset + size].view(tensor.dtype).view(tensor.shape)
                 view.copy_(tensor)

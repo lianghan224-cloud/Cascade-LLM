@@ -9,7 +9,7 @@ import argparse
 import sys
 
 
-def main(argv=None, *, on_listening=None):
+def main(argv=None, *, on_listening=None, _manifest=None, _on_ready=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--research-sm", required=True)
@@ -53,7 +53,8 @@ def main(argv=None, *, on_listening=None):
         parser.error(str(exc))
     return serve([*extra, "--mode", "single", "--device", "cuda",
                   "--native-phased-decode", plan.provider, "--kv-prefill-backend", "gather_sdpa_prefill"],
-                 on_listening=on_listening, _native_research_plan=plan)
+                 on_listening=on_listening, _native_research_plan=plan,
+                 **({'_manifest': _manifest, '_on_ready': _on_ready} if _manifest is not None else {}))
 
 
 if __name__ == "__main__":

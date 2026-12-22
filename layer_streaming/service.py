@@ -107,6 +107,7 @@ class StreamingBatchService:
             if _borrow_for_http and self.batch_demand_policy is None:
                 raise ValueError("early HTTP queue binding requires the batch demand policy")
             request_start_seconds = kwargs.pop("request_start_seconds", None)
+            timing_scope = kwargs.pop("_timing_scope", None)
             if request_id is None:
                 request_id = 1 if self.last_request_id is None else self.last_request_id + 1
             request_id = int(request_id)
@@ -127,8 +128,8 @@ class StreamingBatchService:
             if self.timing is not None:
                 self.request_timings[request_id] = self.timing.request(
                     start_at=request_start_seconds,
-                    scope=("http_to_service_queue" if request_start_seconds is not None
-                           else "service_submit"))
+                    scope=(timing_scope or ("http_to_service_queue" if request_start_seconds is not None
+                           else "service_submit")))
             if self.batch_demand_policy is not None:
                 self._consumer_idle_since[request_id] = self._consumer_clock()
                 try:
@@ -389,7 +390,7 @@ class StreamingBatchService:
             messages, tokenize=True, add_generation_prompt=True, truncation=False, **template_args,
         )
 
-    def submit_body(self, body, started, *, _borrow_for_http=False):
+    def submit_body(self, body, started, *, _borrow_for_http=False, _timing_scope=None):
         if not isinstance(body, dict):
             raise ValueError("request must be a JSON object")
         unknown = body.keys() - {"request_id", "messages", "prompt", "prompt_tokens",
@@ -420,6 +421,8 @@ class StreamingBatchService:
             options["eos_token_ids"] = eos
         if not isinstance(body.get("sampling", {}), dict):
             raise ValueError("sampling must be an object")
+        if _timing_scope is not None:
+            options["_timing_scope"] = _timing_scope
         sampling = SamplingConfig(**body.get("sampling", {})).validate()
         if _borrow_for_http:
             options["_borrow_for_http"] = True
@@ -687,7 +690,11 @@ def make_http_server(service, host="127.0.0.1", port=0, *, readiness=None):
                 else:
                     request_id = service.submit_body(body, request_started).request_id
             except (KeyError, TypeError, ValueError, RuntimeError, OverflowError, RecursionError) as error:
-                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                data = {"error": str(error)}
+                if hasattr(service, "entry_identity"):
+                    from .entry_errors import rejection
+                    data["code"] = rejection(error)
+                payload = json.dumps(data).encode("utf-8")
                 overloaded = service.pull_delivery and isinstance(error, BatchAdmissionQueueFull)
                 self.send_response(429 if overloaded else 400)
                 self.send_header("Content-Type", "application/json")

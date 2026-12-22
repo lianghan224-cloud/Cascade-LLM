@@ -495,37 +495,21 @@ class LlamaModelAdapter(ModelAdapter):
         rope = _config_value(config, "rope_scaling")
         if rope is not None and (not isinstance(rope, dict) or rope.get("rope_type") != "llama3"):
             raise ValueError("research Llama requires implemented default or Llama3 RoPE")
-        return research_dense_facts(config, geometry, DenseBatchNumerics(Llama31DecodeExecutor, False))
+        if rope is not None:
+            from math import isfinite
+            for key in ("factor", "low_freq_factor", "high_freq_factor"):
+                value = rope.get(key)
+                if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                    raise ValueError("invalid Llama3 RoPE " + key)
+            if (rope["factor"] < 1 or rope["high_freq_factor"] <= rope["low_freq_factor"]
+                    or type(rope.get("original_max_position_embeddings")) is not int
+                    or rope["original_max_position_embeddings"] < 1):
+                raise ValueError("invalid Llama3 RoPE scaling range")
+        return research_dense_facts(config, geometry, DenseBatchNumerics(Llama31DecodeExecutor, False), qk_norm="none")
 
     def declare_phased_batch_model(self, config):
-        """Retain the existing Llama service qualification, outside generic provisioning."""
-        from .batch_service_plan import BatchServiceModel, DenseBatchNumerics
-        from .llama31 import Llama31DecodeExecutor
-
-        if (_config_value(config, "model_type") != "llama"
-                or (_config_value(config, "hidden_size"), _config_value(config, "intermediate_size"),
-                    _config_value(config, "num_hidden_layers"), _config_value(config, "num_attention_heads"),
-                    _config_value(config, "num_key_value_heads"), _config_value(config, "vocab_size"))
-                != (4096, 14336, 32, 32, 8, 128256)
-                or _config_value(config, "head_dim", 128) != 128
-                or _config_value(config, "hidden_act") != "silu"
-                or _config_value(config, "pretraining_tp", 1) != 1
-                or _config_value(config, "attention_bias", False) or _config_value(config, "mlp_bias", False)
-                or _config_value(config, "quantization_config") is not None
-                or not isinstance(_config_value(config, "rope_scaling"), dict)
-                or _config_value(config, "rope_scaling").get("rope_type") != "llama3"):
-            raise ValueError("Native B2/B4 requires the unquantized Llama 3.1 8B BF16 geometry")
-        import torch
-
-        if _config_value(config, "torch_dtype") != torch.bfloat16 or _config_value(config, "tie_word_embeddings"):
-            raise ValueError("Native B2/B4 requires untied BF16 model weights")
-        geometry = self.build_geometry(config)
-        return BatchServiceModel(
-            (geometry.num_attention_heads, geometry.num_key_value_heads, geometry.head_dim), "bf16",
-            decode_providers=("native_flash_sdpa_decode_b2", "native_flash_sdpa_decode_b4_short",
-                              "native_flash_sdpa_decode_b2_2k", "native_flash_sdpa_decode_b2_2k_serial_attention"),
-            dense_numerics=DenseBatchNumerics(Llama31DecodeExecutor, stream_lm_head=False),
-        )
+        from .legacy_batch_recipes import llama_legacy_recipe
+        return llama_legacy_recipe(self, config)
 
     def validate_phased_batch_executor(self, config, executor, *, device, kv_runtime):
         from .llama31 import Llama31DecodeExecutor

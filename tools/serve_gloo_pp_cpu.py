@@ -241,7 +241,7 @@ def serve_olmoe(args, config, parser, safety_margin_mib, *, native_batch=None, o
     torch.cuda.empty_cache()
 
 
-def main(argv=None, *, on_listening=None, _native_research_plan=None):
+def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=None, _on_ready=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--host", default="127.0.0.1")
@@ -357,7 +357,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
         except ValueError as error:
             parser.error(str(error))
     decision = resolve_backend_plan(entry_config if entry_config is not None else spec, "serve", device=args.device, plan_only=args.plan_only,
-                            phased=args.native_phased_decode, prefill=args.kv_prefill_backend,
+                            phased=('cpu_dense_reference' if _manifest is not None and _manifest.profile == 'cpu_dense_reference' else args.native_phased_decode), prefill=args.kv_prefill_backend,
                             decode=args.native_phased_decode or args.kv_attention_backend, width=args.max_batch_size,
                             aligned=args.aligned_bf16)
     args.model_compatibility = (inspect_checkpoint(args.checkpoint, page_size=args.page_size,
@@ -366,6 +366,9 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
                            args.model_compatibility["tokenizer"]["status"] == "invalid"):
         print(json.dumps({"plan_only":True,"runtime_qualified":False,"model_compatibility":args.model_compatibility}, indent=2))
         raise SystemExit(2)
+    cpu_manifest = _manifest is not None and _manifest.profile == 'cpu_dense_reference'
+    if cpu_manifest and (args.device != 'cpu' or args.mode != 'single' or args.plan_only):
+        parser.error('explicit CPU reference manifest requires single CPU execution')
     if decision.route == "metadata":
         # A successful structural plan is not execution or production admission.
         print(json.dumps({"mode":args.mode,"device":args.device,"plan_only":True,
@@ -503,8 +506,14 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
                 args.resident_lm_head = not native_model.dense_numerics.stream_lm_head
         except (TypeError, ValueError, NotImplementedError) as error:
             parser.error(str(error))
+    if _manifest is not None:
+        # Registration and target qualification are separate. The CPU control must use
+        # the same registered semantic declaration, not an implicit Llama fallback.
+        model_facts = spec.adapter().declare_research_batch_model(config)
+        if model_facts.dense_numerics is None:
+            parser.error('unified manifest requires a standard Dense executor')
     dtype_ok = (config.torch_dtype == torch.bfloat16 or
-               (explicit_phased and config.torch_dtype == "bfloat16"))
+               ((explicit_phased or cpu_manifest) and config.torch_dtype == "bfloat16"))
     if (config.num_hidden_layers < world_size or not dtype_ok
             or config.tie_word_embeddings or args.top_k > config.vocab_size):
         parser.error("service requires untied BF16 weights and at least one layer per rank")
@@ -520,8 +529,12 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
         )
     adapter = native_model.adapter if native_batch else spec.adapter()
     plan = adapter.build_execution_plan(config, policy)
-    CheckpointManifest.from_path(args.checkpoint, aliases=plan.aliases).validate(
-        plan.weights.values(), allow_extra=not explicit_phased,
+    physical_specs = plan.checkpoint_specs()
+    if _manifest is not None or plan.schema_version != 1:
+        plan.verify_checkpoint_binding(args.checkpoint)
+    physical_aliases = {w.name: w.alias_of for w in physical_specs if w.alias_of}
+    CheckpointManifest.from_path(args.checkpoint, aliases=physical_aliases).validate(
+        physical_specs, allow_extra=not (explicit_phased or cpu_manifest),
     ).raise_for_error()
     if devices is None:
         devices = tuple("{}:{}".format(args.device, i) for i in range(world_size))
@@ -531,7 +544,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
         ranks = plan_pipeline_ranks(plan, devices, layer_counts)
     except ValueError as error:
         parser.error(str(error))
-    head_dim = plan.geometry.head_dim if explicit_phased else config.hidden_size // config.num_attention_heads
+    head_dim = plan.geometry.head_dim if explicit_phased or cpu_manifest else config.hidden_size // config.num_attention_heads
     kv_bytes = [
         (rank.layer_stop - rank.layer_start) * args.page_count * args.page_size
         * config.num_key_value_heads * head_dim
@@ -743,7 +756,8 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
                 resident_started = perf_counter()
                 resident = Resident(host, device)
                 resident_seconds = perf_counter() - resident_started
-                executor = decision.factory()(
+                executor_cls = model_facts.dense_numerics.executor_type if cpu_manifest else decision.factory()
+                executor = executor_cls(
                     config, resident,
                     kv_cache=SimpleNamespace(sequence_length=lambda: 0),
                     top_k=args.top_k,
@@ -797,9 +811,19 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
                             )
                             service.tokenizer = tokenizer
                             service.default_eos_token_ids = collect_stop_token_ids(config, tokenizer)
+                            if _manifest is not None:
+                                from layer_streaming.entry_manifest import observation as manifest_observation
+                                service.entry_identity = _manifest.identity(plan, scheduler, config)
+                            if _on_ready is not None:
+                                report_startup()
+                                return _on_ready(service, service.entry_identity)
                             server = make_http_server(
                                 service,
                                 host=args.host, port=args.port,
+                                **({"readiness": lambda: (
+                                    service.is_ready(),
+                                    {"identity": service.entry_identity, "observation": manifest_observation(service)}
+                                )} if _manifest is not None else {}),
                             )
                             report_startup()
                             print("{} {} SSE listening on {}:{}".format(

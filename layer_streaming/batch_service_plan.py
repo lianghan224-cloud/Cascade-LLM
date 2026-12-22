@@ -39,7 +39,7 @@ class BatchServiceModel:
     dense_numerics: DenseBatchNumerics | None = None
 
 
-def research_dense_facts(config, geometry, numerics):
+def research_dense_facts(config, geometry, numerics, *, qk_norm):
     """Bounded common Dense ABI for experiments, independent of checkpoint size."""
     from .model_contracts import value
     from .model_registry import resolve_model
@@ -47,6 +47,15 @@ def research_dense_facts(config, geometry, numerics):
     spec = resolve_model(config)
     layers = spec.layers
     g = geometry
+    from math import isfinite
+    expected_heads = (g.num_attention_heads, g.num_key_value_heads, g.head_dim)
+    if not all(isfinite(x) and x > 0 for x in (g.rope_theta, g.rms_norm_eps)):
+        raise ValueError("research Dense requires finite positive RoPE theta and RMSNorm epsilon")
+    if (len(layers) != g.num_hidden_layers or not all(
+            (layer.heads.query_heads, layer.heads.key_value_heads, layer.heads.head_dim) == expected_heads
+            and layer.qk_norm == qk_norm and layer.rope == "rotary" and layer.residual == "residual_add"
+            for layer in layers)):
+        raise ValueError("registered layer semantics conflict with Dense executor or head geometry")
     if (not layers or not all(layer.attention in ("mha", "gqa") and layer.ffn == "dense"
                               and layer.state_kinds == ("paged_kv",) for layer in layers)
             or normalize_dtype(value(config, "torch_dtype")) != "bfloat16"
