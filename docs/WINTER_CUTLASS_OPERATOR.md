@@ -18,3 +18,5 @@ python tools/accept_cutlass_linear.py --library "$OUT/libcascade_sm86.so" --cuda
 实验记录夹紧真实 M∈{1,2,7,16}、N=24、K=128、BF16/FP16 输入及尺度、group 32/64/128 与 per-channel；宿主 FP64 仅用同一组整数权重与尺度还原参考。group 路径仅 M=1，其他 M 必须明确拒绝；不会改用另一个算子。每行保存旧有 .08/.04 算子门限的错误数和最大绝对误差。另行对比量化整模型与原 BF16 模型的 D2 强制轨迹/自由生成。单算子成功不回答量化后模型质量、端到端服务或性能，完整证据缺一项即标 NOT_RUN/未完成。
 
 静态案例：CUTLASS 3.4.1、nvcc 11.6 从同一源码产生 SM80 和 SM86 两份 SASS；Torch 2.4.1+cu121 上必须以 cudart 主版本不匹配拒绝，不得运行。此案例不意味着两张卡上数值相符。生产编译应冻结 CUTLASS 版本、源码树、权重/scale 文件和设备规格，复跑独立对照。
+
+部署说明：仓库 Dockerfile 的 devel 阶段有 CUDA 工具和 binutils，最后的 CUDA runtime 阶段不承诺包含 cuobjdump/readelf。本项不是默认 BF16 部署所需。显式运行 W8A16 前在目标镜像核对两种可执行程序；缺少时拒绝加载，使用带对应 toolkit 和 binutils 的诊断环境。未修改或发布 Docker 镜像。

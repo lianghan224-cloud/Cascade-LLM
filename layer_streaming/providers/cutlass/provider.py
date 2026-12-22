@@ -69,9 +69,15 @@ class CutlassW8A16Provider:
         try:
             check_runtime_abi(self.artifact.cudart_major, torch.version.cuda)
             self._library = ctypes.CDLL(fd_path)
+            self._bind_loaded_symbols()
+        except AttributeError as exc:
+            self._verified_fd.close()
+            raise RuntimeError("old or incomplete CUTLASS library: rebuild with cutlass.build") from exc
         except BaseException:
             self._verified_fd.close()
             raise
+
+    def _bind_loaded_symbols(self):
         sm = self.artifact.sm
         target = self._library.cascade_cutlass_target_sm
         target.argtypes = []

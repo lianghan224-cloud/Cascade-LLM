@@ -57,6 +57,8 @@ class ArtifactReceipt:
 
 
 def runtime_abi(path, *, pass_fds=()):
+    if shutil.which("readelf") is None:
+        raise RuntimeError("binutils readelf is required to verify the loaded libcudart ABI")
     output = subprocess.check_output(["readelf","-d",str(path)], pass_fds=pass_fds, text=True)
     versions = re.findall(r"\(NEEDED\).*?\[libcudart\.so\.(\d+)(?:\.\d+)*\]",output)
     if len(versions) != 1:
@@ -81,12 +83,14 @@ def verify(stream, metadata, targets, listing, cudart):
         raise ValueError("CUTLASS artifact architecture/ABI/format identity mismatch")
     binary_hash = digest(stream)
     if binary_hash != metadata.build_environment.get("binary_sha256"):
-        raise ValueError("CUTLASS artifact SHA-256 does not match its build receipt")
+        raise ValueError("CUTLASS artifact SHA-256 absent or mismatched; rebuild with cutlass.build")
     return ArtifactReceipt(binary_hash, sm, 2, listing, cudart)
 
 
 def open_verified(path):
     path = Path(path).resolve(strict=True)
+    if not Path(str(path) + ".metadata.json").is_file():
+        raise FileNotFoundError("CUTLASS build manifest missing; rebuild with cutlass.build")
     metadata = ProviderBuildMetadata.read(str(path) + ".metadata.json")
     stream = path.open("rb")
     try:
