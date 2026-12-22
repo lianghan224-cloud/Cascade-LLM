@@ -1,0 +1,137 @@
+"""D2 release evidence, research only. A fresh process/output directory per arm; never runs a card by default."""
+import argparse
+import hashlib
+import json
+import os
+import sys
+import time
+import uuid
+from contextlib import redirect_stdout
+from pathlib import Path
+from .release_d2_evidence import case_check,demand,grade_numbers,validate_runs,check_ordinary_projection
+from .release_d2_routes import validate_routes
+from .qualify_generic_decode import digest,source_id,checked_sources,observed_sources,MANIFEST
+from .qualify_native_varlen import freeze_checkpoint
+
+def build_args(case,ckpt,sm,workspace,weight):
+    lim=case["limits"]
+    return ["--research-sm",sm,"--research-max-requests",str(lim["max_batch_requests"]),
+        "--research-max-context",str(lim["max_context_tokens"]),"--research-workspace-mib",str(workspace),
+        "--research-prefill-batch-tokens",str(lim["max_batch_tokens"]),"--","--checkpoint",str(ckpt),
+        "--max-active",str(lim["max_active"]),"--max-batch-size",str(lim["max_batch_requests"]),
+        "--prefill-chunk-tokens",str(lim["prefill_chunk_tokens"]),"--page-size",str(lim["page_size"]),
+        "--page-count",str(lim["page_count"]),"--gpu-weight-budget-mib",str(weight),
+        "--safety-margin-mib","1024","--pinned-budget-mib","512","--port","0"]
+
+def tokenizer_pin(ckpt):
+    names=("tokenizer.json","tokenizer_config.json","special_tokens_map.json","vocab.json","merges.txt",
+           "tokenizer.model","added_tokens.json","chat_template.jinja","generation_config.json")
+    pin={f:digest(ckpt/f) for f in names if (ckpt/f).is_file()}
+    demand("tokenizer.json" in pin or "tokenizer.model" in pin or {"vocab.json","merges.txt"}<=set(pin),"no tokenizer payload")
+    return pin
+
+def wheel_pin(wheel):
+    import zipfile
+    import layer_streaming
+    root=Path(layer_streaming.__file__).resolve().parent
+    actual={str(p.relative_to(root.parent)):digest(p) for p in root.rglob("*.py")}
+    with zipfile.ZipFile(wheel) as z:
+        names=[n for n in z.namelist() if n.startswith("layer_streaming/") and n.endswith(".py")]
+        demand(len(names)==len(set(names)) and set(names)==set(actual),"wheel vs checkout Python payload")
+        demand(all(hashlib.sha256(z.read(n)).hexdigest()==actual[n] for n in names),"wheel/source mismatch")
+    return {"sha256":digest(wheel),"checked_python_files":len(actual)}
+
+def write_json(path,value):
+    with path.open("x") as f:json.dump(value,f,indent=2,sort_keys=True,allow_nan=False)
+
+def load_arm(directory):
+    import torch
+    report=json.loads((directory/"receipt.json").read_text());raw=directory/"raw.pt"
+    demand(report["scope"]=="REAL_CUDA_DIAGNOSTIC_NOT_PRODUCTION" and digest(raw)==report["raw_sha256"],"incomplete/changed raw")
+    value=torch.load(raw,weights_only=True,map_location="cpu")
+    demand(value["run_id"]==report["run_id"] and value["arm"]==report["arm"] and
+           value["identity"]==report["identity"],"unbound run metadata")
+    return report,value["data"]
+
+def grade_directories(case,dirs):
+    reports=[];data=[]
+    for path in dirs:
+        a,b=load_arm(path);reports.append(a);data.append(b)
+    demand([a["arm"] for a in reports]==["teacher","hf","serial","serial","free"],"incorrect arm producer")
+    ident=reports[0]["identity"]
+    demand(all(a["identity"]==ident and a["runtime_sources"] and a["started_ns"]<a["ended_ns"] for a in reports)
+           and len({a["run_id"] for a in reports})==5 and len({a["raw_sha256"] for a in reports})==5,
+           "not independent identical-environment runs")
+    demand(reports[2]["pid"]!=reports[3]["pid"] and (reports[2]["ended_ns"]<=reports[3]["started_ns"] or reports[3]["ended_ns"]<=reports[2]["started_ns"]),
+           "singleton reruns must run separately")
+    demand(ident["case"]==case,"case substitution")
+    for a,b in zip(reports,data):
+        if a["arm"]!="hf":
+            validate_routes(b["calls"],b["events"],b["layers"])
+            if a["arm"] in ("free","teacher"):
+                normal=b["ordinary_control"]
+                validate_routes(normal["calls"],normal["events"],normal["layers"])
+                check_ordinary_projection(b,normal)
+        else:
+            for group in ("teacher","free"):
+                for r in case["requests"]:
+                    seq=b[group][r["id"]]
+                    demand(len(seq["ops"])==len(r["forced_ids"])+1 and all(x==
+                        [{"layer":i,"ops":{"aten::_scaled_dot_product_flash_attention":1}} for i in range(ident["layers"])] for x in seq["ops"]),"HF physical path")
+    result=grade_numbers(case,*data)
+    result["runs"]=[{"arm":a["arm"],"raw_sha256":a["raw_sha256"],"run_id":a["run_id"]} for a in reports]
+    result["scope"]="this case/checkout/device/checkpoint only; diagnostic instrumentation is NOT a timing benchmark"
+    return result
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);p.add_argument("arm",choices=("plan","hf","teacher","serial","free","grade"))
+    p.add_argument("--case",required=True,type=Path);p.add_argument("--output",required=True,type=Path)
+    p.add_argument("--checkpoint",type=Path);p.add_argument("--manifest",type=Path,default=MANIFEST);p.add_argument("--wheel",type=Path)
+    p.add_argument("--sm");p.add_argument("--workspace-mib",type=int,default=128);p.add_argument("--gpu-weight-mib",type=int,default=4096)
+    p.add_argument("--timeout",type=float,default=300);p.add_argument("--inputs",nargs=5,type=Path,metavar=("TEACHER","HF","SERIAL_1","SERIAL_2","HTTP_FREE"))
+    a=p.parse_args(argv); case=json.loads(a.case.read_text());case_check(case);out=a.output;out.mkdir(parents=True,exist_ok=False)
+    if a.arm=="grade":
+        if not a.inputs:p.error("--inputs TEACHER HF SERIAL_1 SERIAL_2 HTTP_FREE")
+        report=grade_directories(case,a.inputs);write_json(out/"report.json",report)
+        return 0 if report["strict"] and report["practical"] else 1
+    if not a.checkpoint or not a.sm or a.timeout<=0:p.error("explicit --checkpoint and --sm are required")
+    from tools.serve_native_varlen_research import main as serve
+    ckpt=a.checkpoint.resolve(); cfg=json.loads((ckpt/"config.json").read_text());case_check(case,cfg["vocab_size"])
+    argv=build_args(case,ckpt,a.sm,a.workspace_mib,a.gpu_weight_mib)
+    with (out/"plan.json").open("x") as f,redirect_stdout(f):serve(argv+["--plan-only"])
+    if a.arm=="plan":
+        write_json(out/"receipt.json",{"scope":"PLAN_ONLY_GPU_NOT_RUN","case":case,"argv":argv});return 0
+    import torch,transformers
+    from layer_streaming.attention_target import AttentionTarget
+    from layer_streaming.attention.paged.native_flash_sdpa_b2 import native_varlen_flash_op
+    from tools.research_old_model_replay import research_hw
+    from .qwen4_artifact_identity import checkpoint_identity
+    src=source_id();demand(checked_sources(src) and a.wheel is not None,"require clean source and matching --wheel")
+    weight,stats,stamps=freeze_checkpoint(ckpt,a.manifest,full=True);tok=tokenizer_pin(ckpt); extra=checkpoint_identity(ckpt)
+    hw=research_hw(torch,AttentionTarget(a.sm));schema=str(native_varlen_flash_op()._schema);wid=wheel_pin(a.wheel)
+    ident={"case":case,"case_sha256":digest(a.case),"args":argv,"abi":schema,"source":src,"wheel":wid,
+       "checkpoint":weight,"checkpoint_meta":extra,"tokenizer":tok,"device":hw,"dtype":"bf16","layers":cfg["num_hidden_layers"],
+       "transformers":str(transformers.__version__),"python":sys.version,"argv_schema":"native_varlen_ragged_v1"}
+    rid=str(uuid.uuid4());started=time.time_ns()
+    if a.arm=="hf":
+        from .release_d2_capture import hf_capture
+        hf=transformers.AutoModelForCausalLM.from_pretrained(ckpt,local_files_only=True,trust_remote_code=False,
+            torch_dtype=torch.bfloat16,attn_implementation="sdpa",device_map="cuda:0").eval()
+        demand(hf.config._attn_implementation=="sdpa" and next(hf.parameters()).dtype==torch.bfloat16,"wrong HF precision/implementation")
+        data=hf_capture(hf,case,"cuda:0",cuda=True)
+    else:
+        from .release_d2_http import service_capture
+        data=service_capture(serve,argv,case,a.arm,a.timeout)
+        validate_runs(case,data,a.arm)
+        if a.arm in ("teacher","free"):
+            # Fresh private service, same scheduled inputs, untouched ordinary LM-head finish.
+            normal=service_capture(serve,argv,case,a.arm,a.timeout,selected_only=True)
+            check_ordinary_projection(data,normal);data["ordinary_control"]=normal
+    demand(src==source_id() and stamps()==stats and tokenizer_pin(ckpt)==tok and checkpoint_identity(ckpt)==extra,
+           "source/checkpoint changed during run")
+    raw=out/"raw.pt";torch.save(dict(arm=a.arm,run_id=rid,identity=ident,data=data),raw)
+    write_json(out/"receipt.json",dict(scope="REAL_CUDA_DIAGNOSTIC_NOT_PRODUCTION",arm=a.arm,run_id=rid,identity=ident,
+        pid=os.getpid(),started_ns=started,ended_ns=time.time_ns(),runtime_sources=observed_sources(),raw_sha256=digest(raw)))
+    return 0
+
+if __name__=="__main__":raise SystemExit(main())
