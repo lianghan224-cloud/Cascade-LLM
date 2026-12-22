@@ -139,14 +139,14 @@
       "test_flash2_physical_domain",
       "test_a4_physical_independent",
       "test_native_ragged_prefill_scope",
-      "test_a2b_native_scope_independent"
+      "test_a2b_native_scope_independent",
+      "test_ragged_prefill_schedule",
+      "test_a2_phase_independent"
     ],
     "tiered_research": [
       "test_tiered_dense_ragged_research",
       "test_tiered_group_independent",
-      "test_kv_metrics",
-      "test_ragged_prefill_schedule",
-      "test_a2_phase_independent"
+      "test_kv_metrics"
     ]
   },
   "method_allowlists": {
@@ -488,6 +488,37 @@
         "NativeVarlenWitness.test_n3_n5_n7_ragged_continuous_evidence_does_not_qualify_cuda",
         "NativeVarlenWitness.test_invalid_events_counts_owner_abi_rejected",
         "NativeVarlenWitness.test_wrong_join_cancel_rows_ordered_top10_rejected"
+      ],
+      "test_flash2_physical_domain": [
+        "DirectPagedPhysicalTest.test_bound_ragged_operand_zero_copy_and_numerical_oracle",
+        "DirectPagedPhysicalTest.test_strict_shape_evidence_vs_private_plan_and_writer",
+        "DirectPagedPhysicalTest.test_phase_layout_scale_and_tail_fail_before_operator",
+        "DirectPagedPhysicalTest.test_no_previous_row_table_during_next_index_cast",
+        "DirectPagedPhysicalTest.test_pinned_build_and_cuda_operator_schema"
+      ],
+      "test_a4_physical_independent": [
+        "IndependentFlashPhysical.test_real_paged_rows_strided_no_copy_to_leaf_n3_vs_fp64_mqa_mha_gqa",
+        "IndependentFlashPhysical.test_q1_suffix_phase_and_abi_shape_workspace_negatives",
+        "IndependentFlashPhysical.test_legacy_scope_private_writer_intersection_and_direct_operator_abi"
+      ],
+      "test_native_ragged_prefill_scope": [
+        "NativeRaggedPrefill.test_explicit_routes_true_sdpa_and_numerics",
+        "NativeRaggedPrefill.test_partial_or_invalid_abi_fails_before_operator_and_stays_research"
+      ],
+      "test_a2b_native_scope_independent": [
+        "IndependentDualIntent.test_same_physical_input_different_work_intents_and_crossing_query"
+      ],
+      "test_ragged_prefill_schedule": [
+        "RaggedPrefillSchedule.test_offsets_reserve_future_owners_and_last_page",
+        "RaggedPrefillSchedule.test_chunked_dense_cpu_real_model_mixed_arrivals_full_logits_and_release",
+        "RaggedPrefillSchedule.test_regression_only_new_equals_old_at_identical_positions",
+        "RaggedPrefillSchedule.test_pool_admission_queues_for_physical_tier_then_reuses_released_capacity",
+        "RaggedPrefillSchedule.test_historical_plan_stays_singleton_and_short_prompt_gated"
+      ],
+      "test_a2_phase_independent": [
+        "IndependentPhaseE2E.test_true_chunked_ragged_prefill_q1_join_budget_and_serial_greedy",
+        "IndependentPhaseE2E.test_post_model_submission_error_not_replayed_or_published",
+        "IndependentPhaseE2E.test_external_and_cancelling_reservations_hold_queue_then_recover"
       ]
     },
     "tiered_research": {
