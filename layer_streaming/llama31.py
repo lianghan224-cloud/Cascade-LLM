@@ -1,7 +1,7 @@
 """Llama-3.1 8B/70B matrix-wise decode executor."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from .dense_state import DenseExecutionState as DecodeState
 import math
 
 import torch
@@ -43,15 +43,6 @@ def _repeat_kv(hidden_states, groups):
     return hidden_states.repeat_interleave(groups, dim=1)
 
 
-@dataclass
-class DecodeState:
-    hidden_states: torch.Tensor
-    position_ids: torch.Tensor
-    output_positions: torch.Tensor | None = None
-    layer_values: dict = field(default_factory=dict)
-    logits: object = None
-    topk_values: object = None
-    topk_indices: object = None
 
 
 class Llama31DecodeExecutor:

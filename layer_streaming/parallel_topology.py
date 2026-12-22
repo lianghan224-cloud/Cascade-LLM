@@ -280,7 +280,8 @@ def pack_pipeline_handoff(state, request_ids):
         raise ValueError("pipeline handoff requires a completed layer boundary")
     packed = state.output_positions is not None
     if (hidden.ndim != 3 or hidden.shape[0] != (1 if packed else len(request_ids))
-            or not request_ids
+            or not request_ids or len(set(request_ids)) != len(request_ids)
+            or not hidden.is_floating_point() or positions.device != hidden.device
             or positions.dtype != torch.long or positions.shape not in {
                 hidden.shape[:2], (1, hidden.shape[1])
             }):
@@ -289,6 +290,8 @@ def pack_pipeline_handoff(state, request_ids):
     if output_positions is not None and (
         output_positions.dtype != torch.long or output_positions.ndim != 1
         or output_positions.numel() != len(request_ids)
+        or output_positions.device != hidden.device
+        or int(output_positions[-1]) != hidden.shape[1] - 1
         or (output_positions < 0).any()
         or (output_positions >= hidden.shape[1]).any()
         or (output_positions[1:] <= output_positions[:-1]).any()
@@ -304,9 +307,9 @@ def pack_pipeline_handoff(state, request_ids):
 def unpack_pipeline_handoff(handoff, request_ids):
     if tuple(request_ids) != handoff.request_ids:
         raise ValueError("pipeline handoff request order changed")
-    from .llama31 import DecodeState
+    from .dense_state import DenseExecutionState
 
-    return DecodeState(
+    return DenseExecutionState(
         handoff.hidden_states.clone(), handoff.position_ids.clone(),
         None if handoff.output_positions is None else handoff.output_positions.clone(),
     )
@@ -341,7 +344,9 @@ def receive_pipeline_handoff(transport, edge, *, step, microbatch):
     if not hidden.request_ids and not hidden.packed:
         raise RuntimeError("PP source stage failed")
     positions = transport.receive(edge, step=step, microbatch=microbatch)
-    if (hidden.request_ids != positions.request_ids
+    if (hidden.payload.ndim != 3 or not hidden.payload.is_floating_point()
+            or len(set(hidden.request_ids)) != len(hidden.request_ids)
+            or hidden.request_ids != positions.request_ids
             or hidden.packed != positions.packed
             or positions.payload.dtype != torch.long
             or positions.payload.shape != hidden.payload.shape[:2]
@@ -356,7 +361,8 @@ def receive_pipeline_handoff(transport, edge, *, step, microbatch):
                 or selected.payload.shape != (len(hidden.request_ids), 1)):
             raise ValueError("pipeline output position frame disagrees")
         output_positions = selected.payload[:, 0]
-        if ((output_positions < 0).any()
+        if (int(output_positions[-1]) != hidden.payload.shape[1] - 1
+                or (output_positions < 0).any()
                 or (output_positions >= hidden.payload.shape[1]).any()
                 or (output_positions[1:] <= output_positions[:-1]).any()):
             raise ValueError("pipeline output positions are invalid")

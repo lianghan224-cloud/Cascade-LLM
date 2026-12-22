@@ -108,7 +108,8 @@ class PipelineBatchRuntime:
     def run_batch_work_item(self, executor, request_ids, tokens, positions):
         request_ids = tuple(request_ids)
         lengths = tuple(len(item) for item in tokens)
-        if (not request_ids or len(request_ids) > self.transport.max_request_ids
+        if (not request_ids or len(set(request_ids)) != len(request_ids)
+                or len(request_ids) > self.transport.max_request_ids
                 or len(tokens) != len(request_ids)
                 or len(positions) != len(request_ids)
                 or any(len(token) != len(position) or not token
@@ -116,6 +117,11 @@ class PipelineBatchRuntime:
             raise ValueError("PP work item tokens or request IDs are invalid")
         if sum(lengths) * self.plan.geometry.hidden_size * 4 > self.transport.max_payload_bytes:
             raise ValueError("PP work item exceeds activation byte budget")
+        owners = executor.kv_cache.states
+        if (tuple(st.request_id for st in owners) != request_ids
+                or any(tuple(pos) != tuple(range(st.sequence_length, st.sequence_length + size))
+                       for st, pos, size in zip(owners, positions, lengths))):
+            raise ValueError("PP request order or absolute positions differ from local KV")
         flat_tokens = [token for item in tokens for token in item]
         flat_positions = [position for item in positions for position in item]
         endpoints = [sum(lengths[:index + 1]) - 1 for index in range(len(lengths))]
@@ -200,10 +206,11 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                             raise ValueError("duplicate PP admission")
                         states[request_id] = kv_runtime.create_request(capacity, request_id)
                     else:
-                        state = states.pop(request_id, None)
+                        state = states.get(request_id)
                         if state is not None:
                             kv_runtime.quiesce()
                             kv_runtime.release(state)
+                            del states[request_id]
                 except Exception as error:
                     accepted = 0
                     failures.append((opcode, step, str(error)))
@@ -222,6 +229,11 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                 endpoints = tuple(int(item) for item in handoff.output_positions)
                 lengths = tuple(end - start for start, end in
                                 zip((-1,) + endpoints[:-1], endpoints))
+                visible = handoff.position_ids.reshape(-1).split(lengths)
+                if any(not torch.equal(pos, torch.arange(states[owner].sequence_length,
+                        states[owner].sequence_length + count, device=pos.device))
+                       for owner, pos, count in zip(ids, visible, lengths)):
+                    raise ValueError("PP packed positions differ from rank-local KV")
                 cache = RaggedBatchKVCache(kv_runtime, [states[item] for item in ids])
                 executor.kv_cache = LocalLayerKVCache(cache, rank)
                 executor.kv_cache.set_work_item(lengths)
