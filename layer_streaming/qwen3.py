@@ -46,6 +46,11 @@ class Qwen3ModelAdapter(LlamaModelAdapter):
             hidden_act=str(_config_value(config, "hidden_act", "silu")),
         )
 
+    def declare_research_batch_model(self, config):
+        from .batch_service_plan import DenseBatchNumerics, research_dense_facts
+        return research_dense_facts(config, self.build_geometry(config),
+                                    DenseBatchNumerics(Qwen3DecodeExecutor, True, "bf16_linear"))
+
     def declare_phased_batch_model(self, config):
         from .attention.paged.native_flash_sdpa_b2_2k_serial import NAME as SERIAL
         from .attention.paged.native_flash_sdpa_b4_short import NAME as SHORT4

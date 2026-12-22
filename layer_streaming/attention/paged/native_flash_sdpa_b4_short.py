@@ -17,6 +17,7 @@ _LOWER = b2.NativeFlashSDPAB2DecodeBackend()
 
 class NativeFlashSDPAB4ShortBackend(b2.NativeFlashSDPAB2DecodeBackend):
     name = NAME
+    lower = _LOWER
     phase_separated_native_b4 = True
     workspace_bytes = WORKSPACE_BYTES
     admission_profile = replace(
@@ -49,7 +50,7 @@ class NativeFlashSDPAB4ShortBackend(b2.NativeFlashSDPAB2DecodeBackend):
             start = state.sequence_length if pending is None else pending.start
             self._check(start >= 1, "four-row append never mixes Prefill and Decode")
             # The existing Native per-row limits and transaction checks.
-            b2._SINGLE.admit_append((state,),(1,))
+            self.singleton.admit_append((state,),(1,))
 
     def admit_attention(self, batch, query, device, causal, return_logsumexp, workload, page_count):
         if batch.batch_size in (1, 2):
@@ -66,7 +67,7 @@ class NativeFlashSDPAB4ShortBackend(b2.NativeFlashSDPAB2DecodeBackend):
             return super().validate_profile_request(request,architecture)
         self._b4_batch(request.batch_view)
         geom = (request.num_query_heads,request.num_kv_heads,request.head_dim,request.page_size)
-        self._check(architecture in (None,"sm86") and all(type(x) is int for x in geom)
+        self._check(architecture in (None,self._bound_target().sm) and all(type(x) is int for x in geom)
                     and geom == (HQ,HKV,D,PAGE), "unsupported architecture or geometry")
 
     def decode_route(self, request):
@@ -76,12 +77,12 @@ class NativeFlashSDPAB4ShortBackend(b2.NativeFlashSDPAB2DecodeBackend):
         return "native_packed_varlen_b4",b2.VARLEN_OP
 
     def prepare_decode(self, request):
+        self._bound_target()
         if type(request) is PagedAttentionInput and request.batch_view.batch_size in (1,2):
-            return partial(self._decode_lower, _LOWER.prepare_decode(request))
+            return partial(self._decode_lower, self.lower.prepare_decode(request))
         self.validate_profile_request(request)
         self.admit_stream(request.query.device)
-        self._check(torch.cuda.get_device_capability(request.query.device) == (8,6),
-                    "requires SM86")
+        self._check_execution_device(request.query.device)
         self.admit_attention(request.batch_view,request.query,request.query.device,
                              request.causal,request.return_logsumexp,"decode",
                              request.key_pool_view.shape[0])
@@ -93,7 +94,7 @@ class NativeFlashSDPAB4ShortBackend(b2.NativeFlashSDPAB2DecodeBackend):
     def _decode_lower(self, bound):
         result = bound()
         evidence = dict(result.provider_metrics)
-        evidence.setdefault("actual_attention_provider", _LOWER.name)
+        evidence.setdefault("actual_attention_provider", self.lower.name)
         evidence["provider"] = self.name
         return PagedAttentionOutput(result.output,result.logsumexp,evidence)
 

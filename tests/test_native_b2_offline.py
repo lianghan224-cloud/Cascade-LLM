@@ -1,6 +1,7 @@
 """CPU proof of exact packing, scheduler control flow, and CLI plan gates.
 
-No Torch required here. Native op PyTorch integration is tested separately
+Scheduler/pack are CPU-only. CLI uses actual config resolution and plan construction.
+Native op PyTorch integration is tested separately
 by test_native_b2_provider.py with real CPU tensors and mocked CUDA.
 """
 import argparse
@@ -143,6 +144,9 @@ class ScheduleTests(unittest.TestCase):
                                 schedule.__name__:schedule,compat.__name__:compat}).start()
         for source,target in ((SCHEDULE,schedule),(COMPAT,compat)):
             exec(compile(source.read_bytes(),str(source),"exec"),target.__dict__)
+        module.WorkItemMeta=schedule.WorkItemMeta
+        module.RAGGED_CHUNKS=schedule.RAGGED_CHUNKS
+        module.pack_prefill_chunks=schedule.pack_prefill_chunks
         module.prepare_batch_schedule=compat.prepare_batch_schedule
         exec(selected_defs(SCHED,{"ContinuousBatchScheduler","BatchRequest",
                                    "BatchAdmissionQueueFull"}),module.__dict__)
@@ -230,69 +234,36 @@ class PackTests(unittest.TestCase):
 
 class CLIPlanTests(unittest.TestCase):
     def test_exact_cli_plan_tuples_and_negative_options(self):
-        config=SimpleNamespace(model_type="llama",hidden_size=4096,intermediate_size=14336,
-              num_hidden_layers=32,num_attention_heads=32,num_key_value_heads=8,vocab_size=128256,
-              hidden_act="silu",rope_scaling={"rope_type":"llama3"},torch_dtype="bf16",
-              tie_word_embeddings=False,max_position_embeddings=131072)
-        record=[]
-        def budget(*a,**kw):
-            record.append(kw)
-            return None,SimpleNamespace(as_dict=lambda:kw)
-        fromenum=SimpleNamespace(RESIDENT=SimpleNamespace(value="resident"),
-                                 STREAMED=SimpleNamespace(value="streamed"))
-        ns=dict(argparse=argparse,json=json,os=os,Path=Path,
-                torch=SimpleNamespace(bfloat16="bf16",tensor=lambda *a,**k:SimpleNamespace(element_size=lambda:2)),
-                parse_cuda_device=lambda d:d,
-                require_visible_cuda=lambda *a:self.fail("plan-only touched CUDA"),
-                LlamaConfig=SimpleNamespace(from_pretrained=lambda *a,**k:config),
-                ExecutionPolicy=lambda **k:SimpleNamespace(**k),PlacementMode=fromenum,
-                LlamaModelAdapter=lambda:SimpleNamespace(build_execution_plan=lambda *a:SimpleNamespace(aliases={},weights={})),
-                CheckpointManifest=SimpleNamespace(from_path=lambda *a,**k:SimpleNamespace(
-                   validate=lambda *a,**k:SimpleNamespace(raise_for_error=lambda:None))),
-                plan_pipeline_ranks=lambda p,d,l:(SimpleNamespace(rank=0,layer_start=0,layer_stop=32,
-                   host_weight_bytes=0,resident_weight_bytes=0,kv_layer_ids=list(range(32))),),
-                plan_dense_rank_budget=budget)
-        exec(selected_defs(CLI,{"main"}),ns)
-        base=["--checkpoint","unused","--mode","single","--device","cuda",
-              "--max-active","2","--max-batch-size","2","--prefill-chunk-tokens","64","--plan-only"]
-        paged=ModuleType("layer_streaming.attention.paged")
-        registry=object()
-        paged.default_paged_registry=lambda:registry
-        resolver=ModuleType("layer_streaming.batch_service_plan")
-        def resolve(source, *, decode, prefill):
-            self.assertIs(source,registry)
-            self.assertEqual((decode,prefill),(NAME,"gather_sdpa_prefill"))
-            capability=SimpleNamespace(decode_widths=(1,2),full_prefill_tokens=64,
-                                       reservation_tokens=64,page_size=16)
-            return SimpleNamespace(capability=capability,min_pages=8,decode=decode,prefill=prefill,
-                                   qualify_model=lambda config,**opts:SimpleNamespace(adapter=ns["LlamaModelAdapter"]()),
-                                   decode_workspace_bytes=4 << 20,prefill_workspace_bytes=0)
-        resolver.resolve_phased_batch_service=resolve
-        modules={item.__name__:item for item in (paged,resolver)}
-        for suffix,name in (("b2",NAME),("b2_2k",NAME+"_2k"),
-                            ("b2_2k_serial",NAME+"_2k_serial_attention"),
-                            ("b4_short","native_flash_sdpa_decode_b4_short")):
-            item=ModuleType("layer_streaming.attention.paged.native_flash_sdpa_"+suffix)
-            item.NAME=name
-            modules[item.__name__]=item
-        with patch.object(Path,"read_text",return_value='{"model_type":"llama"}'), \
-             patch.dict(sys.modules,modules):
-            for extra,cap in (([],128),(["--native-b2"],64)):
-                out=StringIO()
-                with redirect_stdout(out): ns["main"](base+extra)
-                self.assertEqual(record[-1]["max_batch_tokens"],cap)
-                report=json.loads(out.getvalue())
-                self.assertEqual(("native_b2" in report), bool(extra))
-                if extra:
-                    self.assertEqual(report["native_b2"]["decode"],NAME)
-                    self.assertEqual(report["lm_head"],"resident")
-                    self.assertEqual(record[-1]["gpu_weight_budget_bytes"],3072 << 20)
-                    self.assertTrue(record[-1]["requestwise_linear"])
-            for override_args in (["--max-batch-size","4"],["--host","0.0.0.0"],
+        from tempfile import TemporaryDirectory
+        from tools import serve_gloo_pp_cpu as cli
+        from tests.test_batch_service_plan import checkpoint_config
+        # Exercise the real parser, model resolver, service capability and
+        # resource budget. Only checkpoint payload I/O is stubbed.
+        with TemporaryDirectory() as directory:
+            checkpoint_config().save_pretrained(directory)
+            base=["--checkpoint",directory,"--mode","single","--device","cuda",
+                  "--max-active","2","--max-batch-size","2","--prefill-chunk-tokens","64","--plan-only"]
+            with patch.object(cli,"CheckpointManifest") as manifest, \
+                 patch.object(cli,"require_visible_cuda",side_effect=AssertionError("plan-only touched CUDA")), \
+                 patch.object(cli,"plan_dense_rank_budget",wraps=cli.plan_dense_rank_budget) as budget:
+                for extra,cap in (([],128),(["--native-b2"],64)):
+                    out=StringIO()
+                    with redirect_stdout(out): cli.main(base+extra)
+                    kw=budget.call_args.kwargs
+                    self.assertEqual(kw["max_batch_tokens"],cap)
+                    report=json.loads(out.getvalue())
+                    self.assertEqual(("native_b2" in report),bool(extra))
+                    if extra:
+                        self.assertEqual(report["native_b2"]["decode"],NAME)
+                        self.assertEqual(report["lm_head"],"resident")
+                        self.assertEqual(kw["gpu_weight_budget_bytes"],3072 << 20)
+                        self.assertTrue(kw["requestwise_linear"])
+                self.assertEqual(manifest.from_path.call_count,2)
+                for overrides in (["--max-batch-size","4"],["--host","0.0.0.0"],
                                   ["--prefill-chunk-tokens","32"],["--aligned-bf16"],
                                   ["--kv-attention-backend","native_flash_sdpa_decode"]):
-                with self.subTest(override_args=override_args),redirect_stderr(StringIO()),self.assertRaises(SystemExit):
-                    ns["main"](base+["--native-b2"]+override_args)
+                    with self.subTest(args=overrides),redirect_stderr(StringIO()),self.assertRaises(SystemExit):
+                        cli.main(base+["--native-b2"]+overrides)
 
 
 if __name__=="__main__": unittest.main()

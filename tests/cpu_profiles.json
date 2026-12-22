@@ -31,7 +31,11 @@
       "test_exact_model_registry",
       "test_model_arch_hybrid",
       "test_qwen4_qsa_boundaries",
-      "test_qwen3_moe_execution"
+      "test_qwen3_moe_execution",
+      "test_hardware_profile",
+      "test_compatibility_resolver",
+      "test_compatibility_report",
+      "test_hardware_provider_registry"
     ],
     "dense_fake": [
       "test_dense_decode_execution",
@@ -77,7 +81,11 @@
       "test_qwen4_streaming",
       "test_qwen4_streaming_binding",
       "test_qwen4_artifact_gates",
-      "test_benchmark_request_lifecycle"
+      "test_benchmark_request_lifecycle",
+      "test_dynamic_group_independent",
+      "test_qwen4_layer_major",
+      "test_qwen4_group_service",
+      "test_qwen4_group_publication_independent"
     ],
     "model_compat": [
       "test_registered_family_semantics",
@@ -92,11 +100,14 @@
       "test_moe_adapter",
       "test_mixtral_adapter",
       "test_batch_service_plan",
+      "test_native_batch_research",
+      "test_native_research_replay",
       "test_serve_entry"
     ],
     "generic_v13": [
       "test_generic_decode_entry",
-      "test_generic_decode_route"
+      "test_generic_decode_route",
+      "test_attention_target"
     ],
     "backend_optimization": [
       "test_qwen4_transfer_ledger",
@@ -116,7 +127,26 @@
       "test_moe_backends",
       "test_phased_qwen",
       "test_backend_work_item",
-      "test_generation_session"
+      "test_generation_session",
+      "test_native_varlen_research",
+      "test_native_dynamic_service",
+      "test_native_b2_offline",
+      "test_dynamic_varlen_independent",
+      "test_dynamic_varlen_route_independent",
+      "test_parametric_host_execution_chain",
+      "test_typed_dense_weights",
+      "test_native_varlen_replay_qualification",
+      "test_flash2_physical_domain",
+      "test_a4_physical_independent",
+      "test_native_ragged_prefill_scope",
+      "test_a2b_native_scope_independent",
+      "test_ragged_prefill_schedule",
+      "test_a2_phase_independent"
+    ],
+    "tiered_research": [
+      "test_tiered_dense_ragged_research",
+      "test_tiered_group_independent",
+      "test_kv_metrics"
     ]
   },
   "method_allowlists": {
@@ -252,7 +282,10 @@
         "PhysicalStates.test_coordinator_no_release_before_join",
         "PhysicalStates.test_1000_commit_release_or_cancel_cycles",
         "PhysicalStates.test_sparse_boundary_groups_and_unfilled_tail_in_shuffled_pool",
-        "PhysicalStates.test_same_owner_page_alias_and_reordering_rejected_before_write"
+        "PhysicalStates.test_same_owner_page_alias_and_reordering_rejected_before_write",
+        "PhysicalStates.test_ragged_group_physical_pages_and_state_publish",
+        "PhysicalStates.test_ragged_group_capacity_and_fence_fail_closed",
+        "PhysicalStates.test_batch_submission_mark_failure_retains_prepared_pages"
       ],
       "test_qwen4_streaming": [
         "Qwen4StreamingTests.test_slot_plans_dedup_cache_and_layer_math",
@@ -287,6 +320,32 @@
       ],
       "test_benchmark_request_lifecycle": [
         "BenchmarkRequestLifecycleTest.test_synthetic_tokens_run_as_one_session_and_release_request"
+      ],
+      "test_dynamic_group_independent": [
+        "GroupIndependent.test_group_wait_holds_every_owner_and_advances_once",
+        "GroupIndependent.test_failed_joint_fence_retains_all_members_no_new_reservations",
+        "GroupIndependent.test_failed_staging_group_does_not_leave_new_physical_owner",
+        "GroupIndependent.test_failed_third_staging_preserves_existing_history_at_same_generation"
+      ],
+      "test_qwen4_layer_major": [
+        "LayerMajor.test_unequal_requests_qsa_cross_pages_exact_and_unioned",
+        "LayerMajor.test_owner_order_limit_and_alias_reject_before_work",
+        "LayerMajor.test_plan_preserves_old_serialization_and_bounds",
+        "LayerMajor.test_n1_new_route_and_later_failure_no_publication"
+      ],
+      "test_qwen4_group_service": [
+        "Qwen4GroupService.test_separate_budget_and_entry_fail_closed",
+        "Qwen4GroupService.test_group_decode_mixed_lengths_join_cancel_against_independent_b1",
+        "Qwen4GroupService.test_failure_does_not_publish_any_owner_or_repeat_compute",
+        "Qwen4GroupService.test_singleton_group_capacity_and_live_token_checks",
+        "Qwen4GroupService.test_post_commit_sink_failure_invalidates_evidence_not_request",
+        "Qwen4GroupService.test_post_commit_ledger_exception_never_replays_model_tick",
+        "Qwen4GroupService.test_wrong_returned_state_is_never_published",
+        "Qwen4GroupService.test_wrong_floating_logits_dtype_is_not_a_valid_group_result"
+      ],
+      "test_qwen4_group_publication_independent": [
+        "GroupPublicationIndependent.test_unknown_fence_blocks_all_sinks_retries_and_page_id_reuse",
+        "GroupPublicationIndependent.test_partial_diagnostic_error_occurs_only_postcommit_and_is_not_replayed"
       ]
     },
     "backend_plan": {
@@ -325,7 +384,8 @@
         "BackendCapabilityTest.test_capability_reports_m_alignment_and_group_failures",
         "BackendCapabilityTest.test_qualification_rejects_decode_before_execute",
         "BackendCapabilityTest.test_phase_plan_is_sidecar_and_checks_both_phases",
-        "BackendCapabilityTest.test_unregistered_fused_provider_fails_phase_plan"
+        "BackendCapabilityTest.test_unregistered_fused_provider_fails_phase_plan",
+        "BackendCapabilityTest.test_fallback_classification_uses_capability_not_name"
       ],
       "test_batch_schedule_contract": [
         "ContractDataTest.test_contract_schema_immutable_and_no_partially_declared_mode",
@@ -378,6 +438,126 @@
         "GenerationSessionTest.test_eos_id_normalization_variants",
         "GenerationSessionTest.test_stop_token_configuration_and_stream_override_variants",
         "GenerationSessionTest.test_stop_string_is_detected_across_multiple_token_boundaries"
+      ],
+      "test_native_varlen_research": [
+        "VarlenCore.test_physical_gather_different_widths_geometry_and_page",
+        "VarlenCore.test_before_alloc_budget",
+        "VarlenCore.test_profile_scope_no_default_and_no_live_cuda",
+        "VarlenCore.test_plan_rejects_unsupported_geometry_or_extent",
+        "VarlenCore.test_dispatcher_invokes_one_physical_op_no_wrong_row_and_no_replay",
+        "VarlenCore.test_fifo_resize_does_not_choose_dense_for_one"
+      ],
+      "test_native_dynamic_service": [
+        "DynamicResearchService.test_dynamic_domain_mixed_readiness_and_fairness",
+        "DynamicResearchService.test_not_a_production_route_or_checkpoint_qualification",
+        "DynamicResearchService.test_actual_linear_m_checked_for_nonbaseline_widths",
+        "DynamicResearchService.test_plan_only_shared_entry_labels_bounds_not_receipts"
+      ],
+      "test_native_b2_offline": [
+        "ScheduleTests.test_pair_then_cancel_and_clean_singleton_tick",
+        "ScheduleTests.test_failure_no_retry_releases_both_and_restores_cache",
+        "ScheduleTests.test_unbounded_prefills_cannot_starve_survivor_and_limit_precedes_admit",
+        "ScheduleTests.test_legacy_scheduler_still_batches_prefills",
+        "PackTests.test_unequal_cross_page_bits_and_empty_slot_echo",
+        "CLIPlanTests.test_exact_cli_plan_tuples_and_negative_options"
+      ],
+      "test_dynamic_varlen_independent": [
+        "DynamicPackIndependent.test_ragged_n1_n3_n5_n7_n9_numerics_vs_independent_fp64",
+        "DynamicPackIndependent.test_actual_payload_not_padding_and_one_byte_budget_boundary",
+        "DynamicPackIndependent.test_legacy_shape_keeps_byte_for_byte_operand_parity",
+        "DynamicPackIndependent.test_metadata_mutations_reject_before_native_execution",
+        "DynamicPackIndependent.test_geometry_row_cap_and_context_rejections"
+      ],
+      "test_dynamic_varlen_route_independent": [
+        "DynamicRoutingIndependent.test_real_dispatcher_selected_width_not_just_printed_or_split",
+        "DynamicRoutingIndependent.test_failed_op_propagates_no_second_op_or_gather",
+        "DynamicRoutingIndependent.test_binding_vs_qualification_vs_schedule_are_separate"
+      ],
+      "test_parametric_host_execution_chain": [
+        "TinyHostChain.test_real_n3_n5_n7_n9_then_cancel_join_and_owner_release",
+        "TinyHostChain.test_injected_post_forward_failure_does_not_replay_finished_work"
+      ],
+      "test_typed_dense_weights": [
+        "TypedDenseWeightsTest.test_opaque_physical_checkpoint_load_and_common_executor",
+        "TypedDenseWeightsTest.test_incomplete_or_inconsistent_semantics_rejected",
+        "TypedDenseWeightsTest.test_serialized_same_shape_swap_rejected_before_payload_read",
+        "TypedDenseWeightsTest.test_schema_downgrade_cannot_bypass_registered_same_shape_permutation",
+        "TypedDenseWeightsTest.test_unchanged_legacy_v1_bytes"
+      ],
+      "test_native_varlen_replay_qualification": [
+        "NativeVarlenWitness.test_n3_n5_n7_ragged_continuous_evidence_does_not_qualify_cuda",
+        "NativeVarlenWitness.test_invalid_events_counts_owner_abi_rejected",
+        "NativeVarlenWitness.test_wrong_join_cancel_rows_ordered_top10_rejected"
+      ],
+      "test_flash2_physical_domain": [
+        "DirectPagedPhysicalTest.test_bound_ragged_operand_zero_copy_and_numerical_oracle",
+        "DirectPagedPhysicalTest.test_strict_shape_evidence_vs_private_plan_and_writer",
+        "DirectPagedPhysicalTest.test_phase_layout_scale_and_tail_fail_before_operator",
+        "DirectPagedPhysicalTest.test_no_previous_row_table_during_next_index_cast",
+        "DirectPagedPhysicalTest.test_pinned_build_and_cuda_operator_schema"
+      ],
+      "test_a4_physical_independent": [
+        "IndependentFlashPhysical.test_real_paged_rows_strided_no_copy_to_leaf_n3_vs_fp64_mqa_mha_gqa",
+        "IndependentFlashPhysical.test_q1_suffix_phase_and_abi_shape_workspace_negatives",
+        "IndependentFlashPhysical.test_legacy_scope_private_writer_intersection_and_direct_operator_abi"
+      ],
+      "test_native_ragged_prefill_scope": [
+        "NativeRaggedPrefill.test_explicit_routes_true_sdpa_and_numerics",
+        "NativeRaggedPrefill.test_partial_or_invalid_abi_fails_before_operator_and_stays_research"
+      ],
+      "test_a2b_native_scope_independent": [
+        "IndependentDualIntent.test_same_physical_input_different_work_intents_and_crossing_query"
+      ],
+      "test_ragged_prefill_schedule": [
+        "RaggedPrefillSchedule.test_offsets_reserve_future_owners_and_last_page",
+        "RaggedPrefillSchedule.test_chunked_dense_cpu_real_model_mixed_arrivals_full_logits_and_release",
+        "RaggedPrefillSchedule.test_regression_only_new_equals_old_at_identical_positions",
+        "RaggedPrefillSchedule.test_pool_admission_queues_for_physical_tier_then_reuses_released_capacity",
+        "RaggedPrefillSchedule.test_historical_plan_stays_singleton_and_short_prompt_gated"
+      ],
+      "test_a2_phase_independent": [
+        "IndependentPhaseE2E.test_true_chunked_ragged_prefill_q1_join_budget_and_serial_greedy",
+        "IndependentPhaseE2E.test_post_model_submission_error_not_replayed_or_published",
+        "IndependentPhaseE2E.test_external_and_cancelling_reservations_hold_queue_then_recover"
+      ]
+    },
+    "tiered_research": {
+      "test_tiered_dense_ragged_research": [
+        "TieredDenseGroup.test_physical_cold_pages_fp64_nonuniform_grouped_heads_and_mixed_rows",
+        "TieredDenseGroup.test_scope_fail_closed_and_budget_before_resources",
+        "TieredDenseGroup.test_post_submit_failure_quarantines_group_until_safe_drain",
+        "TieredDenseGroup.test_actual_common_scheduler_model_run_once_per_step",
+        "TieredDenseGroup.test_multi_layer_membership_stable_and_partial_commit_is_quarantined",
+        "TieredDenseGroup.test_unproved_failure_prevents_release_and_rethrows_original_writer",
+        "TieredDenseGroup.test_event_owner_and_handles_associated_at_submission_mock_only",
+        "TieredDenseGroup.test_returned_compute_cannot_replay_on_event_registration_or_diagnostics_error",
+        "TieredDenseGroup.test_late_registered_failure_and_query_error_quarantine_group_not_normal_pending"
+      ],
+      "test_tiered_group_independent": [
+        "IndependentTieredRagged.test_physical_hot_cold_ragged_join_matches_fp64_for_gqa_and_mha",
+        "IndependentTieredRagged.test_owner_entry_substitution_rejected_before_pin_or_fallback",
+        "IndependentTieredRagged.test_budget_admission_precedes_any_reservation_and_preserves_legacy_b1",
+        "IndependentTieredRagged.test_failed_inflight_writer_holds_all_pages_until_cleanup_proof",
+        "IndependentTieredRagged.test_group_with_one_reader_pin_does_not_publish_another_owners_writes",
+        "IndependentTieredRagged.test_failed_unpublished_append_pins_retried_without_double_release",
+        "IndependentTieredRagged.test_completion_or_registration_failure_after_real_compute_quarantines_and_is_counted",
+        "IndependentTieredRagged.test_late_known_failed_completion_refuses_any_new_owner_or_shared_step"
+      ],
+      "test_kv_metrics": [
+        "KVMetricsSchemaTest.test_attention_audit_is_unavailable_until_observed",
+        "KVMetricsSchemaTest.test_attention_confirmation_is_per_call_and_releases_fence",
+        "KVMetricsSchemaTest.test_no_fence_stays_submitted_and_failed_fence_is_failed",
+        "KVMetricsSchemaTest.test_guard_or_last_wave_completion_is_not_call_completion",
+        "KVMetricsSchemaTest.test_history_eviction_does_not_remove_pending_association",
+        "KVMetricsSchemaTest.test_repeated_calls_keep_bounded_aggregate",
+        "KVMetricsSchemaTest.test_auto_reaps_ten_thousand_completed_events_and_bounds_history",
+        "KVMetricsSchemaTest.test_unfinished_events_are_retained_and_reaped_fairly",
+        "KVMetricsSchemaTest.test_ownership_prunes_completed_history_without_dropping_unfinished",
+        "KVMetricsSchemaTest.test_query_error_keeps_event_and_unresolved_evidence",
+        "KVMetricsSchemaTest.test_tier_metrics_are_initialized_without_claiming_sampling",
+        "KVMetricsSchemaTest.test_tier_observation_uses_absolute_cumulative_snapshots",
+        "KVMetricsSchemaTest.test_empty_tier_observation_is_rejected",
+        "KVMetricsSchemaTest.test_decode_execution_audit_metrics_are_explicit_host_deltas"
       ]
     }
   },
@@ -385,7 +565,8 @@
     "test_page_local_sdpa": "GPU_REQUIRED; no real CUDA run in CPU profiles",
     "test_device_paged_attention_abi": "CONDITIONAL; mixed CPU and actual GPU cases",
     "test_rgkv_device_attention_gate": "CONDITIONAL; explicit CUDA skip guards and CPU tensorized cases",
-    "test_kv_metrics": "CONDITIONAL; contains one real CUDA Event test",
-    "test_kv_framework_v1": "CONDITIONAL; includes real device cases; only the exact CPU allowlist runs in kv_retirement"
+    "test_kv_metrics": "CONDITIONAL; exact CPU methods run in tiered_research; test_real_cuda_completion_event requires GPU",
+    "test_kv_framework_v1": "CONDITIONAL; includes real device cases; only the exact CPU allowlist runs in kv_retirement",
+    "test_native_varlen_http_loopback": "REAL_LOCALHOST; execute separately with explicit CPU-only guard, not offline profiles"
   }
 }

@@ -49,12 +49,25 @@ class StreamingBudget:
     device_required: int
     safety_bytes: int
     config_identity: str
+    group_execution: bool = False
+    max_live_requests: int = 1
+    max_batch_requests: int = 1
+    max_batch_tokens: int = 1
 
     @property
     def simulation_host_required(self):
         # Host staging and pack scratch are already counted in host_required.
         # In simulation only, both optional device slabs allocate separate host storage.
-        return self.host_required+self.transfer.resident_head_bytes+self.transfer.dispatch_buffer_bytes
+        extra=self.transfer.resident_head_bytes+self.transfer.dispatch_buffer_bytes
+        if self.group_execution:
+            # The CPU simulator allocates both transport slot sides, expert buffers, live physical
+            # pages and actual hybrid payload. Never count CPU-aliased weights as GPU traffic.
+            extra+=(self.transfer.device_slot_bytes+self.transfer.cache_bytes+self.physical_kv_bytes+
+                    sum(n for k,n in self.state_capacity if k!="physical_pages"))
+        return self.host_required+extra
+
+    def group_budget(self):
+        return self.group_execution
 
     def check_host_capacity(self, *, simulate, available=None):
         required=self.simulation_host_required if simulate else self.host_required
@@ -67,6 +80,8 @@ class StreamingBudget:
     def as_dict(self):
         return {
             'status': 'GPU_NOT_RUN',
+            **({'max_live_requests':self.max_live_requests, 'max_batch_requests':self.max_batch_requests,
+                'max_batch_tokens':self.max_batch_tokens} if self.group_execution else {}),
             'model_text_weight_bytes': self.model_bytes,
             'max_context': self.max_context, 'max_prefill_chunk': self.max_prefill,
             'page_size': self.page_size, 'physical_pages': self.page_count,
@@ -78,7 +93,7 @@ class StreamingBudget:
             'workspace_is_measured': False,
             'host_budget_bytes': self.host_budget, 'host_required_bytes': self.host_required,
             **({'simulation_host_required_bytes':self.simulation_host_required}
-               if self.transfer.pack_dispatch_indices or self.transfer.resident_head_bytes else {}),
+               if self.group_execution or self.transfer.pack_dispatch_indices or self.transfer.resident_head_bytes else {}),
             'raw_diagnostic_host_allowance_bytes':self.raw_diagnostic_bytes,
             'trace_step_host_allowance_bytes':self.trace_step_bytes,
             'pinned_budget_bytes': self.pinned_budget,
@@ -93,9 +108,14 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
                    head_rows=4096, slots=2, expert_cache_entries=0, prefetch=True,resident_head_tiles=0,pack_dispatch_indices=False,
                    host_budget=128*1024**3, pinned_budget=512*MIB,
                    device_budget=24*1024**3, workspace_bytes=1024*MIB,
-                   safety_bytes=1024*MIB):
+                   safety_bytes=1024*MIB, max_batch_requests=None,
+                   max_live_requests=None, max_batch_tokens=None):
     from .qwen4_transfer import plan_transfer
-    args = (max_context, page_size, max_prefill, head_rows, host_budget, pinned_budget,
+    grouped=any(v is not None for v in (max_batch_requests,max_live_requests,max_batch_tokens))
+    max_batch_requests=1 if max_batch_requests is None else max_batch_requests
+    max_live_requests = max_batch_requests if max_live_requests is None else max_live_requests
+    max_batch_tokens = max(max_prefill,max_batch_requests) if max_batch_tokens is None else max_batch_tokens
+    args = (max_live_requests,max_batch_requests,max_batch_tokens,max_context, page_size, max_prefill, head_rows, host_budget, pinned_budget,
             device_budget, workspace_bytes, safety_bytes)
     if any(type(n) is not int or n < 1 for n in args):
         raise ValueError('positive integer research budget/geometry required')
@@ -104,17 +124,22 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
         raise ValueError('streaming research candidate is BF16 only')
     if not 2 <= max_context <= min(4096, c['max_position_embeddings']):
         raise ValueError('research context outside explicit bounded range')
+    if max_batch_requests>max_live_requests or max(max_prefill,max_batch_requests)>max_batch_tokens:
+        raise ValueError('insufficient live request or packed token capacity')
     if max_prefill > max_context or page_size > 256:
         raise ValueError('invalid prefill/page limits')
+    if not grouped and max_batch_tokens!=max_prefill:
+        raise ValueError('B1 token budget must match prefill limit')
+    group_args=dict(max_batch_requests=max_batch_requests,max_batch_tokens=max_batch_tokens) if grouped else {}
     transfer = plan_transfer(config, slots=slots, head_rows=head_rows,
-                             max_prefill_tokens=max_prefill,
+                             max_prefill_tokens=max_prefill, **group_args,
                              expert_cache_entries=expert_cache_entries, prefetch=prefetch,resident_head_tiles=resident_head_tiles,
                              pack_dispatch_indices=pack_dispatch_indices)
     weights = qwen4_text_weight_specs(config)
     sizes = {'bfloat16': 2, 'float32': 4, 'int64': 8}
     weight_bytes = sum(prod(shape)*sizes[dtype] for shape,dtype in weights.values())
     nq = len(c['layer_types'])-c['layer_types'].count('linear_attention')
-    pages = (max_context+page_size-1)//page_size
+    pages = max_live_requests*((max_context+page_size-1)//page_size)
     if not nq:
         raise ValueError('hybrid research requires at least one QSA layer')
     physical = pages*nq*2*page_size*c['num_key_value_heads']*c['head_dim']*2
@@ -122,7 +147,7 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
                                                        page_size=page_size)
                   if s.kind not in ('paged_kv','kv_backing'))
     specs += (StateSpec('physical_pages',per_unit=1,unit_tokens=page_size),)
-    state = resource_demand(specs,max_context)
+    state = {kind:n*max_live_requests for kind,n in resource_demand(specs,max_context).items()}
     persistent = sum(v for k,v in state.items() if k!='physical_pages')
     # Conservative explicit tensor allowance, not a bound on vendor workspace.
     # Full logits and scoring, block64 recurrences, and one gathered QSA layer.
@@ -133,6 +158,10 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
         max(64,max_prefill)+c['linear_key_head_dim']+c['linear_value_head_dim'])*16
     acts = max_prefill*c['hc_count']*c['hidden_size']*64
     workspace_min = logits + gather + scores + delta + acts
+    if grouped:
+        # Per-owner scratch, proposed states and output rows may overlap before the shared fence.
+        # Count old state in persistent; add a second provisional payload per executing row.
+        workspace_min = workspace_min*max_batch_requests + persistent//max_live_requests*max_batch_requests
     if workspace_bytes < workspace_min:
         raise ValueError('workspace allowance below explicit tensor estimate')
     if transfer.pinned_bytes > pinned_budget:
@@ -140,9 +169,9 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
     # Mapped weights are counted once as a conservative host work-set ceiling.
     # Separately charge staging and temporary CPU conversion/lookup allowance.
     # Raw logits for independent verification: BF16 chunks and final concatenation.
-    raw_diagnostic = 4*max_context*c['vocab_size']
+    raw_diagnostic = max_live_requests*4*max_context*c['vocab_size']
     # Trace spool keeps at most a single step, including recurrent state and layer outputs.
-    trace_step = persistent+max_prefill*c['hc_count']*c['hidden_size']*len(c['layer_types'])*16
+    trace_step = persistent+max_batch_requests*max_prefill*c['hc_count']*c['hidden_size']*len(c['layer_types'])*16
     host_required = (weight_bytes+transfer.pinned_bytes+workspace_bytes+safety_bytes+
                      raw_diagnostic+trace_step+transfer.dispatch_host_scratch_estimate)
     device_required = (transfer.device_slot_bytes+transfer.dispatch_buffer_bytes+transfer.cache_bytes+transfer.resident_head_bytes+physical+
@@ -155,7 +184,7 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
                            physical,specs,tuple(sorted(state.items())),transfer,
                            workspace_min,workspace_bytes,host_budget,pinned_budget,device_budget,
                            host_required,raw_diagnostic,trace_step,device_required,safety_bytes,
-                           comparison_fingerprint(config))
+                           comparison_fingerprint(config),grouped,max_live_requests,max_batch_requests,max_batch_tokens)
 
 
 @dataclass(frozen=True)
@@ -164,12 +193,21 @@ class _StreamingRequest:
     lease: object
 
     @property
+    def request_id(self):
+        return self.lease.request_id
+
+    @property
+    def _generation(self):
+        return self.lease.generation
+
+    @property
     def sequence_length(self):
         return self.owner.position(self.lease)
 
 
 class _StreamingBinding:
     _mode = None
+    _group_mode = False
 
     def __init__(self, config, store, budget, *, device, top_k=10, trace=None,
                  logits_sink=None):
@@ -179,14 +217,18 @@ class _StreamingBinding:
         c = _config(config)
         if type(budget) is not StreamingBudget or budget.config_identity != comparison_fingerprint(config):
             raise ValueError('budget/checkpoint config mismatch')
+        if budget.group_budget() != self._group_mode:
+            raise ValueError('group budgets require the separately bound private group route')
         t=budget.transfer
+        group_args=dict(max_batch_requests=budget.max_batch_requests,max_live_requests=budget.max_live_requests,
+                        max_batch_tokens=budget.max_batch_tokens) if self._group_mode else {}
         expected=plan_streaming(config,max_context=budget.max_context,page_size=budget.page_size,
                      max_prefill=budget.max_prefill,head_rows=budget.head_rows,slots=t.slots,
                      expert_cache_entries=t.expert_cache_entries,prefetch=t.prefetch,resident_head_tiles=t.resident_head_tiles,
                      pack_dispatch_indices=t.pack_dispatch_indices,
                      host_budget=budget.host_budget,pinned_budget=budget.pinned_budget,
                      device_budget=budget.device_budget,workspace_bytes=budget.workspace_bytes,
-                     safety_bytes=budget.safety_bytes)
+                     safety_bytes=budget.safety_bytes,**group_args)
         if expected != budget:
             raise ValueError('research budget does not match recomputed geometry')
         budget.check_host_capacity(simulate=self._mode=='sim')

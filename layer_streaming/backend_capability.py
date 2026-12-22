@@ -15,7 +15,7 @@ import torch
 from .backends import (
     BackendUnavailableError,
     backend_for_weight,
-    default_backend_registry,
+    default_backend_registry, registered_linear_backend,
 )
 from .specs import normalize_dtype
 
@@ -182,7 +182,8 @@ class BackendSelection:
 
     @property
     def decode_fallback_explicit(self):
-        return "fallback" in self.decode
+        provider = default_backend_registry().get(self.decode)
+        return provider is not None and provider.info.is_fallback is True
 
     def as_dict(self):
         return {
@@ -204,13 +205,14 @@ class BackendPhasePlan:
 
     prefill_m_values: tuple
     decode_m_values: tuple
-    decode_widths: tuple
+    decode_widths: tuple | range
     requestwise_linear: bool
     _registry: Mapping = field(compare=False, repr=False)
     _weights: Mapping = field(compare=False, repr=False)
     _owner_plan: object = field(compare=False, repr=False)
     device_name: Optional[str]
     prefill_m_limit: Optional[int] = None
+    _extension_names: frozenset = field(default_factory=frozenset, compare=False, repr=False)
 
     def check_runtime(self, plan, device):
         if plan is not self._owner_plan:
@@ -233,8 +235,12 @@ class BackendPhasePlan:
             other = current.get(name)
             # Extension registrations are mutable; builtins are fresh stateless
             # instances on every lookup. Execution always uses the original object.
-            if (other is None or (other is not provider if name.startswith("fused_")
-                                  else type(other) is not type(provider))):
+            registered = registered_linear_backend(name)
+            if (other is None
+                    or (name in self._extension_names and
+                        (registered is not provider or other is not provider))
+                    or (name not in self._extension_names and
+                        (registered is not None or type(other) is not type(provider)))):
                 raise ValueError(f"registered Linear provider changed: {name}")
 
     def check_item(self, meta, requestwise):
@@ -245,19 +251,22 @@ class BackendPhasePlan:
         rows = meta.physical_rows(requestwise)
         allowed = self.prefill_m_values if meta.phase == "prefill" else self.decode_m_values
         for m in set(rows).difference(allowed):
-            if meta.phase != "prefill" or self.prefill_m_limit is None or m > self.prefill_m_limit:
+            dynamic = (1 <= m <= self.prefill_m_limit if meta.phase == "prefill" and self.prefill_m_limit is not None
+                       else meta.phase == "decode" and not requestwise and type(self.decode_widths) is range
+                       and m in self.decode_widths)
+            if not dynamic:
                 raise ValueError(f"unqualified {meta.phase} Linear M {rows}; admitted {allowed}")
             # Endpoint qualification does not prove intermediate shapes. Verify
             # each exact weight and workspace at this actual M before embedding.
             for weight in self._weights.values():
-                provider = self._registry[self.selection.prefill]
+                provider = self._registry[getattr(self.selection, meta.phase)]
                 reason = capability_for_backend(provider).unsupported_reason(weight, m, sm=self.device_sm)
                 custom = getattr(provider, "unsupported_reason", None)
                 if reason is None and callable(custom):
                     reason = custom(weight, m, sm=self.device_sm)
                 needed = int(provider.workspace_bytes(weight, batch_tokens=m)) if not reason else 0
                 if reason or needed < 0 or needed > self.workspace_bytes:
-                    raise ValueError(f"unqualified Prefill M={m} weight={weight.name}: {reason or 'workspace'}")
+                    raise ValueError(f"unqualified {'Prefill' if meta.phase == 'prefill' else 'Decode'} M={m} weight={weight.name}: {reason or 'workspace'}")
         return rows
 
     def backends_for_phase(self, phase):
@@ -271,11 +280,12 @@ class BackendPhasePlan:
         result = self.selection.as_dict()
         result.update(
             {
+                "decode_fallback_explicit": self._registry[self.selection.decode].info.is_fallback is True,
                 "prefill_backends": dict(self.prefill_backends),
                 "decode_backends": dict(self.decode_backends),
                 "workspace_bytes": int(self.workspace_bytes),
                 "device_sm": self.device_sm,
-                "execution_plan_schema_version": 1,
+                "execution_plan_schema_version": self._owner_plan.schema_version,
             }
         )
         return result
@@ -406,11 +416,17 @@ def build_backend_phase_plan(
     decode_m_values = positive(decode_m_values, "decode_m_values")
     if type(requestwise_linear) is not bool:
         raise ValueError("requestwise_linear must be boolean")
-    widths = positive(decode_widths if decode_widths is not None else decode_m_values, "decode_widths")
+    if type(decode_widths) is range:
+        if decode_widths.start != 1 or decode_widths.step != 1 or decode_widths.stop < 2:
+            raise ValueError("dynamic Decode requires contiguous 1..N")
+        widths = decode_widths
+    else:
+        widths = positive(decode_widths if decode_widths is not None else decode_m_values, "decode_widths")
     if 1 not in widths:
         raise ValueError("a Decode width 1 baseline is required")
     if decode_widths is not None or requestwise_linear:
-        decode_m_values = (1,) if requestwise_linear else widths
+        decode_m_values = ((1,) if requestwise_linear else
+                           tuple(sorted({1, widths[-1]})) if type(widths) is range else widths)
     if prefill_m_limit is not None and (type(prefill_m_limit) is not int or prefill_m_limit < 1
                                        or min(prefill_m_values) != 1 or max(prefill_m_values) != prefill_m_limit):
         raise ValueError("dynamic Prefill validation requires the actual 1 and limit endpoints")
@@ -476,4 +492,6 @@ def build_backend_phase_plan(
         _weights=MappingProxyType(weights), _owner_plan=plan, prefill_m_limit=prefill_m_limit,
         device_name=None if target is None else str(target),
         _registry=MappingProxyType({name: registry[name] for name in (selection.prefill, selection.decode)}),
+        _extension_names=frozenset(name for name in (selection.prefill, selection.decode)
+                                  if registered_linear_backend(name) is registry[name]),
     )

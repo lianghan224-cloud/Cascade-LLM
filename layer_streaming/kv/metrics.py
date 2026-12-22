@@ -127,13 +127,13 @@ class KVMetrics:
                                    status, fallback_reason=None,
                                    residency_path=None, error=None,
                                    completion_fence=None, route_context=None,
-                                   route_result=None, native_phase_binding=None):
+                                   route_result=None, native_phase_binding=None, emit_route=True):
         key = (engine, workload, execution_path, status, fallback_reason,
                residency_path, error, native_phase_binding)
         if (status == "submitted" and completion_fence is not None
                 and completion_fence.operation_id in self._pending_attention):
             raise ValueError("duplicate attention completion fence")
-        if self._route_event_sink is not None:
+        if emit_route and self._route_event_sink is not None:
             event_id = self._route_event_sink.record({
                 "engine": engine,
                 "workload": workload,

@@ -100,7 +100,7 @@ class PortableDeploymentTest(unittest.TestCase):
 
     def test_exact_cpu_retirement_profile_has_no_implicit_module_discovery(self):
         config = json.loads((ROOT / "tests/cpu_profiles.json").read_text())
-        self.assertEqual(set(config["method_allowlists"]), {"kv_retirement", "alpha_service", "no_gpu_research", "backend_plan"})
+        self.assertEqual(set(config["method_allowlists"]), {"kv_retirement", "alpha_service", "no_gpu_research", "backend_plan", "tiered_research"})
         research = config["method_allowlists"]["no_gpu_research"]
         self.assertEqual(set(research), set(config["profiles"]["no_gpu_research"]))
         for methods in research.values():
@@ -129,6 +129,21 @@ class PortableDeploymentTest(unittest.TestCase):
             all_methods.extend(methods)
         self.assertEqual(len(all_methods), 10)
         self.assertEqual(len(set(all_methods)), 10)
+        tiered = config["method_allowlists"]["tiered_research"]
+        self.assertEqual(set(tiered), set(config["profiles"]["tiered_research"]))
+        self.assertEqual({module: len(methods) for module, methods in tiered.items()},
+                         {"test_tiered_dense_ragged_research": 9,
+                          "test_tiered_group_independent": 8,
+                          "test_kv_metrics": 14})
+        all_tiered = []
+        for methods in tiered.values():
+            self.assertEqual(len(methods), len(set(methods)))
+            for method in methods:
+                self.assertRegex(method, r"^[A-Za-z_][A-Za-z_0-9]*\.test_[A-Za-z_0-9]+$")
+                self.assertNotIn("CUDATest.", method)
+                self.assertNotIn("test_real_cuda_completion_event", method)
+            all_tiered.extend(methods)
+        self.assertEqual(len(set(all_tiered)), 31)
 
 
 if __name__ == "__main__":

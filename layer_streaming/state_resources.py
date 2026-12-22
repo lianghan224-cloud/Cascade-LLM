@@ -57,6 +57,12 @@ class Step:
     stop: int
 
 
+@dataclass(eq=False, frozen=True)
+class BatchStep:
+    """Ordered group of unique request generations, published together."""
+    steps: tuple[Step, ...]
+
+
 @dataclass
 class _Entry:
     lease: Lease
@@ -69,6 +75,7 @@ class _Entry:
     publishing: bool = False
     quarantine: str | None = None
     retained: tuple = ()
+    batch: object = None
 
 
 @dataclass(frozen=True)
@@ -164,14 +171,14 @@ class StateCoordinator:
             e.pending = Step(lease, position, position + count)
             return e.pending, e.payload
 
-    def _pending(self, step):
+    def _pending(self, step, *, batch=None):
         if type(step) is not Step:
             raise ValueError("invalid hybrid step")
         e = self._entry(step.lease)
         if e.publishing:
             raise RuntimeError("hybrid publication already in progress")
-        if e.pending is not step:
-            raise ValueError("stale hybrid step")
+        if e.pending is not step or e.batch is not batch:
+            raise ValueError("stale hybrid step or wrong batch owner")
         return e
 
     def mark_submitted(self, step):
@@ -217,6 +224,85 @@ class StateCoordinator:
                 e.retained = (payload, wait)
                 raise RuntimeError(e.quarantine)
             e.payload, e.position, e.pending, e.publishing, e.submitted = payload, step.stop, None, False, False
+
+    def begin_batch(self, requests):
+        """Stage all (lease, position, count) before changing any owner."""
+        requests = tuple(requests)
+        if not requests:
+            raise ValueError("empty hybrid batch")
+        with self._lock:
+            entries, steps, seen = [], [], set()
+            for lease, position, count in requests:
+                _nat(position, "position")
+                _nat(count, "step tokens", 1)
+                e = self._entry(lease)
+                if lease in seen or e.pending is not None or position != e.position or position + count > e.limit:
+                    raise ValueError("duplicate, stale, overlapping or over-capacity hybrid batch")
+                seen.add(lease)
+                entries.append(e)
+                steps.append(Step(lease, position, position + count))
+            batch = BatchStep(tuple(steps))
+            for e, step in zip(entries, batch.steps):
+                e.pending, e.batch = step, batch
+            return batch, tuple(e.payload for e in entries)
+
+    def _batch_entries(self, batch):
+        if type(batch) is not BatchStep or not batch.steps:
+            raise ValueError("invalid hybrid batch")
+        return tuple(self._pending(step, batch=batch) for step in batch.steps)
+
+    def mark_batch_submitted(self, batch):
+        with self._lock:
+            entries = self._batch_entries(batch)
+            if any(e.submitted for e in entries):
+                raise RuntimeError("batch already submitted")
+            for e in entries:
+                e.submitted = True
+
+    def abort_batch_staged(self, batch):
+        with self._lock:
+            entries = self._batch_entries(batch)
+            if any(e.submitted for e in entries):
+                raise RuntimeError("cannot abort a submitted hybrid batch")
+            for e in entries:
+                e.pending, e.batch = None, None
+
+    def quarantine_batch(self, batch, error, *retained):
+        with self._lock:
+            entries = self._batch_entries(batch)
+            for e in entries:
+                e.quarantine = str(error) or type(error).__name__
+                e.retained = retained
+
+    def publish_batch(self, batch, payloads, *, wait):
+        """One adapter-owned completion proof; no partial cursor advancement."""
+        payloads = tuple(payloads)
+        if not callable(wait):
+            raise TypeError("missing batch completion proof")
+        with self._lock:
+            entries = self._batch_entries(batch)
+            if len(payloads) != len(entries):
+                raise ValueError("one payload per hybrid request")
+            for e in entries:
+                e.publishing = True
+        try:
+            wait()
+            with self._lock:
+                for e, step in zip(entries, batch.steps):
+                    if (self._entry(step.lease) is not e or e.pending is not step
+                            or e.batch is not batch or not e.publishing):
+                        raise RuntimeError("pending batch publication identity changed")
+                for e, step, payload in zip(entries, batch.steps, payloads):
+                    e.payload, e.position, e.pending = payload, step.stop, None
+                    e.publishing, e.submitted, e.batch = False, False, None
+        except BaseException as error:
+            with self._lock:
+                # Every unresolved owner retains all new buffers and the proof.
+                for e in entries:
+                    e.quarantine = str(error) or type(error).__name__
+                    e.retained = (payloads, wait)
+                    e.publishing = False
+            raise
 
     def validate_release(self, lease):
         with self._lock:

@@ -278,7 +278,14 @@ class PagedAttentionDispatcher:
                 )
             request.validate()
             architecture = detected_architecture(request.query.device)
-            if profile is not None:
+            ragged_binding = (profile is not None and
+                getattr(getattr(provider,"plan",None),"max_prefill_batch_tokens",None) is not None)
+            if ragged_binding:
+                from .native_varlen_research import NativeVarlenResearchBackend
+                if type(provider) is not NativeVarlenResearchBackend:
+                    raise KVUnsupportedError("unbound ragged Prefill provider")
+                provider.validate_profile_request(request,architecture,scheduled_workload=workload.value)
+            elif profile is not None:
                 provider.validate_profile_request(request, architecture)
             reason = fallback.capability().unsupported_reason(
                 request,
@@ -294,7 +301,8 @@ class PagedAttentionDispatcher:
             if profile is not None:
                 # Validate exact page/position values before invoking Gather computation.
                 # The bound call reuses that same checked snapshot without a second readback.
-                prepared_prefill = fallback.prepare_exact_dense_prefill(request)
+                prepared_prefill = (fallback.prepare_budgeted_ragged_prefill(request,provider.prefill_workspace_bytes)
+                                    if ragged_binding else fallback.prepare_exact_dense_prefill(request))
             self.last_decision = {
                 "requested": self.provider_name,
                 "selected": fallback_bundle.name,
@@ -325,7 +333,8 @@ class PagedAttentionDispatcher:
                 request, phase=workload.capability_phase, workload=workload.value
             )
             self.last_decision["workload"] = workload.value
-            if getattr(provider, "phase_separated_native_b2", False):
+            if (getattr(provider, "prepare_route_before_dispatch", False)
+                    or getattr(provider, "phase_separated_native_b2", False)):
                 prepared_decode = provider.prepare_decode(request)
                 native_tick, native_op = provider.decode_route(request)
                 self.last_decision.update(native_tick=native_tick, native_op=native_op)
@@ -373,7 +382,7 @@ class PagedAttentionDispatcher:
         return result
 
 
-def default_paged_registry(load_cuda=True):
+def default_paged_registry(load_cuda=True, *, native_b1_target=None):
     registry = PagedAttentionRegistry()
     registry.register(
         PagedProviderBundle(
@@ -421,7 +430,10 @@ def default_paged_registry(load_cuda=True):
                     kv_kernel_backend=GenericCUDAPagedKVKernelBackend(),
                 )
             )
-            from .native_flash_sdpa import NATIVE_FLASH_SDPA_PROFILES
+            from .native_flash_sdpa import (
+                NATIVE_FLASH_SDPA_PROFILES, NativeFlashSDPADecodeBackend,
+                NativeFlashSDPAMHADecodeBackend,
+            )
             from .native_flash_sdpa_b2 import NativeFlashSDPAB2DecodeBackend, NativeFlashSDPAMHASerialRowsBackend
             from .native_flash_sdpa_b4_short import NativeFlashSDPAB4ShortBackend
             from .native_flash_sdpa_b2_2k import NativeFlashSDPAB2_2KDecodeBackend
@@ -431,7 +443,11 @@ def default_paged_registry(load_cuda=True):
                             NativeFlashSDPAB2_2KDecodeBackend, NativeFlashSDPAB2_2KSerialAttentionBackend):
                 registry.register(PagedProviderBundle(
                     name=profile.name,
-                    attention_backend=profile(),
+                    attention_backend=(
+                        profile(experimental_target=native_b1_target)
+                        if profile in (NativeFlashSDPADecodeBackend, NativeFlashSDPAMHADecodeBackend)
+                        else profile()
+                    ),
                     kv_kernel_backend=GenericCUDAPagedKVKernelBackend(),
                 ))
             from ...providers.sm80.paged_attention import (

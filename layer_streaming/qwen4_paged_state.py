@@ -4,7 +4,7 @@ from threading import RLock
 from weakref import WeakSet
 
 import torch
-from .state_resources import Lease, Step
+from .state_resources import BatchStep, Lease, Step
 
 
 @dataclass(frozen=True)
@@ -69,18 +69,85 @@ class QSAPagePool:
             need=(step.stop+self.page_size-1)//self.page_size-len(refs)
             if need>len(self._free):
                 raise BufferError("insufficient physical pages")
-            new=[]
-            for _ in range(need):
-                slot=self._free.pop()
-                self.generation[slot]+=1
-                self._owner[slot]=lease
-                self._logical[slot]=len(refs)+len(new)
-                new.append(PageRef(slot,self.generation[slot]))
-            tx=PageTransaction(self,step,refs+tuple(new),len(refs))
-            self._live[key]=lease,pos,refs
-            self._pending[key]=tx
-            self._sealed[tx]=(step,tx.refs,len(refs))
+            # Allocate Python descriptors before taking any physical slots.
+            # The existing owner record is left untouched on staging failure.
+            selected=tuple(reversed(self._free[-need:])) if need else ()
+            new=tuple(PageRef(slot,self.generation[slot]+1) for slot in selected)
+            tx=PageTransaction(self,step,refs+new,len(refs))
+            prior=self._live.get(key)
+            popped=0
+            try:
+                for i,ref in enumerate(new):
+                    slot=self._free.pop()
+                    popped+=1
+                    if slot!=ref.slot:
+                        raise RuntimeError("physical free list changed")
+                    self.generation[slot]=ref.generation
+                    self._owner[slot]=lease
+                    self._logical[slot]=len(refs)+i
+                self._live[key]=lease,pos,refs
+                self._pending[key]=tx
+                self._sealed[tx]=(step,tx.refs,len(refs))
+            except BaseException:
+                self._sealed.pop(tx,None)
+                if self._pending.get(key) is tx:
+                    del self._pending[key]
+                if prior is None:
+                    self._live.pop(key,None)
+                else:
+                    self._live[key]=prior
+                for ref in reversed(new[:popped]):
+                    self._owner[ref.slot]=self._logical[ref.slot]=None
+                    self._free.append(ref.slot)
+                raise
             return tx
+
+    def begin_batch(self, batch):
+        """Reserve all physical page extensions before any row is submitted."""
+        if type(batch) is not BatchStep or not batch.steps:
+            raise ValueError("invalid physical batch")
+        with self._lock:
+            if self._slab is None or self._quarantine:
+                raise RuntimeError("page pool unavailable")
+            need = 0
+            seen = set()
+            for step in batch.steps:
+                if (type(step) is not Step or type(step.lease) is not Lease
+                        or type(step.start) is not int or type(step.stop) is not int
+                        or not 0 <= step.start < step.stop):
+                    raise ValueError("invalid physical step")
+                key = step.lease.request_id
+                if key in seen or key in self._pending or step.lease in self._retired:
+                    raise ValueError("duplicate, retired or in-flight batch lease")
+                seen.add(key)
+                lease, pos, refs = self._live.get(key, (step.lease, 0, ()))
+                if lease is not step.lease or pos != step.start:
+                    raise ValueError("stale page lease or logical position")
+                for j, ref in enumerate(refs):
+                    self._check(ref, lease, j)
+                need += (step.stop + self.page_size - 1) // self.page_size - len(refs)
+            if need > len(self._free):
+                raise BufferError("insufficient physical pages for batch")
+            old_owners = {step.lease.request_id for step in batch.steps
+                          if step.lease.request_id in self._live}
+            txs = []
+            try:
+                for step in batch.steps:
+                    txs.append(self.begin(step))
+                group = BatchPageTransaction(self, batch, tuple(txs))
+            except BaseException:
+                for tx in reversed(txs):
+                    tx.abort()
+                    key = tx.step.lease.request_id
+                    if key not in old_owners:
+                        owner, pos, refs = self._live[key]
+                        if owner is not tx.step.lease or pos or refs or key in self._pending:
+                            raise RuntimeError("unexpected live page state during rollback")
+                        del self._live[key]
+                raise
+            for tx in txs:
+                tx._group = group
+            return group
 
     def _check(self,ref,lease,logical=None):
         if (type(ref) is not PageRef or not 0<=ref.slot<len(self._owner)
@@ -143,6 +210,7 @@ class PageTransaction:
         self._old_pages=old_pages
         self._phase,self._written="prepared",set()
         self._retained=()
+        self._group=None
 
     @property
     def refs(self):
@@ -162,8 +230,13 @@ class PageTransaction:
         for i,r in enumerate(self.refs):
             p._check(r,s.lease,i)
 
+    def _require_single_owner(self):
+        if self._group is not None:
+            raise RuntimeError("batch-owned page transaction")
+
     def mark_submitted(self):
         with self.pool._lock:
+            self._require_single_owner()
             self._expect("prepared")
             self._phase="submitted"
 
@@ -208,6 +281,7 @@ class PageTransaction:
             return tuple(p._slab[slot,layer,j,off].unsqueeze(0) for j in (0,1))
     def abort(self):
         with self.pool._lock:
+            self._require_single_owner()
             self._expect("prepared")
             self.pool._free_refs(self.refs[self._old_pages:],self.step.lease,self._old_pages)
             del self.pool._sealed[self]
@@ -216,6 +290,7 @@ class PageTransaction:
 
     def quarantine(self,error,*refs):
         with self.pool._lock:
+            self._require_single_owner()
             if self._phase=="quarantined":
                 return
             self._expect("submitted")
@@ -231,6 +306,7 @@ class PageTransaction:
             raise TypeError("missing completion proof")
         p,s=self.pool,self.step
         with p._lock:
+            self._require_single_owner()
             self._expect("submitted")
             if self._written!=p.layers.keys():
                 raise ValueError("incomplete QSA layer publication")
@@ -247,3 +323,74 @@ class PageTransaction:
             del p._pending[s.lease.request_id]
             del p._sealed[self]
             self._phase="committed"
+
+
+class BatchPageTransaction:
+    """One fence and one commit for a ragged group of physical page owners."""
+
+    def __init__(self, pool, batch, transactions):
+        self._pool, self._batch, self._transactions = pool, batch, transactions
+
+    @property
+    def transactions(self):
+        return self._transactions
+
+    def _check(self, *phases):
+        if len(self.transactions) != len(self._batch.steps):
+            raise ValueError("batch page transaction count changed")
+        for tx, step in zip(self.transactions, self._batch.steps):
+            if tx._group is not self or tx.step is not step:
+                raise ValueError("batch page plan identity changed")
+            tx._expect(*phases)
+
+    def mark_submitted(self):
+        with self._pool._lock:
+            self._check("prepared")
+            for tx in self.transactions:
+                tx._phase = "submitted"
+
+    def abort(self):
+        p = self._pool
+        with p._lock:
+            self._check("prepared")
+            for tx in reversed(self.transactions):
+                p._free_refs(tx.refs[tx._old_pages:], tx.step.lease, tx._old_pages)
+                del p._sealed[tx]
+                del p._pending[tx.step.lease.request_id]
+                tx._phase = "aborted"
+
+    def quarantine(self, error, *retained):
+        with self._pool._lock:
+            if all(tx._phase == "quarantined" for tx in self.transactions):
+                return
+            # Coordinator submission may have occurred before page-side marking;
+            # an uncertain failure between both marks must retain these slots.
+            self._check("prepared", "submitted")
+            for tx in self.transactions:
+                tx._retain(error, retained)
+
+    def commit(self, wait):
+        if not callable(wait):
+            raise TypeError("missing batch completion proof")
+        p = self._pool
+        with p._lock:
+            self._check("submitted")
+            if any(tx._written != p.layers.keys() for tx in self.transactions):
+                raise ValueError("incomplete QSA batch layer publication")
+            for tx in self.transactions:
+                tx._phase = "waiting"
+        try:
+            wait()
+            with p._lock:
+                self._check("waiting")
+                for tx in self.transactions:
+                    s = tx.step
+                    p._live[s.lease.request_id] = (s.lease, s.stop, tx.refs)
+                    del p._pending[s.lease.request_id]
+                    del p._sealed[tx]
+                    tx._phase = "committed"
+        except BaseException as error:
+            with p._lock:
+                for tx in self.transactions:
+                    tx._retain(error, (wait, self))
+            raise

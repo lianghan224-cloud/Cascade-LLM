@@ -34,7 +34,8 @@ class Qwen4StreamingExecutor:
         p=transport.plan
         if plan_transfer(config,slots=p.slots,head_rows=head_rows,max_prefill_tokens=p.max_prefill_tokens,
                          expert_cache_entries=p.expert_cache_entries,prefetch=p.prefetch,
-                         resident_head_tiles=p.resident_head_tiles,pack_dispatch_indices=p.pack_dispatch_indices)!=p:
+                         resident_head_tiles=p.resident_head_tiles,pack_dispatch_indices=p.pack_dispatch_indices,
+                         max_batch_requests=p.max_batch_requests,max_batch_tokens=p.max_batch_tokens)!=p:
             raise ValueError("Qwen4 transfer plan mismatch")
         if getattr(torch,self.index.specs["lm_head.weight"][1])!=dtype:
             raise ValueError("streaming run must use native checkpoint dtype")
@@ -232,3 +233,182 @@ class Qwen4StreamingExecutor:
         except BaseException:
             tr.quarantined=True
             raise
+
+    def _validate_batch(self, ids_cpu, positions, old, pages, owners):
+        from .qwen4_paged_state import PageTransaction, BatchPageTransaction
+        self.check_contract()
+        plan=self.transport.plan
+        if (type(ids_cpu) not in (tuple,list) or not 1<=len(ids_cpu)<=plan.max_batch_requests
+                or any(type(xs) not in (tuple,list) or len(xs)!=len(ids_cpu)
+                                                     for xs in (positions,old,pages,owners))
+                or any(type(r) is not int for r in owners) or len(set(owners))!=len(owners)
+                or any(type(tx) is not PageTransaction for tx in pages)):
+            raise ValueError("invalid Qwen4 ordered batch or non-opted-in transfer plan")
+        group=pages[0]._group
+        if type(group) is not BatchPageTransaction or group.transactions!=tuple(pages):
+            raise ValueError("requests require exactly one ordered page group")
+        group._check("submitted")
+        expected={(i,"attention") for i in range(len(self.c["layer_types"]))}
+        expected.update((i-1,"ple") for i in self.c["ple_layer_ids"])
+        lengths=[]
+        for ids,pos,prev,tx,rid in zip(ids_cpu,positions,old,pages,owners):
+            if (type(ids) is not torch.Tensor or ids.device.type!="cpu" or ids.dtype!=torch.long
+                    or ids.ndim!=2 or ids.shape[0]!=1 or not 1<=ids.shape[1]<=plan.max_prefill_tokens
+                    or type(pos) is not int or pos<0 or pos+ids.shape[1]>self.max_context
+                    or type(prev) is not dict or set(prev)!=(expected if pos else set())
+                    or tx.step.lease.request_id!=rid or tx.step.start!=pos or tx.step.stop!=pos+ids.shape[1]
+                    or tx.pool.device!=self.device or tx.pool.dtype!=self.dtype
+                    or int(ids.min())<0 or int(ids.max())>=self.c["vocab_size"]
+                    or any(bool((ids==i).any()) for i in self.c["forbidden_ids"])):
+                raise ValueError("invalid Qwen4 row, owner, history or page span")
+            if pos: self._check_state(prev,pos)
+            lengths.append(ids.shape[1])
+        if sum(lengths)>plan.step_token_capacity:
+            raise ValueError("Qwen4 batch token budget exceeded")
+        return tuple(lengths)
+
+    @torch.inference_mode()
+    def step_batch(self, ids_cpu, *, positions, previous_states, pages, request_ids):
+        """Layer-major research tick; return *proposed* rows and one completion fence.
+
+        Caller seals old payloads against leases and publishes the complete group.
+        Activation tensors never pad across owners. Every request retains its B1
+        GEMM shape, router order, per-request history and QSA page transaction.
+        """
+        lengths=self._validate_batch(ids_cpu,positions,previous_states,pages,request_ids)
+        c,w,tr=self.c,self.index,self.transport
+        n=len(lengths)
+        offsets=[0]
+        for length in lengths: offsets.append(offsets[-1]+length)
+        def trace(row,name,tensor):
+            if self.trace is not None: self.trace(f"request.{request_ids[row]}.{name}",tensor)
+        new=tuple({} for _ in lengths)
+        try:
+            if tr.compute is not None: tr.compute.wait_stream(torch.cuda.current_stream(self.device))
+            with tr.computing():
+                ids=torch.cat(tuple(ids_cpu),dim=1)
+                emb=w.view(P+"embed_tokens.weight")[ids]
+                with tr.pack([("embedding",emb)],"embedding_rows") as views:
+                    h=[row.repeat(1,1,c["hc_count"]) for row in views["embedding"].split(lengths,dim=1)]
+                for i,kind in enumerate(c["layer_types"]):
+                    if tr.ledger is not None: tr.ledger.layer=i
+                    base=P+f"layers.{i}."
+                    stats=tr.by_layer.setdefault(i,Counter())
+                    ple=None
+                    if i+1 in c["ple_layer_ids"]:
+                        key=(i,"ple")
+                        rows,hist=zip(*(_ple_rows(row,lambda k:w.view(base+"ple."+k),c,
+                            prev[key][0] if key in prev else None,self.dtype)
+                            for row,prev in zip(ids_cpu,previous_states)))
+                        rows=torch.cat(rows,dim=1).contiguous()
+                        stats["ple_rows_bytes"]+=rows.numel()*rows.element_size()
+                        with tr.pack([("rows",rows)],"ple_rows") as z:
+                            # Borrowed transfer-slot storage must not outlive its ticket.
+                            ple=tuple(zip(z["rows"].clone().split(lengths,dim=1),hist))
+                    stats["common_bytes"]+=dict(tr.plan.common_bytes)[i]
+                    stats["batch_common_pack_calls"]+=1
+                    srcs=[]; probs=[]; routes=[]; shared=[]; gains=[]
+                    with tr.pack(((k,w.view(k)) for k in w.common[i]),"common") as common:
+                        def get(group): return lambda k:common[base+group+k]
+                        for r in range(n):
+                            prev=previous_states[r]
+                            if ple is not None:
+                                key=(i,"ple")
+                                mix,new[r][key]=_ple(h[r],ids_cpu[r],get("ple."),None,c,prev.get(key),prepared=ple[r])
+                                h[r]=h[r]+mix
+                            x,gain=_hc(h[r],get("attn_hyper_connection."),c)
+                            key=(i,"attention")
+                            if kind=="linear_attention":
+                                y,new[r][key]=_delta(x,get("linear_attn."),c,prev.get(key))
+                                trace(r,f"layer.{i}.recurrent",new[r][key][1])
+                            else:
+                                hook=(lambda name,value,r=r:trace(r,name,value)) if self.trace is not None else None
+                                y,new[r][key]=_qsa(x,get("self_attn."),c,prev.get(key),positions[r],
+                                                  pages=pages[r],layer=i,trace=hook)
+                            trace(r,f"layer.{i}.attn_out",y)
+                            h[r]=h[r]+(y.unsqueeze(-2)*gain).flatten(-2)
+                            x,gain=_hc(h[r],get("mlp_hyper_connection."),c)
+                            src=x.flatten(0,1); mw=get("mlp.")
+                            prob,idx=F.linear(src,mw("gate.weight")).softmax(-1,dtype=torch.float32).topk(
+                                c["num_experts_per_tok"],dim=-1)
+                            if c.get("norm_topk_prob",True): prob=prob/prob.sum(-1,keepdim=True)
+                            prob=prob.to(self.dtype)
+                            trace(r,f"layer.{i}.router_ids",idx);trace(r,f"layer.{i}.router_weights",prob)
+                            gate=F.silu(F.linear(src,mw("shared_expert.gate_proj.weight")))
+                            up=F.linear(src,mw("shared_expert.up_proj.weight"))
+                            value=F.linear(gate*up,mw("shared_expert.down_proj.weight"))
+                            shared.append(value*F.linear(src,mw("shared_expert_gate.weight")).sigmoid())
+                            srcs.append(src); probs.append(prob); routes.append(idx); gains.append(gain)
+                    totals=self._batch_experts(i,srcs,probs,routes,lengths,offsets)
+                    for r in range(n):
+                        y=(totals[r]+shared[r]).unsqueeze(0)
+                        trace(r,f"layer.{i}.moe_out",y)
+                        h[r]=h[r]+(y.unsqueeze(-2)*gains[r]).flatten(-2)
+                        trace(r,f"layer.{i}.out",h[r])
+                if tr.ledger is not None: tr.ledger.layer=-1
+                with tr.pack(((k,w.view(k)) for k in w.common[-1]),"final_mixer") as common:
+                    xs=[_hc(row,lambda k:common[P+"hyper_connection_mixer."+k],c,final=True) for row in h]
+                head=w.view("lm_head.weight")
+                logits=tuple(x.new_empty((*x.shape[:-1],head.size(0))) for x in xs)
+                for start in range(0,head.size(0),self.head_rows):
+                    tile=head[start:start+self.head_rows]
+                    source=(tr.head_pack(head,start) if tr.plan.resident_head_tiles else tr.pack([("head",tile)],"lm_head"))
+                    with source as pack:
+                        for out,x in zip(logits,xs): out[...,start:start+len(tile)]=F.linear(x,pack["head"])
+                    tr.counters["batch_head_tile_uses"]+=1
+                fence=tr.proof()
+                tr.counters["batch_ticks_submitted"]+=1
+                tr.counters["batch_request_rows_submitted"]+=n
+                tr.counters["batch_query_tokens_submitted"]+=offsets[-1]
+                return logits,new,fence
+        except BaseException:
+            tr.quarantined=True
+            raise
+
+    def _batch_experts(self,layer,srcs,probs,routes,lengths,offsets):
+        """Copy the actual router IDs once; stream only their expert UNION.
+        Each owner's selected tokens are computed in its original B1 order.
+        """
+        tr,w,c=self.transport,self.index,self.c
+        n=len(lengths)
+        idx=torch.cat(routes,dim=0)
+        packed_ctx=(tr.packed_routing(idx,num_experts=c["num_experts"],top_k=c["num_experts_per_tok"],row_lengths=lengths)
+                    if tr.plan.pack_dispatch_indices else nullcontext(None))
+        totals=[torch.zeros_like(src) for src in srcs]
+        with packed_ctx as packed:
+            memberships={}
+            if packed is not None:
+                # Group IDs are encoded only on CPU after the raw ID readback;
+                # packed token offsets refer to the concatenated input rows.
+                for ordinal,group_id in enumerate(packed.expert_ids):
+                    eid,r=divmod(group_id,n)
+                    memberships.setdefault(eid,[]).append((r,ordinal))
+            else:
+                host=tr.data_copy("router_ids","D2H",idx,lambda:idx.detach().to("cpu",non_blocking=False),
+                                  cpu_alias=True,blocking=True)
+                for r,row in enumerate(host.split(lengths)):
+                    for eid in sorted(set(row.flatten().tolist())):
+                        memberships.setdefault(eid,[]).append((r,row))
+            counts=idx.numel()
+            tr.counters["route_ids_host_waits"]+=int(tr.mode=="cuda")
+            tr.counters["route_ids_host_bytes"]+=counts*idx.element_size()
+            tr.counters["routed_expert_logical_bytes"]+=counts*tr.plan.expert_bytes
+            tr.by_layer[layer]["logical_routed_expert_bytes"]+=counts*tr.plan.expert_bytes
+            ordered=sorted(memberships)
+            tr.by_layer[layer]["batch_expert_owner_memberships"]+=sum(map(len,memberships.values()))
+            for eid,z in tr.expert_groups(w,layer,ordered,logical_count=counts):
+                gate,up,down=z["gate"],z["up"],z["down"]
+                all_rows=gate.as_strided((gate.size(0)+up.size(0),gate.size(1)),gate.stride(),gate.storage_offset())
+                for r,data in memberships[eid]:
+                    if packed is not None:
+                        slot,global_token=packed.group(data)
+                        token=global_token-offsets[r]
+                    else:
+                        slot,token=torch.where(data.T==eid)
+                        tr.counters["dispatch_index_h2d_bytes"]+=(slot.numel()+token.numel())*8
+                        slot=tr.data_copy("dispatch_indices","H2D",slot,lambda:slot.to(self.device),cpu_alias=True,expert=eid)
+                        token=tr.data_copy("dispatch_indices","H2D",token,lambda:token.to(self.device),cpu_alias=True,expert=eid)
+                    a,b=F.linear(srcs[r][token],all_rows).chunk(2,-1)
+                    y=F.linear(F.silu(a)*b,down)
+                    totals[r].index_add_(0,token,y*probs[r][token,slot,None])
+        return totals

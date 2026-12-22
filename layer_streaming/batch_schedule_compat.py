@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from .batch_schedule import BatchSchedule, BatchScheduleCapability, FULL_SINGLETON
+from .batch_schedule import BatchSchedule, BatchScheduleCapability, FULL_SINGLETON, RAGGED_CHUNKS
 
 _BINDING_AUTHORITY = object()
 _NO_DISPATCHER = object()
@@ -16,12 +16,38 @@ class _TrustedBatchBinding:
     model_runtime: object = field(compare=False, repr=False)
     route_backends: tuple = field(compare=False, repr=False)
     authority: object = field(compare=False, repr=False)
+    research_seal: object = field(default=None, compare=False, repr=False)
 
 
 def _project_batch_capability(backend, selected, *, prefill_name=_NO_DISPATCHER, allow_reference=False):
     """Project the exact phased provider without consulting hardware or a KV pool."""
     backend_name = getattr(backend, "name", None)
     profile = getattr(backend, "admission_profile", None)
+    varlen_name = "native_flash_sdpa_decode_varlen_research"
+    if varlen_name in (selected, backend_name, getattr(type(backend), "name", None),
+                       getattr(profile, "decode_provider", None)):
+        from .attention.paged.native_varlen_research import NativeVarlenResearchBackend, NativeVarlenResearchPlan
+        if (type(backend) is not NativeVarlenResearchBackend or selected != varlen_name
+                or backend_name != selected or type(backend.plan) is not NativeVarlenResearchPlan
+                or backend._research_scope.checked(backend) is not backend.plan
+                or (prefill_name is not _NO_DISPATCHER and prefill_name != "gather_sdpa_prefill")
+                or allow_reference is not False or profile is None
+                or profile.decode_provider != selected or profile.prefill_provider != "gather_sdpa_prefill"
+                or profile.prefill_workloads != backend.plan.prefill_workloads or profile.failure_fallback is not False
+                or profile.geometry != backend.plan.geometry or profile.page_size != backend.plan.page_size
+                or profile.max_visible_length != backend.plan.max_visible_length
+                or profile.max_request_length != backend.plan.max_visible_length):
+            if getattr(getattr(backend, "plan", None), "max_prefill_batch_tokens", None) is not None:
+                raise ValueError("ragged research phase contract requires its bound Native Decode, Gather Prefill and aggregate token limit")
+            raise ValueError("dynamic Decode requires a bound research provider and explicit singleton Gather Prefill")
+        ragged=backend.plan.max_prefill_batch_tokens is not None
+        return BatchScheduleCapability(
+            prefill_mode=RAGGED_CHUNKS if ragged else FULL_SINGLETON, decode_widths=range(1, backend.plan.max_batch_requests + 1),
+            full_prefill_tokens=backend.max_full_prefill, visible_tokens=profile.max_visible_length,
+            reservation_tokens=profile.max_request_length, max_consecutive_prefills=2,
+            page_size=profile.page_size, phase_routes=(("prefill" if ragged else "full_prefill", profile.prefill_provider),
+                                                      ("decode", selected)),
+            aggregate_prefill_tokens=backend.plan.max_prefill_batch_tokens)
     strict_names = (
         "native_flash_sdpa_decode_b2", "native_flash_sdpa_decode_b4_short",
         "native_flash_sdpa_decode_b2_2k", "native_flash_sdpa_decode_b2_2k_serial_attention",
@@ -124,7 +150,7 @@ def _registered_route_backends(dispatcher, capability):
     return backend, prefill, kernel
 
 
-def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capability):
+def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capability, _research_seal=None):
     """Bind an explicit declaration at trusted in-process bootstrap, not through user input.
 
     The caller must already have validated checkpoint/executor semantics. This
@@ -144,6 +170,16 @@ def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capabili
             or dispatcher.prefill_provider_name != capability.phase_routes[0][1]
             or dispatcher.allow_reference is not False):
         raise ValueError("explicit batch schedule requires the real registered runtime admission")
+    scope = getattr(backend, "_research_scope", None)
+    if scope is not None:
+        from .batch_service_plan import _ResearchBatchSeal
+        plan = scope.checked(backend)
+        if (type(_research_seal) is not _ResearchBatchSeal
+                or not _research_seal.matches(plan, kv_runtime, executor, model_runtime)):
+            raise ValueError("Native research scheduler requires the exact model-bound scope")
+        plan.verify_registry(dispatcher.registry, backend.name, dispatcher.prefill_provider_name)
+    elif _research_seal is not None:
+        raise ValueError("research scope cannot bind a production backend")
     route_backends = _registered_route_backends(dispatcher, capability)
     if (getattr(executor, "requestwise_linear", False) is not True
             or not callable(getattr(executor, "begin", None)) or not callable(getattr(executor, "finish", None))
@@ -151,12 +187,13 @@ def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capabili
             or getattr(model_runtime, "run_batch_work_item", None) is not None):
         raise ValueError("explicit batch schedule needs a trusted compatible local requestwise executor")
     return _TrustedBatchBinding(
-        capability, kv_runtime, executor, model_runtime, route_backends, _BINDING_AUTHORITY,
+        capability, kv_runtime, executor, model_runtime, route_backends, _BINDING_AUTHORITY, _research_seal,
     )
 
 
 def prepare_batch_schedule(kv_runtime, executor, model_runtime, *, max_queued, max_active,
                            prefill_chunk_tokens, max_batch_size, max_context_tokens, binding=None):
+    supplied_limits = (max_queued, max_active, prefill_chunk_tokens, max_batch_size)
     max_queued, max_active, prefill_chunk_tokens, max_batch_size = map(
         int, (max_queued, max_active, prefill_chunk_tokens, max_batch_size))
     if max_context_tokens is not None and (type(max_context_tokens) is not int or max_context_tokens < 2):
@@ -168,6 +205,16 @@ def prepare_batch_schedule(kv_runtime, executor, model_runtime, *, max_queued, m
     if ((work_tokens is not None and (type(work_tokens) is not int or work_tokens < 1))
             or (work_requests is not None and (type(work_requests) is not int or work_requests < 1))):
         raise ValueError("model work item cannot fit one token and request")
+    scope = getattr(kv_runtime, "_tier_ragged_scope", None)
+    if scope is not None:
+        from .attention.paged.tiered_ragged_research import _Scope, TieredServiceBinding, for_schedule
+        if (type(scope) is not _Scope or type(binding) is not TieredServiceBinding
+                or binding is not scope._bound_service or scope.runtime is not kv_runtime
+                or any(type(n) is not int for n in supplied_limits)):
+            raise ValueError("continuous tiered batching needs the exact explicit research binding")
+        return for_schedule(binding, kv_runtime, executor, model_runtime, max_queued=max_queued,
+                            max_active=max_active, prefill_chunk_tokens=prefill_chunk_tokens,
+                            max_batch_size=max_batch_size, max_context_tokens=max_context_tokens)
     if kv_runtime.active_tier_enabled or kv_runtime.selection.name != "dense":
         raise ValueError("continuous batching currently requires dense GPU KV")
 
@@ -180,14 +227,30 @@ def prepare_batch_schedule(kv_runtime, executor, model_runtime, *, max_queued, m
     if binding is not None:
         if binding.capability != capability:
             raise ValueError("batch schedule capability changed after trusted bootstrap")
-        current = bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, capability=capability)
+        current = bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, capability=capability,
+                                              _research_seal=binding.research_seal)
         if any(old is not new for old, new in zip(binding.route_backends, current.route_backends, strict=True)):
             raise ValueError("registered batch route changed after trusted bootstrap")
 
     if capability is not None:
         width = capability.decode_widths[-1]
         compatible = binding is not None
-        if not compatible and not getattr(kv_runtime.attention_backend, "requires_model_schedule_binding", False):
+        if capability.dynamic_width:
+            if (not compatible or binding.research_seal is None or not executor.requestwise_linear
+                    or any(type(n) is not int for n in supplied_limits)
+                    or not capability.permits_limits(max_active, max_batch_size)
+                    or prefill_chunk_tokens != capability.full_prefill_tokens
+                    or (work_tokens is not None and work_tokens < prefill_chunk_tokens)
+                    or getattr(model_runtime, "run_batch_work_item", None) is not None):
+                raise ValueError("dynamic Decode exceeds research execution limits or lacks a verified model binding")
+            if capability.prefill_mode == RAGGED_CHUNKS:
+                work_tokens=min(work_tokens or capability.aggregate_prefill_tokens,capability.aggregate_prefill_tokens)
+                work_requests=min(work_requests or max_batch_size,max_batch_size)
+            max_context_tokens = min(max_context_tokens or capability.reservation_tokens, capability.reservation_tokens)
+            return BatchSchedule(capability, max_queued, max_active, max_batch_size, prefill_chunk_tokens,
+                                 max_context_tokens, work_tokens, work_requests)
+        if (not compatible and getattr(kv_runtime.attention_backend, "_research_scope", None) is None
+                and not getattr(kv_runtime.attention_backend, "requires_model_schedule_binding", False)):
             from .llama31 import Llama31DecodeExecutor
             compatible = type(executor) is Llama31DecodeExecutor
         if (max_active != width or max_batch_size != width or prefill_chunk_tokens != capability.full_prefill_tokens

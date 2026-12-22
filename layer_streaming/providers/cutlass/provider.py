@@ -93,6 +93,14 @@ class CutlassW8A16Provider:
                 )
             )
 
+    def loaded_provider_bindings(self):
+        """Loaded wrapper ABI and its declared executable architecture.
+
+        This proves registration and ABI identity, not successful GPU execution.
+        """
+        return (("cutlass_w8a16_sm86_abi2", self.name,
+                 self.provider_version, "sm86"),)
+
     def validate(self, weight, input_dtype):
         if weight.quantization is None or weight.quantization.bits != 8:
             raise ValueError("{} requires INT8 weights".format(self.name))

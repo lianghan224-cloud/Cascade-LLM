@@ -465,6 +465,11 @@ def unregister_linear_backend(name):
     return _REGISTERED_BACKENDS.pop(str(name), None)
 
 
+def registered_linear_backend(name):
+    """Exact process-local extension identity; not a name-pattern heuristic."""
+    return _REGISTERED_BACKENDS.get(name)
+
+
 def default_backend_registry():
     backends = (
         BF16LinearBackend(),

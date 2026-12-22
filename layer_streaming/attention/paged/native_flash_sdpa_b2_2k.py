@@ -23,6 +23,7 @@ _SINGLE_2K = NativeFlashSDPA2KDecodeBackend()
 
 class NativeFlashSDPAB2_2KDecodeBackend(b2.NativeFlashSDPAB2DecodeBackend):
     name = NAME
+    singleton = _SINGLE_2K
     phase_separated_native_b2_2k = True
     workspace_bytes = DECODE_WORKSPACE_BYTES
     prefill_workspace_bytes = PREFILL_WORKSPACE_BYTES
@@ -38,7 +39,7 @@ class NativeFlashSDPAB2_2KDecodeBackend(b2.NativeFlashSDPAB2DecodeBackend):
     def validate_profile(self, policy, prefill, device, geometry, allow_reference=False):
         self._check(policy.attention_backend == self.name, "wrong opt-in provider")
         validate_native_flash_profile(
-            replace(policy, attention_backend=_SINGLE_2K.name), prefill, device, geometry, allow_reference,
+            replace(policy, attention_backend=self.singleton.name), prefill, device, geometry, allow_reference,
             expected_geometry=self.geometry, check=self._check,
         )
         return b2.native_varlen_flash_op()
@@ -62,7 +63,7 @@ class NativeFlashSDPAB2_2KDecodeBackend(b2.NativeFlashSDPAB2DecodeBackend):
                             "Native B2-2K requires singleton full Prefill at most 2048")
             else:
                 self._check(start > 0 and tokens == 1, "chunked or mixed Prefill unsupported")
-            _SINGLE_2K.admit_append((state,),(tokens,))
+            self.singleton.admit_append((state,),(tokens,))
 
     def _shape(self, batch):
         n = batch.batch_size
@@ -82,20 +83,21 @@ class NativeFlashSDPAB2_2KDecodeBackend(b2.NativeFlashSDPAB2DecodeBackend):
         self.validate_page_capacity(page_count,0)
         self._check(self._shape(batch)==workload, "wrong phase; no chunk, mixed work, or fallback")
         if batch.batch_size == 1:
-            return _SINGLE_2K.admit_attention(
+            return self.singleton.admit_attention(
                 batch,query,device,causal,return_logsumexp,workload,page_count)
         self._check(workload=="decode" and causal is True and return_logsumexp is False
                     and query.device==device and query.dtype==torch.bfloat16
                     and query.shape==(2,HQ,D), "Native B2-2K accepts two causal Q1 decode rows only")
 
     def validate_profile_request(self, request, architecture=None):
+        self._bound_target()
         self._check(type(request) is PagedAttentionInput, "requires exact Host PagedAttentionInput")
         self.validate_page_capacity(request.key_pool_view.shape[0],0)
         self._shape(request.batch_view)
         if request.batch_view.batch_size==1:
-            return _SINGLE_2K.validate_profile_request(request,architecture)
+            return self.singleton.validate_profile_request(request,architecture)
         geom = (request.num_query_heads,request.num_kv_heads,request.head_dim,request.page_size)
-        self._check(architecture in (None,"sm86") and all(type(x) is int for x in geom)
+        self._check(architecture in (None,self._bound_target().sm) and all(type(x) is int for x in geom)
                     and geom==(HQ,HKV,D,PAGE), "unsupported Native B2-2K hardware or geometry")
 
     def decode_route(self, request):
@@ -105,7 +107,7 @@ class NativeFlashSDPAB2_2KDecodeBackend(b2.NativeFlashSDPAB2DecodeBackend):
     def prepare_decode(self, request):
         self.validate_profile_request(request)
         self.admit_stream(request.query.device)
-        self._check(torch.cuda.get_device_capability(request.query.device)==(8,6),"requires SM86")
+        self._check_execution_device(request.query.device)
         self.admit_attention(request.batch_view,request.query,request.query.device,
                              request.causal,request.return_logsumexp,"decode",request.key_pool_view.shape[0])
         if request.batch_view.batch_size==1:
@@ -115,10 +117,10 @@ class NativeFlashSDPAB2_2KDecodeBackend(b2.NativeFlashSDPAB2DecodeBackend):
         return partial(self._decode_two,request,lookup,b2.native_varlen_flash_op())
 
     def _decode_single(self, request):
-        result=_SINGLE_2K.decode(request)
+        result=self.singleton.decode(request)
         return PagedAttentionOutput(
             result.output,result.logsumexp,dict(
-                result.provider_metrics,provider=self.name,actual_attention_provider=_SINGLE_2K.name,
+                result.provider_metrics,provider=self.name,actual_attention_provider=self.singleton.name,
                 native_tick="planned_native_singleton",attention_operator_calls=1,attention_batch_size=1))
 
     def _decode_two(self, request, lookup, op):

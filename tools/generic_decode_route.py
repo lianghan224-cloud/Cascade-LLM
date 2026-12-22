@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import torch
 
+from layer_streaming.attention_target import AttentionTarget
 from layer_streaming.attention.paged.abi import DevicePagedAttentionInput
 from layer_streaming.attention.paged.dispatcher import PagedAttentionDispatcher
 from layer_streaming.attention.paged.reference import GatherSDPAPrefillBackend, ReferencePagedExactBackend
@@ -130,12 +131,12 @@ def _visible_layer0_inputs(req, meta):
     return q, k, v
 
 
-def _route_ok(decision, metrics, phase, prefill_provider):
+def _route_ok(decision, metrics, phase, prefill_provider, target=AttentionTarget()):
     provider = prefill_provider if phase == "prefill" else "generic_cuda"
     workload = "full_prefill" if phase == "prefill" else "decode"
     expected_ref = phase == "prefill" and provider == "reference_paged_exact"
     _check(decision.get("requested") == "generic_cuda" and decision.get("selected") == provider
-           and decision.get("attention_backend") == provider and decision.get("architecture") == "sm86"
+           and decision.get("attention_backend") == provider and decision.get("architecture") == target.sm
            and decision.get("workload") == workload and decision.get("supported") is True
            and decision.get("is_reference") is expected_ref and metrics.get("provider") == provider
            and metrics.get("phase") == phase, "requested/selected/returned route or phase mismatch")
@@ -152,7 +153,8 @@ def _route_ok(decision, metrics, phase, prefill_provider):
 
 class GenericDecodeWitness:
     """For a fresh, single-threaded qualification process, never live serving."""
-    def __init__(self, *, prefill_provider, layer_count, layer0_inputs=None):
+    def __init__(self, *, prefill_provider, layer_count, layer0_inputs=None, target=AttentionTarget()):
+        self.target = target
         _check(layer0_inputs is None or callable(layer0_inputs), "layer0_inputs must be callable or absent")
         self.layer0_inputs = layer0_inputs
         _check(prefill_provider in PREFILLS and type(layer_count) is int and layer_count > 0, "unknown profile")
@@ -235,8 +237,8 @@ class GenericDecodeWitness:
                and dispatcher.provider_name == "generic_cuda" and dispatcher.prefill_provider_name == self.prefill_provider
                and type(dispatcher.registry.get(self.prefill_provider).attention_backend) is PREFILLS[self.prefill_provider],
                "unexpected dispatcher or selected engine class")
-        _check(req.query.device.type == "cuda" and torch.cuda.get_device_capability(req.query.device) == (8, 6),
-               "real SM86 CUDA tensors required")
+        _check(req.query.device.type == "cuda" and self.target.matches(torch.cuda.get_device_capability(req.query.device)),
+               f"real {self.target.sm.upper()} CUDA tensors required")
         meta = inspect_request(req, phase=st["phase"], query_len=st["query_len"], sequence_len=st["sequence_len"])
         _check(req.query.device == req.key_pool_view.device == req.value_pool_view.device, "mixed devices")
         launch_stream = torch.cuda.current_stream(req.query.device)
@@ -246,7 +248,7 @@ class GenericDecodeWitness:
                 self.layer0_inputs(st["step_index"], st["phase"], *_visible_layer0_inputs(req, meta))
             result = original(dispatcher, req, *args, **kwargs)
             d, pm = dict(dispatcher.last_decision or {}), result.provider_metrics
-            _route_ok(d, pm, st["phase"], self.prefill_provider)
+            _route_ok(d, pm, st["phase"], self.prefill_provider, self.target)
             _check(result.output.device == req.query.device and tuple(result.output.shape) == tuple(req.query.shape)
                    and result.output.dtype == torch.bfloat16, "wrong result geometry or device")
             if st["phase"] == "decode":
@@ -278,7 +280,7 @@ class GenericDecodeWitness:
         _check(call is not None and self.active["phase"] == "decode" and call["launch"] is None
                and threading.get_ident() == self.owner, "out-of-phase or duplicate physical launch")
         req = call["req"]
-        _check(type(module) is CUDAKernelModule and name == "paged_attention_bf16" and module.architecture == "sm86"
+        _check(type(module) is CUDAKernelModule and name == "paged_attention_bf16" and module.architecture == self.target.sm
                and module.source == PAGED_ATTENTION_CUDA_SOURCE and module._functions[name].value and module._module.value,
                "wrong module, source, function or SM")
         _check(int(stream) == call["stream"] and tuple(grid) == (1, 1, req.num_query_heads)
@@ -318,7 +320,7 @@ class GenericDecodeWitness:
                     rows=list(self.rows), observed_decode_launches=sum(x["phase"] == "decode" for x in self.rows))
 
 
-def validate_witness_receipt(receipt, *, prefill_provider, layer_count, steps):
+def validate_witness_receipt(receipt, *, prefill_provider, layer_count, steps, target=AttentionTarget()):
     """Reconcile persisted rows with *independent* model steps; not proof of file origin."""
     import re
     _check(prefill_provider in PREFILLS and type(layer_count) is int and layer_count > 0
@@ -363,7 +365,7 @@ def validate_witness_receipt(receipt, *, prefill_provider, layer_count, steps):
             if phase == "decode":
                 _check(r.get("selected") == r.get("returned") == "generic_cuda" and r.get("selection_mode")=="direct"
                        and r.get("fallback_reason","missing") is None and phys.get("kind")=="nvrtc_driver_launch"
-                       and phys.get("source_sha256")==SOURCE_SHA256 and phys.get("architecture")=="sm86"
+                       and phys.get("source_sha256")==SOURCE_SHA256 and phys.get("architecture")==target.sm
                        and phys.get("symbol")=="paged_attention_bf16" and phys.get("grid")==[1,1,h]
                        and phys.get("block")==[GenericCUDAPagedAttentionBackend._threads(d),1,1]
                        and re.fullmatch(r"[0-9a-f]{64}",str(phys.get("retained_ptx_buffer_sha256"))), "non-Generic CUDA leaf")

@@ -128,7 +128,27 @@ class BackendPlan:
             raise ValueError("backend plan storage plan changed after qualification")
         return self.linear
 
-    def with_phased_service(self, registry, *, prefill, decode):
+    def with_hybrid_budget(self, budget):
+        """Bind an explicit hybrid group research factory to its checked resource envelope."""
+        from .qwen4_streaming_binding import StreamingBudget
+        from .benchmarking import comparison_fingerprint
+        self.require()
+        if (self.binding.task != "qwen4_private_group" or type(budget) is not StreamingBudget
+                or budget.config_identity != comparison_fingerprint(self.spec.config)
+                or not budget.group_budget() or budget.max_batch_requests != self.width):
+            raise ValueError("hybrid backend plan scope or budget does not match")
+        return _seal(replace(self,_execution_plan=budget,
+                             _storage_fingerprint=comparison_fingerprint(budget.as_dict())))
+
+    def require_hybrid_budget(self, config, budget, device):
+        from .benchmarking import comparison_fingerprint
+        self.require_config(config)
+        self._check_device(device)
+        if (self.binding.task != "qwen4_private_group" or self.plan_only or self._execution_plan is not budget
+                or self._storage_fingerprint != comparison_fingerprint(budget.as_dict())):
+            raise ValueError("live hybrid group requires its exact resource-bound backend plan")
+
+    def with_phased_service(self, registry, *, prefill, decode, research_plan=None):
         """Reuse the existing exact registry/provider and model qualification."""
         self.require()
         if (self.binding.task != "serve" or not self.spec.family.phased_route
@@ -138,7 +158,15 @@ class BackendPlan:
                 or (self.binding.decode is not None and self.binding.decode != decode)):
             raise ValueError("phased service differs from requested routes")
         from .batch_service_plan import resolve_phased_batch_service
-        service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill)
+        if research_plan is None:
+            service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill)
+        else:
+            from .research_entry import trusted_batch_research_plan
+            if not trusted_batch_research_plan(research_plan):
+                raise ValueError("invalid phased research scope")
+            self._check_device("cuda:{}".format(research_plan.device_index))
+            service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill,
+                                                   research_plan=research_plan)
         if self.width is not None and self.width not in service.capability.decode_widths:
             raise ValueError("backend plan width is not supported by the phased service")
         return _seal(replace(self, service=service))
@@ -149,6 +177,9 @@ class BackendPlan:
         if (self.service is None or resolve_model(config).family is not self.spec.family
                 or _fingerprint(config) != self.config_sha256):
             raise ValueError("backend plan does not describe this phased service model")
+        if self.service._research_plan is not None:
+            return self.service.qualify_model(config, device=device, expected_adapter_type=expected_adapter_type,
+                                              _live_research=not self.plan_only)
         return self.service.qualify_model(config, device=device,
                                           expected_adapter_type=expected_adapter_type)
 

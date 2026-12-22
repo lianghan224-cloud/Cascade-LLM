@@ -48,6 +48,21 @@ class CompatibilityResolver:
                 warnings=(),
                 explicit_fallback_available=self._fallback_available(request),
             )
+        exact = tuple(c for c in matching_arch if c.provider_name == request.backend_requested)
+        if exact:
+            matching_arch = exact
+        if len(matching_arch) > 1:
+            available = tuple(c for c in matching_arch if not c.requires_extension or
+                              (c.provider_name, c.backend_name, c.provider_abi,
+                               hardware.architecture) in runtime.loaded_provider_bindings)
+            if len(available) != 1:
+                return CompatibilityDecision(
+                    supported=False, provider_name=None, status="unsupported",
+                    reasons=("ambiguous or unavailable provider binding; select exact provider: "
+                             + ", ".join(c.provider_name for c in matching_arch),),
+                    warnings=(), explicit_fallback_available=self._fallback_available(request),
+                )
+            matching_arch = available
         capability = matching_arch[0]
         reasons = []
         warnings = []
@@ -124,19 +139,15 @@ class CompatibilityResolver:
         if request.workspace_limit_bytes < 0:
             reasons.append("workspace limit must be non-negative")
         if capability.requires_extension:
-            if hardware.architecture not in runtime.compiled_architectures:
+            binding = (
+                capability.provider_name, capability.backend_name,
+                capability.provider_abi, hardware.architecture,
+            )
+            if binding not in runtime.loaded_provider_bindings:
+                if hardware.architecture not in runtime.compiled_architectures:
+                    reasons.append("compiled architecture missing: {}".format(hardware.architecture))
                 reasons.append(
-                    "compiled architecture missing: {}".format(
-                        hardware.architecture
-                    )
-                )
-            if not runtime.cutlass_extension_loaded:
-                reasons.append("CUTLASS extension is not loaded")
-            if capability.provider_abi not in runtime.provider_abi_versions:
-                reasons.append(
-                    "provider ABI {} is not loaded".format(
-                        capability.provider_abi
-                    )
+                    "exact loaded provider/ABI/architecture binding missing: {}".format(binding)
                 )
         if capability.qualification_status not in _QUALIFIED:
             warnings.append(

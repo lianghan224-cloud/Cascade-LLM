@@ -39,6 +39,28 @@ class BatchServiceModel:
     dense_numerics: DenseBatchNumerics | None = None
 
 
+def research_dense_facts(config, geometry, numerics):
+    """Bounded common Dense ABI for experiments, independent of checkpoint size."""
+    from .model_contracts import value
+    from .model_registry import resolve_model
+    from .specs import normalize_dtype
+    spec = resolve_model(config)
+    layers = spec.layers
+    g = geometry
+    if (not layers or not all(layer.attention in ("mha", "gqa") and layer.ffn == "dense"
+                              and layer.state_kinds == ("paged_kv",) for layer in layers)
+            or normalize_dtype(value(config, "torch_dtype")) != "bfloat16"
+            or value(config, "quantization_config") is not None or g.tie_word_embeddings
+            or g.hidden_act != "silu" or g.head_dim % 2 or g.num_attention_heads % g.num_key_value_heads
+            or any(value(config, k) for k in ("attention_bias","mlp_bias","use_sliding_window",
+                    "sliding_window","attention_dropout","attn_logit_softcapping","final_logit_softcapping"))
+            or value(config, "use_cache", True) is not True or value(config, "pretraining_tp", 1) != 1
+            or value(config, "partial_rotary_factor", 1.0) != 1.0):
+        raise ValueError("dynamic research path requires supported untied BF16 dense/full-attention semantics")
+    return BatchServiceModel((g.num_attention_heads, g.num_key_value_heads, g.head_dim), "bf16",
+                             ("native_flash_sdpa_decode_varlen_research", *spec.family.dense_research_providers), numerics)
+
+
 @dataclass(frozen=True)
 class _PhasedBatchService:
     capability: BatchScheduleCapability
@@ -47,6 +69,8 @@ class _PhasedBatchService:
     registry: object = field(repr=False, compare=False)
     _route: tuple = field(repr=False, compare=False)
     _profile: object = field(repr=False, compare=False)
+
+    _research_plan: object = field(default=None, repr=False, compare=False)
 
     @property
     def decode(self):
@@ -59,14 +83,23 @@ class _PhasedBatchService:
     @property
     def min_pages(self):
         cap = self.capability
+        if cap.dynamic_width:
+            # No guarantee all owners can reserve maximum context simultaneously:
+            # each real request is charged in BatchScheduler.submit/admit.
+            return 1
         return max(cap.min_usable_pages, cap.decode_widths[-1] * (
             (cap.reservation_tokens + cap.page_size - 1) // cap.page_size))
 
-    def qualify_model(self, config, *, device, expected_adapter_type=None):
+    def qualify_model(self, config, *, device, expected_adapter_type=None, _live_research=False):
         """Resolve an in-process adapter, not an object or name asserted by a caller."""
         assigned = torch.device(device)
         if assigned.type != "cuda" or assigned.index is None:
             raise ValueError("phased batch service needs an explicit CUDA ordinal")
+        if self._research_plan is not None:
+            self.check_registered_route()
+            self._research_plan.check_ordinal(assigned)
+            if _live_research:
+                self._research_plan.check_device(assigned)
         before = _config_signature(config)
         adapter = adapter_for_config(config)
         if expected_adapter_type is not None and type(adapter) is not expected_adapter_type:
@@ -85,6 +118,8 @@ class _PhasedBatchService:
 
     def check_registered_route(self, dispatcher=None):
         """Recheck registration before allocating; live binding supplies its actual dispatcher."""
+        if self._research_plan is not None:
+            self._research_plan.verify_registry(self.registry, self.decode, self.prefill)
         try:
             if dispatcher is None:
                 dispatcher = PagedAttentionDispatcher(
@@ -105,11 +140,17 @@ class _PhasedBatchService:
             raise ValueError("live phased batch provider changed after construction")
 
     def _model_facts(self, adapter, config):
-        declare = getattr(adapter, "declare_phased_batch_model", None)
+        declare = getattr(adapter, ("declare_research_batch_model" if self.capability.dynamic_width
+                                    else "declare_phased_batch_model"), None)
         validate_executor = getattr(adapter, "validate_phased_batch_executor", None)
         if not callable(declare) or not callable(validate_executor):
             raise ValueError("resolved model adapter has no phased batch service qualification")
         model = declare(config)
+        if self.capability.dynamic_width:
+            from .model_contracts import value
+            ceiling = value(config, "max_position_embeddings")
+            if type(ceiling) is not int or self.capability.reservation_tokens > ceiling:
+                raise ValueError("dynamic research context exceeds the model position range")
         if (type(model) is not BatchServiceModel
                 or type(model.geometry) is not tuple or len(model.geometry) != 3
                 or any(type(n) is not int or n < 1 for n in model.geometry)
@@ -165,6 +206,8 @@ class _QualifiedModel:
         """
         service = self._service
         self._verify_receipt()
+        if service._research_plan is not None:
+            service._research_plan.check_device(kv_runtime.device)
         self.adapter.validate_phased_batch_executor(
             self._config, executor, device=self.device, kv_runtime=kv_runtime,
         )
@@ -178,10 +221,29 @@ class _QualifiedModel:
                 or pool.page_count - pool.reserved_free_pages < service.min_pages):
             raise ValueError("live phased batch device, numeric geometry or usable page capacity changed")
         service.check_registered_route(kv_runtime.dispatcher)
-        return bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, capability=service.capability)
+        if service._research_plan is None:
+            return bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, capability=service.capability)
+        seal = _ResearchBatchSeal(service._research_plan, kv_runtime, executor, model_runtime,
+                                  _MODEL_BINDING_AUTHORITY)
+        return bind_trusted_batch_schedule(kv_runtime, executor, model_runtime,
+                                           capability=service.capability, _research_seal=seal)
 
 
-def resolve_phased_batch_service(registry, *, decode, prefill):
+@dataclass(frozen=True)
+class _ResearchBatchSeal:
+    plan: object
+    kv: object
+    executor: object
+    model: object
+    authority: object
+
+    def matches(self, plan, kv, executor, model):
+        return (self.authority is _MODEL_BINDING_AUTHORITY and self.plan is plan
+                and self.kv is kv and self.executor is executor and self.model is model)
+
+
+
+def resolve_phased_batch_service(registry, *, decode, prefill, research_plan=None):
     """Pure on an existing registry: no extension load, allocation or device check."""
     if type(decode) is not str or type(prefill) is not str:
         raise ValueError("phased batch providers must be explicitly selected")
@@ -203,13 +265,24 @@ def resolve_phased_batch_service(registry, *, decode, prefill):
     q_heads, kv_heads, _ = profile.geometry
     head_mode = ("supports_mha" if q_heads == kv_heads else
                  "supports_mqa" if kv_heads == 1 else "supports_gqa")
-    if (profile.architecture != "sm86" or profile.dtype != "bf16" or profile.kv_layout != "contiguous_hnd"
+    scope = getattr(backend, "_research_scope", None)
+    expected_sm = "sm86"
+    if research_plan is not None:
+        from .research_entry import trusted_batch_research_plan
+        if not trusted_batch_research_plan(research_plan) or scope is None:
+            raise ValueError("an exact scoped Native batch research provider is required")
+        research_plan.verify_registry(registry, decode, prefill)
+        expected_sm = research_plan.target.sm
+    elif scope is not None or getattr(registry, "_native_batch_research_identity", None) is not None:
+        raise ValueError("research providers cannot use the production qualification route")
+    if (profile.architecture != expected_sm or profile.dtype != "bf16" or profile.kv_layout != "contiguous_hnd"
             or profile.geometry != backend.geometry or profile.page_size != capability.page_size
             or not isinstance(profile.operand_layout, str) or not profile.operand_layout
             or type(profile.workspace_bytes) is not int or profile.workspace_bytes <= 0
             or profile.workspace_bytes != backend.workspace_bytes
             or type(prefill_workspace) is not int or prefill_workspace < 0
-            or ((prefill_workspace > 0) != (capability.min_usable_pages > 0))
+            or (not capability.dynamic_width and (prefill_workspace > 0) != (capability.min_usable_pages > 0))
+            or (capability.dynamic_width and prefill_workspace <= 0)
             or backend.is_reference or prefill_backend.is_reference
             or not decode_cap.supports_decode or not prefill_cap.supports_prefill
             or any(not getattr(cap, head_mode) or not cap.supports_partial_tail
@@ -219,4 +292,4 @@ def resolve_phased_batch_service(registry, *, decode, prefill):
                    or (cap.head_dims and profile.geometry[-1] not in cap.head_dims)
                    for cap in (decode_cap, prefill_cap, kernel_cap))):
         raise ValueError("registered phased batch numeric or workspace contract is incompatible")
-    return _PhasedBatchService(capability, profile.workspace_bytes, prefill_workspace, registry, route, profile)
+    return _PhasedBatchService(capability, profile.workspace_bytes, prefill_workspace, registry, route, profile, research_plan)

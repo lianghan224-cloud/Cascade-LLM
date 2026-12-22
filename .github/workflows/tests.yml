@@ -41,3 +41,4 @@ jobs:
           python tools/run_cpu_profile.py --profile model_compat --output /tmp/cascade-ci-model-compat
           python tools/run_cpu_profile.py --profile backend_optimization --output /tmp/cascade-ci-backend-optimization
           python tools/run_cpu_profile.py --profile generic_v13 --output /tmp/cascade-ci-generic-v13
+          python tools/run_cpu_profile.py --profile tiered_research --output /tmp/cascade-ci-tiered-research

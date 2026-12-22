@@ -25,6 +25,38 @@ class HardwareProviderRegistryTest(unittest.TestCase):
                 "declared",
             )
 
+    def test_generic_geometry_matches_launch_envelope(self):
+        from types import SimpleNamespace
+        from layer_streaming.providers.generic_cuda.paged_attention import (
+            GenericCUDAPagedAttentionBackend, GenericCUDAPagedKVKernelBackend,
+        )
+        from layer_streaming.kv.errors import KVProviderError
+        attention = GenericCUDAPagedAttentionBackend()
+        append = GenericCUDAPagedKVKernelBackend()
+        cap = attention.capability()
+        self.assertEqual(cap.head_dims, append.capability().head_dims)
+        for dim in (0, 1, 32, 64, 80, 128, 255, 256, 257):
+            request = SimpleNamespace(
+                head_dim=dim, kv_dtype="bf16", page_size=16,
+                num_query_heads=4, num_kv_heads=2,
+                batch_view=SimpleNamespace(batch_size=3, max_query_length=1),
+            )
+            with self.subTest(dim=dim):
+                reason = cap.unsupported_reason(request, "sm89", "decode")
+                if 1 <= dim <= 256:
+                    self.assertIsNone(reason)
+                    self.assertGreaterEqual(attention._threads(dim), dim)
+                else:
+                    self.assertIn("head dim", reason)
+                    with self.assertRaises(KVProviderError):
+                        attention._threads(dim)
+        self.assertEqual(cap.qualification_status, "compiled")
+
+    def test_sm86_attention_does_not_claim_production(self):
+        from layer_streaming.providers.sm86.paged_attention import SM86PagedAttentionBackend
+        self.assertEqual(SM86PagedAttentionBackend().capability().qualification_status,
+                         "compiled")
+
     def test_duplicate_and_conflict_are_rejected(self):
         registry = ProviderRegistry()
         capability = ProviderCapability(

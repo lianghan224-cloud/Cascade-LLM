@@ -84,6 +84,41 @@ class TestGenericDecodeEntry(unittest.TestCase):
         with patch.dict("os.environ",{"CUDA_VISIBLE_DEVICES":"0,1"}),self.assertRaisesRegex(ValueError,"allocated"):
             g.gpu(None)
 
+    def test_capture_shared_staging_remains_mutable_in_worker(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from layer_streaming.multi_dtype_store import MultiDtypeWeightStore, MultiDtypeStoreMode
+
+        unit=SimpleNamespace(tensors=[SimpleNamespace(
+            weight_name="w",device_offset=0,storage_bytes=4)],transfer_bytes=4)
+        def allocate_cpu_store():
+            # Exercise the real stage_unit mutation, on ordinary CPU bytes to
+            # avoid pin allocation / CUDA initialization in the CPU profile.
+            store=object.__new__(MultiDtypeWeightStore)
+            store.mode=MultiDtypeStoreMode.PINNED_STAGING
+            store.staging_slots=[torch.zeros(4,dtype=torch.uint8)]
+            source=torch.tensor([1,2,3,4],dtype=torch.uint8)
+            store.view=lambda name:source
+            return store
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            with torch.inference_mode():
+                old=allocate_cpu_store()
+            with self.assertRaisesRegex(RuntimeError,"Inplace update to inference tensor"):
+                worker.submit(old.stage_unit,unit,0).result(timeout=5)
+            for arm in ("generic","native"):
+                with self.subTest(arm=arm), torch.inference_mode(), g.capture_context(torch,arm):
+                    self.assertFalse(torch.is_inference_mode_enabled())
+                    self.assertFalse(torch.is_grad_enabled())
+                    store=allocate_cpu_store()
+                    self.assertFalse(store.staging_slots[0].is_inference())
+                    with torch.inference_mode():
+                        result=worker.submit(store.stage_unit,unit,0).result(timeout=5)
+                    self.assertEqual(result.tolist(),[1,2,3,4])
+            for arm in ("hf-cpu","hf-cuda"):
+                with g.capture_context(torch,arm):
+                    self.assertTrue(torch.is_inference_mode_enabled())
+                    self.assertFalse(torch.is_grad_enabled())
+
     def test_reference_or_native_cannot_substitute_for_generic(self):
         p=self.fixture({"schema":1,"arm":"native","status":"CAPTURED_NOT_QUALIFIED"})
         d=p.parent;(d/"report.json").write_text(p.read_text())

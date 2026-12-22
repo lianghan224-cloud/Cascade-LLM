@@ -171,6 +171,12 @@
     "layer_streaming/attention/paged/flash2_bf16.py": {
       "executable": false
     },
+    "layer_streaming/attention/paged/flash2_physical.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/native_batch_research.py": {
+      "executable": false
+    },
     "layer_streaming/attention/paged/native_flash_sdpa.py": {
       "executable": false
     },
@@ -192,6 +198,9 @@
     "layer_streaming/attention/paged/native_serial_rows.py": {
       "executable": false
     },
+    "layer_streaming/attention/paged/native_varlen_research.py": {
+      "executable": false
+    },
     "layer_streaming/attention/paged/numerical_contract.py": {
       "executable": false
     },
@@ -201,10 +210,16 @@
     "layer_streaming/attention/paged/routing.py": {
       "executable": false
     },
+    "layer_streaming/attention/paged/tiered_ragged_research.py": {
+      "executable": false
+    },
     "layer_streaming/attention/paged/tiered_streaming.py": {
       "executable": false
     },
     "layer_streaming/attention/paged/workspace.py": {
+      "executable": false
+    },
+    "layer_streaming/attention_target.py": {
       "executable": false
     },
     "layer_streaming/backend_capability.py": {
@@ -283,6 +298,9 @@
       "executable": false
     },
     "layer_streaming/deepseek_v3_weights.py": {
+      "executable": false
+    },
+    "layer_streaming/dense_weight_layout.py": {
       "executable": false
     },
     "layer_streaming/engine.py": {
@@ -744,6 +762,9 @@
     "layer_streaming/qwen4_dispatch.py": {
       "executable": false
     },
+    "layer_streaming/qwen4_group_binding.py": {
+      "executable": false
+    },
     "layer_streaming/qwen4_paged_state.py": {
       "executable": false
     },
@@ -918,6 +939,15 @@
     "tests/soak/README.md": {
       "executable": false
     },
+    "tests/test_a2_phase_independent.py": {
+      "executable": false
+    },
+    "tests/test_a2b_native_scope_independent.py": {
+      "executable": false
+    },
+    "tests/test_a4_physical_independent.py": {
+      "executable": false
+    },
     "tests/test_active_tier_cli.py": {
       "executable": false
     },
@@ -952,6 +982,9 @@
       "executable": false
     },
     "tests/test_api_contract.py": {
+      "executable": false
+    },
+    "tests/test_attention_target.py": {
       "executable": false
     },
     "tests/test_b_independent_p0.py": {
@@ -1098,6 +1131,15 @@
     "tests/test_docker_source_integrity.py": {
       "executable": false
     },
+    "tests/test_dynamic_group_independent.py": {
+      "executable": false
+    },
+    "tests/test_dynamic_varlen_independent.py": {
+      "executable": false
+    },
+    "tests/test_dynamic_varlen_route_independent.py": {
+      "executable": false
+    },
     "tests/test_engine_resources.py": {
       "executable": false
     },
@@ -1108,6 +1150,9 @@
       "executable": false
     },
     "tests/test_fixed_batch_kv.py": {
+      "executable": false
+    },
+    "tests/test_flash2_physical_domain.py": {
       "executable": false
     },
     "tests/test_foreign_lifecycle.py": {
@@ -1269,6 +1314,12 @@
     "tests/test_native_b4_short.py": {
       "executable": false
     },
+    "tests/test_native_batch_research.py": {
+      "executable": false
+    },
+    "tests/test_native_dynamic_service.py": {
+      "executable": false
+    },
     "tests/test_native_flash_2k_decode.py": {
       "executable": false
     },
@@ -1278,7 +1329,22 @@
     "tests/test_native_profile_admission.py": {
       "executable": false
     },
+    "tests/test_native_ragged_prefill_scope.py": {
+      "executable": false
+    },
+    "tests/test_native_research_replay.py": {
+      "executable": false
+    },
     "tests/test_native_route_ledger.py": {
+      "executable": false
+    },
+    "tests/test_native_varlen_http_loopback.py": {
+      "executable": false
+    },
+    "tests/test_native_varlen_replay_qualification.py": {
+      "executable": false
+    },
+    "tests/test_native_varlen_research.py": {
       "executable": false
     },
     "tests/test_no_gpu_entry_binding.py": {
@@ -1336,6 +1402,9 @@
       "executable": false
     },
     "tests/test_parallel_grid.py": {
+      "executable": false
+    },
+    "tests/test_parametric_host_execution_chain.py": {
       "executable": false
     },
     "tests/test_phase2_adapter_config_contract.py": {
@@ -1455,6 +1524,15 @@
     "tests/test_qwen4_fixed_head.py": {
       "executable": false
     },
+    "tests/test_qwen4_group_publication_independent.py": {
+      "executable": false
+    },
+    "tests/test_qwen4_group_service.py": {
+      "executable": false
+    },
+    "tests/test_qwen4_layer_major.py": {
+      "executable": false
+    },
     "tests/test_qwen4_pack_dispatch_cpu.py": {
       "executable": false
     },
@@ -1483,6 +1561,9 @@
       "executable": false
     },
     "tests/test_qwen_single_cuda_service.py": {
+      "executable": false
+    },
+    "tests/test_ragged_prefill_schedule.py": {
       "executable": false
     },
     "tests/test_reference_rotary_precision.py": {
@@ -1575,7 +1656,13 @@
     "tests/test_tensor_parallel.py": {
       "executable": false
     },
+    "tests/test_tiered_dense_ragged_research.py": {
+      "executable": false
+    },
     "tests/test_tiered_fences.py": {
+      "executable": false
+    },
+    "tests/test_tiered_group_independent.py": {
       "executable": false
     },
     "tests/test_tiered_streaming_attention.py": {
@@ -1591,6 +1678,9 @@
       "executable": false
     },
     "tests/test_tool_kv_lifecycle.py": {
+      "executable": false
+    },
+    "tests/test_typed_dense_weights.py": {
       "executable": false
     },
     "tests/test_validation_data.py": {
@@ -1725,6 +1815,12 @@
     "tools/make_qwen4_research_fixture.py": {
       "executable": false
     },
+    "tools/native_varlen_evidence.py": {
+      "executable": false
+    },
+    "tools/native_varlen_http_capture.py": {
+      "executable": false
+    },
     "tools/plan_kv_exclusive_qualification.py": {
       "executable": false
     },
@@ -1785,6 +1881,9 @@
     "tools/qualify_llama_pp2_nccl.py": {
       "executable": false
     },
+    "tools/qualify_native_varlen.py": {
+      "executable": false
+    },
     "tools/qualify_paged_hardware.py": {
       "executable": false
     },
@@ -1810,6 +1909,9 @@
       "executable": false
     },
     "tools/qwen4_cache_replay.py": {
+      "executable": false
+    },
+    "tools/qwen4_group_research.py": {
       "executable": false
     },
     "tools/qwen4_streaming_research.py": {
@@ -1864,6 +1966,9 @@
       "executable": false
     },
     "tools/serve_hf_reference.py": {
+      "executable": false
+    },
+    "tools/serve_native_varlen_research.py": {
       "executable": false
     },
     "tools/soak_kv_lifecycle_v1.py": {
