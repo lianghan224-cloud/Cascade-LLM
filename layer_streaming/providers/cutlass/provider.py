@@ -1,6 +1,8 @@
 """ctypes wrapper for the CUTLASS SM86 W8A16 shared library."""
 
 import ctypes
+from dataclasses import replace
+from .artifact import open_verified, check_runtime_abi
 from pathlib import Path
 
 import torch
@@ -63,7 +65,22 @@ class CutlassW8A16Provider:
                     self.library_path
                 )
             )
-        self._library = ctypes.CDLL(str(self.library_path))
+        self._verified_fd, fd_path, self.artifact = open_verified(self.library_path)
+        try:
+            check_runtime_abi(self.artifact.cudart_major, torch.version.cuda)
+            self._library = ctypes.CDLL(fd_path)
+        except BaseException:
+            self._verified_fd.close()
+            raise
+        sm = self.artifact.sm
+        target = self._library.cascade_cutlass_target_sm
+        target.argtypes = []
+        target.restype = ctypes.c_int32
+        if int(target()) != sm:
+            raise RuntimeError("CUTLASS loaded target does not match actual SASS")
+        self.provider_name = "cutlass_sm{}_w8a16".format(sm)
+        self.capability = replace(type(self).capability, supported_sms=(sm,))
+        self.info = replace(type(self).info, supported_gpu_architectures=("sm{}".format(sm),))
         self._run = self._library.cascade_cutlass_w8a16_run
         self._run.argtypes = [
             ctypes.c_int32,
@@ -98,10 +115,14 @@ class CutlassW8A16Provider:
 
         This proves registration and ABI identity, not successful GPU execution.
         """
-        return (("cutlass_w8a16_sm86_abi2", self.name,
-                 self.provider_version, "sm86"),)
+        sm = self.artifact.sm
+        return (("cutlass_w8a16_sm{}_abi2".format(sm), self.name,
+                 self.provider_version, "sm{}".format(sm)),)
 
     def validate(self, weight, input_dtype):
+        if (weight.storage_dtype != "int8" or len(weight.logical_shape) != 2
+                or tuple(weight.storage_shape) != tuple(weight.logical_shape)):
+            raise ValueError("CUTLASS needs an unpacked row-major [N,K] int8 weight")
         if weight.quantization is None or weight.quantization.bits != 8:
             raise ValueError("{} requires INT8 weights".format(self.name))
         quant = weight.quantization
@@ -128,7 +149,7 @@ class CutlassW8A16Provider:
             raise ValueError("{} requires BF16/FP16 activation".format(self.name))
         if normalize_dtype(weight.compute_dtype) != input_dtype:
             raise ValueError("weight and activation compute dtype differ")
-        reason = self.capability.unsupported_reason(weight, 1, sm=86)
+        reason = self.capability.unsupported_reason(weight, 1, sm=self.capability.supported_sms[0])
         if reason is not None:
             raise ValueError(reason)
 
@@ -156,14 +177,13 @@ class CutlassW8A16Provider:
         return 0
 
     def execute(self, x, weight_view, quant_views, workspace):
-        del workspace
         if not x.is_cuda or not weight_view.is_cuda:
             raise ValueError("{} requires CUDA tensors".format(self.name))
         major, minor = torch.cuda.get_device_capability(x.device)
-        if (major, minor) != (8, 6):
+        if major * 10 + minor != self.artifact.sm:
             raise ValueError(
-                "{} requires SM86, got SM{}{}".format(
-                    self.provider_name, major, minor
+                "{} requires SM{}, got SM{}{}".format(
+                    self.provider_name, self.artifact.sm, major, minor
                 )
             )
         if not x.is_contiguous() or not weight_view.is_contiguous():
@@ -211,7 +231,21 @@ class CutlassW8A16Provider:
         )
         if scale.dtype not in {torch.bfloat16, torch.float16}:
             raise ValueError("scale tensor must be BF16 or FP16")
+        if (x.device != weight_view.device or x.device != scale.device or
+                (workspace is not None and x.device != workspace.device)):
+            raise ValueError("CUTLASS views must belong to the same physical device")
+        if activation_dtype != normalize_dtype(weight.compute_dtype) or scale_dtype != normalize_dtype(quant.scale_dtype):
+            raise ValueError("actual activation/scale dtype differs from plan")
+        if x.data_ptr() % 16 or weight_view.data_ptr() % 16:
+            raise ValueError("CUTLASS activation and weight pointers need 16-byte alignment")
+        if k < 1 or x.numel() == 0:
+            raise ValueError("CUTLASS GEMM must be nonempty")
         m = x.numel() // k
+        reason = self.unsupported_reason(weight, m, sm=self.artifact.sm)
+        if reason:
+            raise ValueError(reason)
+        if max(m, n, k) > (1 << 31) - 1:
+            raise ValueError("CUTLASS GEMM dimensions exceed ABI int32")
         output = torch.empty(
             tuple(x.shape[:-1]) + (n,),
             dtype=x.dtype,

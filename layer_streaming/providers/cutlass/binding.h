@@ -35,5 +35,6 @@ int32_t cascade_cutlass_w8a16_run(
 
 char const* cascade_cutlass_last_error();
 
+int32_t cascade_cutlass_target_sm();
 int32_t cascade_cutlass_provider_version();
 }
