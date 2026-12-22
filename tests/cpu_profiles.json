@@ -135,12 +135,16 @@
       "test_dynamic_varlen_route_independent",
       "test_parametric_host_execution_chain",
       "test_typed_dense_weights",
-      "test_native_varlen_replay_qualification"
+      "test_native_varlen_replay_qualification",
+      "test_flash2_physical_domain",
+      "test_a4_physical_independent"
     ],
     "tiered_research": [
       "test_tiered_dense_ragged_research",
       "test_tiered_group_independent",
-      "test_kv_metrics"
+      "test_kv_metrics",
+      "test_ragged_prefill_schedule",
+      "test_a2_phase_independent"
     ]
   },
   "method_allowlists": {
