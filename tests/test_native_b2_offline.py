@@ -145,6 +145,8 @@ class ScheduleTests(unittest.TestCase):
         for source,target in ((SCHEDULE,schedule),(COMPAT,compat)):
             exec(compile(source.read_bytes(),str(source),"exec"),target.__dict__)
         module.WorkItemMeta=schedule.WorkItemMeta
+        module.RAGGED_CHUNKS=schedule.RAGGED_CHUNKS
+        module.pack_prefill_chunks=schedule.pack_prefill_chunks
         module.prepare_batch_schedule=compat.prepare_batch_schedule
         exec(selected_defs(SCHED,{"ContinuousBatchScheduler","BatchRequest",
                                    "BatchAdmissionQueueFull"}),module.__dict__)
