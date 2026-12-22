@@ -40,6 +40,9 @@ class RaggedPrefillSchedule(unittest.TestCase):
         return hf,e,rt,s,b
 
     def test_chunked_dense_cpu_real_model_mixed_arrivals_full_logits_and_release(self):
+        self._run_tiny_e2e()
+
+    def _run_tiny_e2e(self):
         with make(dtype=torch.bfloat16,layers=2,d=4,hot=5,logical=36) as kv:
             p=TieredDenseRaggedPlan("cpu",7,96,19,17,4<<20,allow_ragged_prefill=True)
             hf,e,rt,s,b=self.model(kv,p)
@@ -69,12 +72,14 @@ class RaggedPrefillSchedule(unittest.TestCase):
                 for _ in range(90):
                     if not s.active and not s.queued:break
                     s.step()
+            result={}
             for rid,prompt in prompts.items():
                 r=s.requests[rid]
                 if rid==4: self.assertEqual(r.status,'cancelled');continue
                 self.assertEqual(r.status,"finished")
                 with torch.inference_mode():
                     lookup=hf(torch.tensor([prompt+tuple(r.generated[:-1])])).logits[0].float()
+                result[rid]={"prompt":prompt,"generated":tuple(r.generated),"rows":actual[rid],"hf":lookup}
                 for pos,row in actual[rid]:
                     expected=lookup[pos]
                     torch.testing.assert_close(row,expected,atol=.05,rtol=.05)
@@ -86,6 +91,58 @@ class RaggedPrefillSchedule(unittest.TestCase):
             self.assertTrue(any(ph=="prefill" and 1 in q for ph,ids,q,st in events))
             self.assertTrue(any(ph=="decode" and len(ids)>1 for ph,ids,q,st in events))
             self.assertEqual(kv.page_pool.allocated_pages,0);self.assertEqual(kv.profile_stats()["total_pin_count"],0)
+
+            return result
+
+    def old_vs_new(self):
+        """Same weights, prompt and absolute position; compare raw full-vocab rows."""
+        samples=self._run_tiny_e2e(); report=[]
+        def failures(a,b):
+            return {"bitwise":not torch.equal(a,b),"element_05":not bool(((a-b).abs()<=.05+.05*b.abs()).all()),
+                "greedy":int(a.argmax())!=int(b.argmax()),"ordered_top10":not torch.equal(a.topk(10).indices,b.topk(10).indices),
+                "stable_top10":not torch.equal(a.argsort(descending=True,stable=True)[:10],b.argsort(descending=True,stable=True)[:10]),
+                "max_abs":float((a-b).abs().max())}
+        with make(dtype=torch.bfloat16,layers=2,d=4,hot=8,logical=36) as kv:
+            old=TieredDenseRaggedPlan("cpu",1,96,64,64,4<<20)  # original singleton/full-Prefill contract only
+            _,e,_,sched,_=self.model(kv,old,active=1,n=1,chunk=64,max_tokens=64,max_reqs=1,ctx=96)
+            tick=[]
+            def observe(x):tick.append(x[0,-1].detach().clone().float())
+            def run(rid,prompt,count):
+                tick.clear();sched.submit(rid,prompt,SamplingConfig(top_k=3,max_new_tokens=count))
+                for _ in range(count):sched.step()
+                self.assertEqual(sched.requests[rid].status,"finished")
+                return tuple(tick),tuple(sched.requests[rid].generated)
+            with patch.object(e,"logits_observer",observe),torch.inference_mode():
+                for rid,sample in samples.items():
+                    prompt,generated=sample['prompt'],sample['generated']
+                    full,ids=run(1000*rid,prompt,len(generated))
+                    self.assertEqual(ids,generated)
+                    by_pos={len(prompt)-1+j:row for j,row in enumerate(full)}
+                    for pos,row in sample["rows"]:
+                        if pos not in by_pos:
+                            self.assertLess(pos,len(prompt)-1)
+                            # Old full Prefill cannot expose an intermediate
+                            # chunk output. Run its exact original prefix.
+                            prefix,_=run(1000*rid+pos+1,prompt[:pos+1],1);by_pos[pos]=prefix[0]
+                        h=sample["hf"][pos]
+                        report.append(dict(request=rid,position=pos,new_old=failures(row,by_pos[pos]),
+                            old_hf=failures(by_pos[pos],h),new_hf=failures(row,h)))
+            self.assertEqual(kv.page_pool.allocated_pages,0)
+        summary={}
+        for label in ('new_old','old_hf','new_hf'):
+            counts={metric:sum(item[label][metric] for item in report)
+                    for metric in ('bitwise','element_05','greedy','ordered_top10','stable_top10')}
+            counts['max_abs']=max(item[label]['max_abs'] for item in report);summary[label]=counts
+        strict=not any(summary['new_hf'][k] for k in ('element_05','greedy','ordered_top10','stable_top10'))
+        return {"rows":report,"count":len(report),"disagreement":summary,
+                "hf_strict_status":"PASS" if strict else "FAIL","device":"CPU_BF16","gpu":"NOT_RUN"}
+
+    def test_regression_only_new_equals_old_at_identical_positions(self):
+        # This test certifies old/new equality, NOT acceptance against HF.
+        report=self.old_vs_new()
+        self.assertEqual(report['count'],33)
+        self.assertEqual(report['disagreement']['new_old']['bitwise'],0)
+        self.assertEqual(report['disagreement']['old_hf'],report['disagreement']['new_hf'])
 
     def test_pool_admission_queues_for_physical_tier_then_reuses_released_capacity(self):
         from layer_streaming.kv import PagedKVRuntime
@@ -119,3 +176,20 @@ class RaggedPrefillSchedule(unittest.TestCase):
             self.assertEqual(len(kv.request_table),0)
         with make(dtype=torch.bfloat16,layers=1,d=4) as kv:
             with self.assertRaises(ValueError):replace(p,allow_ragged_prefill=1).bind(kv)
+
+
+if __name__ == "__main__":
+    # Readable strict qualification result separate from the regression test.
+    # This checkout-only command returns 1 when HF gates fail; do not
+    # interpret successful old-vs-new regression as HF qualification.
+    import argparse,json
+    from pathlib import Path
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--hf-report',type=Path,required=True)
+    args=parser.parse_args();fixture=RaggedPrefillSchedule()
+    try:result=fixture.old_vs_new()
+    finally:fixture.doCleanups()
+    result.update(torch=str(torch.__version__))
+    with args.hf_report.open('x') as f:json.dump(result,f,indent=2)
+    print(json.dumps({k:v for k,v in result.items() if k!='rows'}))
+    raise SystemExit(0 if result['hf_strict_status']=='PASS' and result['disagreement']['new_old']['bitwise']==0 else 1)
