@@ -171,6 +171,9 @@
     "layer_streaming/attention/paged/flash2_bf16.py": {
       "executable": false
     },
+    "layer_streaming/attention/paged/flash2_physical.py": {
+      "executable": false
+    },
     "layer_streaming/attention/paged/native_batch_research.py": {
       "executable": false
     },
@@ -936,6 +939,15 @@
     "tests/soak/README.md": {
       "executable": false
     },
+    "tests/test_a2_phase_independent.py": {
+      "executable": false
+    },
+    "tests/test_a2b_native_scope_independent.py": {
+      "executable": false
+    },
+    "tests/test_a4_physical_independent.py": {
+      "executable": false
+    },
     "tests/test_active_tier_cli.py": {
       "executable": false
     },
@@ -1140,6 +1152,9 @@
     "tests/test_fixed_batch_kv.py": {
       "executable": false
     },
+    "tests/test_flash2_physical_domain.py": {
+      "executable": false
+    },
     "tests/test_foreign_lifecycle.py": {
       "executable": false
     },
@@ -1312,6 +1327,9 @@
       "executable": false
     },
     "tests/test_native_profile_admission.py": {
+      "executable": false
+    },
+    "tests/test_native_ragged_prefill_scope.py": {
       "executable": false
     },
     "tests/test_native_research_replay.py": {
@@ -1543,6 +1561,9 @@
       "executable": false
     },
     "tests/test_qwen_single_cuda_service.py": {
+      "executable": false
+    },
+    "tests/test_ragged_prefill_schedule.py": {
       "executable": false
     },
     "tests/test_reference_rotary_precision.py": {

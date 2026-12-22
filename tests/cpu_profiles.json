@@ -138,7 +138,8 @@
       "test_native_varlen_replay_qualification",
       "test_flash2_physical_domain",
       "test_a4_physical_independent",
-      "test_native_ragged_prefill_scope"
+      "test_native_ragged_prefill_scope",
+      "test_a2b_native_scope_independent"
     ],
     "tiered_research": [
       "test_tiered_dense_ragged_research",
