@@ -137,7 +137,8 @@
       "test_typed_dense_weights",
       "test_native_varlen_replay_qualification",
       "test_flash2_physical_domain",
-      "test_a4_physical_independent"
+      "test_a4_physical_independent",
+      "test_native_ragged_prefill_scope"
     ],
     "tiered_research": [
       "test_tiered_dense_ragged_research",
