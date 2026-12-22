@@ -1,0 +1,67 @@
+import copy
+import unittest
+import torch
+from tools.d3_capture import workload
+from tools.d3_observe import loaded_weights,h2d
+from tools.d3_score import score,historical
+
+def fixtures():
+    spec={"schema":"cascade.d3.workload.v1","requests":[{"id":"a","input_ids":[2,1],"max_new_tokens":2}]}
+    ident={"device_type":"cpu","card":None,"weights":{"unique_weight_bytes":48},"executor":"cpu","source_sha256":"x"}
+    rec=[]
+    for arm in ("sequential","batch"):
+        for mode,n in (("diagnostic",1),("timing",3)):
+            for i in range(n):
+                duration=1.0 if arm=="sequential" else .8
+                row={"sample_id":"a","request_id":12,"token_ids":[0,3],"status":"finished","error":None,
+                     "start":1.0,"end":1.+duration,"token_delivered":[1.2,1.4],"ttft":.2,"tpot":.2,"queue_seconds":.1}
+                trial={"requests":[row],"wall_seconds":duration,"offered_concurrency":1,"observed_http_concurrency":1,
+                  "service_cleanup_errors":[],"ticks":[],"routes":[],"resources":{"whole_card_sampled_peak_bytes":None}}
+                warm=copy.deepcopy(trial)
+                if mode=="diagnostic":trial["ticks"]=[{"phase":"decode","selected_width":1,"aten":[{"op":"aten::mm","lhs":[1,4],"calls":2}]}]
+                rec.append({"schema":"cascade.d3.receipt.v1","status":"ok","arm":arm,"mode":mode,"repeat_id":str(i),
+                  "process_run_id":str(len(rec)),"identity":copy.deepcopy(ident),"workload":spec,"trial":trial,"warmups":[warm,copy.deepcopy(warm)]})
+    return rec
+
+class D3Contracts(unittest.TestCase):
+    def test_real_tensors_exclude_padding_deduplicate_alias(self):
+        x=torch.arange(12,dtype=torch.float32)
+        wt=loaded_weights([("tied",x[:3]),("other",x[8:]),("in",x[:3])])
+        self.assertEqual(wt["unique_weight_bytes"],28);self.assertEqual(wt["unique_tensors"],2)
+        with self.assertRaises(ValueError):loaded_weights([("a",x[:3]),("b",x[2:4])])
+    def test_actual_value_change_changes_identity(self):
+        x=torch.zeros(2);a=loaded_weights([("x",x)]);x[0]=1
+        self.assertNotEqual(a["binding_content_sha256"],loaded_weights([("x",x)])["binding_content_sha256"])
+    def test_strict_workload(self):
+        x=fixtures()[0]["workload"];x["requests"]*=2
+        with self.assertRaises(ValueError):workload(x)
+    def test_cpu_score_never_gpu_and_small_tail(self):
+        r=score(fixtures());self.assertFalse(r["hardware_speedup_claim"]);self.assertIsNone(r["actual_weights_exceed_card"])
+        self.assertEqual(r["paired_fractional_gains"],[.25]*3);self.assertIsNone(r["by_arm"]["batch"]["ttft_p95"])
+        self.assertEqual(r["by_arm"]["batch"]["ttft_n"],3)
+    def test_incomparable_config_and_checkpoint(self):
+        for key,val in (("weights",{"unique_weight_bytes":49}),("executor","other")):
+            x=fixtures();x[-1]["identity"][key]=val
+            with self.assertRaisesRegex(ValueError,"incomparable"):score(x)
+    def test_reject_changes_missing_short_warmup_duplicate_trial(self):
+        for field,val in (("mode","other"),("process_run_id","0"),("repeat_id","0"),("warmups",[])):
+            x=fixtures();x[-1][field]=val
+            with self.assertRaises(ValueError):score(x)
+        with self.assertRaises(ValueError):score(fixtures()[:-1])
+    def test_oom_drift_and_invalid_clock_rejected(self):
+        for field,val in (("token_ids",[1,3]),("status","OOM"),("end",.2),("queue_seconds",None)):
+            x=fixtures();x[-1]["trial"]["requests"][0][field]=val
+            with self.assertRaises(ValueError):score(x)
+    def test_guarded_copy_counter_failure_and_scope(self):
+        a={"cumulative_completed_copy_payload_bytes":2,"failed_or_quarantined":False}
+        b=dict(a,cumulative_completed_copy_payload_bytes=12)
+        h=h2d(a,b,{"embedding":4},2);self.assertEqual(h["software_weight_h2d_bytes_per_output_token"],7)
+        self.assertIsNone(h["physical_pcie_bytes"])
+        self.assertIsNone(h2d(a,dict(b,failed_or_quarantined=True),{},2)["software_weight_h2d_bytes"])
+    def test_regression_and_initial_measurement(self):
+        x=score(fixtures());y=copy.deepcopy(x)
+        self.assertEqual(historical(x,None)["status"],"first_measurement")
+        y["by_arm"]["batch"]["ttft_median"]*=.5
+        self.assertEqual(historical(x,y)["status"],"regression_reproduce_and_investigate")
+        y["identity"]["executor"]="new";self.assertEqual(historical(x,y)["status"],"incomparable")
+

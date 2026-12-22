@@ -1,0 +1,123 @@
+"""Independent read-only D3 scorer. Never promotes CPU evidence to hardware qualification."""
+import math
+from statistics import median
+from .d3_observe import digest
+from .d3_capture import workload
+
+def require(ok,msg):
+    if not ok:raise ValueError(msg)
+
+def finite(x):
+    return type(x) in (int,float) and math.isfinite(x)
+
+def summarize(rounds):
+    rows=[r for t in rounds for r in t["requests"]]
+    meta={"completed_requests":len(rows),"throughput_median":median([
+        sum(len(r["token_ids"]) for r in t["requests"])/t["wall_seconds"] for t in rounds])}
+    for field in ("queue_seconds","ttft","tpot"):
+        values=sorted(r[field] for r in rows if r[field] is not None)
+        meta[field+"_median"]=median(values) if values else None
+        meta[field+"_p95"]=values[math.ceil(.95*len(values))-1] if len(values)>=100 else None
+        meta[field+"_n"]=len(values)
+    return meta
+
+def validate_trial(t,req):
+    require(not t.get("service_cleanup_errors"),"service cleanup failure")
+    rows=t["requests"]
+    require(len(rows)==len(req) and len({r["request_id"] for r in rows})==len(rows),"request count/ID")
+    require(finite(t["wall_seconds"]) and t["wall_seconds"]>0,"nonpositive trial wall time")
+    require(1<=t["observed_http_concurrency"]<=len(rows) and t["offered_concurrency"]==len(req),"concurrency")
+    for r,expected in zip(rows,req):
+        require(r["sample_id"]==expected["id"] and r["status"]=="finished" and not r["error"],"failed/different request")
+        ids=r["token_ids"];ts=r["token_delivered"]
+        require(len(ids)==len(ts)==expected["max_new_tokens"] and all(type(i)==int and i>=0 for i in ids),"token count/identity")
+        times=[r["start"],*ts,r["end"]]
+        require(all(map(finite,times)) and sorted(times)==times,"nonmonotonic request times")
+        require(finite(r["queue_seconds"]) and r["queue_seconds"]>=0,"queue evidence missing")
+        require(math.isclose(r["ttft"],ts[0]-r["start"],abs_tol=1e-9),"invalid TTFT")
+        if len(ids)>1:require(math.isclose(r["tpot"],(ts[-1]-ts[0])/(len(ts)-1),abs_tol=1e-9),"invalid TPOT")
+        else:require(r["tpot"] is None,"single-token TPOT must be unavailable")
+    require(math.isclose(t["wall_seconds"],max(r["end"] for r in rows)-min(r["start"] for r in rows),abs_tol=1e-9),"incorrect throughput time")
+
+def output(t):return [r["token_ids"] for r in t["requests"]]
+def tps(t):return sum(len(r["token_ids"]) for r in t["requests"])/t["wall_seconds"]
+
+def inspect_diag(t,device,arm,nlayers):
+    ticks=t["ticks"];routes=t["routes"]
+    require(bool(ticks),"missing physical diagnostic run")
+    if arm=="sequential":require(max(x["selected_width"] for x in ticks)==1,"baseline not actually sequential")
+    gemm=[{"phase":x["phase"],"op":a["op"],"m":a["lhs"][-2],"calls":a["calls"]}
+          for x in ticks for a in x["aten"] if a["op"] in ("aten::mm","aten::addmm","aten::bmm") and len(a["lhs"])>=2]
+    marks={"gemm":gemm,"physical_decode_widths":[],"selected_decode_widths":[x["selected_width"] for x in ticks if x["phase"]=="decode"]}
+    if device!="cuda":return marks
+    require(bool(gemm),"no observed GEMM shapes")
+    require(nlayers>0 and len(routes)==len(ticks)*nlayers and t["cuda_events_completed"]==len(routes),"per-layer completion receipts missing")
+    for index,x in enumerate(ticks):
+        rr=[r for r in routes if r["tick"]==index]
+        require(len(rr)==nlayers,"missing/extra attention invocation")
+        require(all(r["fallback"] is None and r["status"]=="submitted" for r in rr),"fallback/incomplete operator")
+        for r in rr:
+            b=r["binding"]
+            require(b and len(b)==13 and b[4]=="cuda_event" and b[5] and b[6] and b[8]==x["selected_width"],"provider binding")
+            if x["phase"]=="decode":
+                require(b[2]=="native_decode" and not b[3] and b[10] and type(b[11])==int and b[11]>0 and b[12]>0,"invalid physical decode width")
+                marks["physical_decode_widths"].append(b[11])
+    return marks
+
+def score(records):
+    """Input = receipts from separately launched processes. Diagnostic passes cannot enter timing."""
+    require(bool(records),"no receipts")
+    first=records[0];spec=first["workload"];req=workload(spec)
+    ident=first["identity"];device=ident["device_type"];key=digest(ident)
+    ref=None;arms={"sequential":{},"batch":{}};d={};seen=set()
+    for f in records:
+        require(f["schema"]=="cascade.d3.receipt.v1" and f["status"]=="ok","failed trial or invalid receipt")
+        require(f["workload"]==spec and digest(f["identity"])==key,"incomparable actual device, loaded weights, service configuration, code or workload")
+        require(f["process_run_id"] not in seen and f["process_run_id"],"process receipt reused")
+        seen.add(f["process_run_id"])
+        a=f["arm"];require(a in arms,"unknown arm")
+        require(len(f["warmups"])>=2,"fewer than two warmups")
+        for t in [*f["warmups"],f["trial"]]:
+            validate_trial(t,req)
+            if device=="cuda":
+                cnt=t["route_counter"];expected=cnt["work_items"]*ident["layer_count"]
+                require(expected>0 and not cnt["invalid"] and sum(x[-1] for x in cnt["rows"])==expected
+                   and t["cuda_events_completed"]==expected,"timed/diagnostic route or CUDA completion evidence missing")
+            if ref is None:ref=output(t)
+            require(ref==output(t),"output drift across arms/rounds")
+        t=f["trial"];mode=f["mode"]
+        if mode=="diagnostic":
+            require(a not in d,"duplicate diagnostics")
+            d[a]=inspect_diag(t,device,a,ident.get("layer_count",0))
+        else:
+            require(mode=="timing" and not(t["ticks"] or t["routes"]),"diagnostic data used in timing")
+            i=f["repeat_id"];require(i not in arms[a],"duplicate arm in pair");arms[a][i]=t
+    require(set(d)==set(arms),"diagnostic counterpart missing")
+    require(set(arms["batch"])==set(arms["sequential"]) and len(arms["batch"])>=3,"need >=3 complete paired independent repeats")
+    pairs=sorted(arms["batch"]);g=[tps(arms["batch"][i])/tps(arms["sequential"][i])-1 for i in pairs]
+    p=ident["weights"].get("unique_weight_bytes");card=ident["card"];v=card["physical_vram_bytes"] if card else None
+    actual_batch=any(w>1 for w in d["batch"]["physical_decode_widths"])
+    all_t=[t for rr in arms.values() for t in rr.values()]
+    resources_complete=all(t["resources"]["whole_card_sampled_peak_bytes"] and
+            t["resources"]["torch_process_allocated_peak_bytes"] and t["resources"]["torch_process_reserved_peak_bytes"] and
+            t["resources"]["host_rss_sampled_peak_bytes"] and t["ledger"]["software_weight_h2d_bytes_per_output_token"] is not None for t in all_t)
+    return {"scope":"performance_only; independent logits, external comparator and suite coverage are separate mandatory gates",
+       "device_type":device,"identity":ident,"workload_sha256":digest(spec),"pairs":pairs,"paired_fractional_gains":g,
+       "median_fractional_gain":median(g),"completion_rate":1.0,"diagnostic":d,"actual_weights_exceed_card":(p>v if v and p else None),
+       "matched_measurement":"real_card" if device=="cuda" and resources_complete else "cpu_or_incomplete",
+       "hardware_speedup_claim":bool(device=="cuda" and resources_complete and actual_batch and len(req)>1 and min(g)>0 and median(g)>=.1),
+       "by_arm":{a:summarize(list(rr.values())) for a,rr in arms.items()}}
+
+def historical(current,previous):
+    if previous is None:return {"status":"first_measurement"}
+    a,b=dict(current["identity"]),dict(previous["identity"])
+    for x in (a,b):x.pop("source_sha256",None)
+    if a!=b or current["workload_sha256"]!=previous["workload_sha256"] or current["matched_measurement"]!=previous["matched_measurement"]:
+        return {"status":"incomparable","reason":"actual runtime configuration or workload differs"}
+    x,y=current["by_arm"]["batch"],previous["by_arm"]["batch"]
+    fields=("throughput_median","ttft_median","tpot_median")
+    if any(not x.get(k) or not y.get(k) for k in fields):return {"status":"incomparable","reason":"missing/zero metric"}
+    delta={k:x[k]/y[k]-1 for k in fields}
+    passed=delta[fields[0]]>=-.05-1e-12 and all(delta[k]<=.1+1e-12 for k in fields[1:])
+    return {"status":"within_bounds" if passed else "regression_reproduce_and_investigate","deltas":delta}
+

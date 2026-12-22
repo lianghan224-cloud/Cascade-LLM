@@ -1,0 +1,133 @@
+"""Real localhost SSE bursts; one server process, one arm. No admission gate in the batch arm."""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import json
+import threading
+import time
+from unittest.mock import patch
+from urllib.request import Request,ProxyHandler,build_opener
+from .d3_observe import Peaks,digest,h2d,software_snapshot
+
+def workload(d):
+    if d.get("schema")!="cascade.d3.workload.v1" or not isinstance(d.get("requests"),list) or not d["requests"]:
+        raise ValueError("need nonempty cascade.d3.workload.v1")
+    keys=set()
+    for r in d["requests"]:
+        if not isinstance(r.get("id"),str) or not r["id"] or r["id"] in keys:raise ValueError("duplicate/empty sample ID")
+        keys.add(r["id"])
+        if (not isinstance(r.get("input_ids"),list) or not r["input_ids"] or any(type(i)!=int or i<0 for i in r["input_ids"])
+                or type(r.get("max_new_tokens"))!=int or r["max_new_tokens"]<=0):raise ValueError("invalid prompt/length")
+    return d["requests"]
+
+def post(url,r,barrier,timeout):
+    body=json.dumps({"prompt_tokens":r["input_ids"],"sampling":{"top_k":1,"max_new_tokens":r["max_new_tokens"]},
+                     "eos_token_ids":[],"seed":0}).encode()
+    request=Request(url,body,{"Content-Type":"application/json"},method="POST")
+    opener=build_opener(ProxyHandler({}))
+    barrier.wait(timeout)
+    start=time.perf_counter();stamps=[];ids=[];rid=None;status="missing_terminal";error=None;ev=None
+    try:
+        with opener.open(request,timeout=timeout) as response:
+            for raw in response:
+                line=raw.decode().strip()
+                if line.startswith("event: "):ev=line[7:]
+                if not line.startswith("data: "):continue
+                data=json.loads(line[6:])
+                if ev=="token":
+                    if rid is not None and rid!=data["request_id"]:raise ValueError("crossed token streams")
+                    rid=data["request_id"];ids.append(data["token_id"]);stamps.append(time.perf_counter())
+                elif ev=="done":status=data["status"]
+                elif ev=="error":error=data.get("error");status="server_error"
+    except Exception as e:
+        status="http_error";error=str(e)
+        if hasattr(e,"read"):error+=" "+e.read(2048).decode(errors="replace")
+    return {"sample_id":r["id"],"request_id":rid,"status":status,"error":error,"token_ids":ids,
+       "start":start,"end":time.perf_counter(),"token_delivered":stamps,"ttft":stamps[0]-start if stamps else None,
+       "tpot":(stamps[-1]-stamps[0])/(len(stamps)-1) if len(stamps)>1 else None}
+
+def burst(server,svc,spec,arm,mode,identity,timeout=300):
+    from layer_streaming import batch_scheduler as bs
+    import torch
+    from contextlib import nullcontext
+    req=workload(spec);rt=svc.scheduler.model_runtime
+    serial=threading.Lock();mux=threading.Lock();tl=threading.local()
+    tally=Counter();work_count=[0];bad_count=[0]; proof_ids=set();
+    entered={};dispatched={};peak=[0,0];ticks=[];vocab=Counter();current=[None];routes=[];fences=[]
+    orig_http=server.RequestHandlerClass.do_POST;orig_submit=svc.submit_body;work=bs.run_batch_work_item
+    def handle(handler):
+        tl.arrived=time.perf_counter()
+        with mux:peak[0]+=1;peak[1]=max(peak)
+        try:
+            with (serial if arm=="sequential" else nullcontext()):return orig_http(handler)
+        finally:
+            with mux:peak[0]-=1
+    def submit(body,started,**kw):
+        req=orig_submit(body,started,**kw)
+        obj=req[0] if isinstance(req,tuple) else req
+        entered[obj.request_id]=tl.arrived # before serial admission lock
+        return req
+    op_shapes=Counter()
+    def run(executor,runtime,rids,tokens,positions):
+        t=time.perf_counter();work_count[0]+=1
+        for rid in rids:dispatched.setdefault(rid,t)
+        if mode!="diagnostic":return work(executor,runtime,rids,tokens,positions)
+        meta=getattr(executor.kv_cache,"work_item_meta",None)
+        phase=meta.phase if meta is not None else ("decode" if all(len(x)==1 and x[0]>0 for x in positions) else "prefill")
+        row={"phase":phase,"request_ids":list(rids),"selected_width":len(rids),"input_lengths":list(map(len,tokens))}
+        ticks.append(row);current[0]=len(ticks)-1;op_shapes.clear()
+        try:
+            with torch.autograd.profiler.profile(use_cpu=True,use_device=None,use_kineto=False,record_shapes=True) as prof:
+                result=work(executor,runtime,rids,tokens,positions)
+            for e in prof.function_events:
+                if e.name in ("aten::mm","aten::addmm","aten::bmm"):
+                    op_shapes[(e.name,tuple(e.input_shapes[1 if e.name=="aten::addmm" else 0]))]+=1
+                elif "flash" in e.name or "scaled_dot_product" in e.name:op_shapes[(e.name,())]+=1
+            return result
+        finally:
+            row["aten"]=[{"op":k,"lhs":s,"calls":n} for (k,s),n in op_shapes.items()]
+            current[0]=None
+    def one_vocab(f,key,field):
+        def call(*a,**kw):
+            out=f(*a,**kw);vocab[key]+=field();return out
+        return call
+    kv=svc.scheduler.kv_runtime;vc=getattr(svc.scheduler.executor,"vocab_runtime",None)
+    with ExitStack() as stack:
+        for obj,name,new in ((server.RequestHandlerClass,"do_POST",handle),(svc,"submit_body",submit),(bs,"run_batch_work_item",run)):
+            stack.enter_context(patch.object(obj,name,new))
+        if vc is not None:
+            if vc.stream_embedding:stack.enter_context(patch.object(vc,"embedding",one_vocab(vc.embedding,"embedding",lambda:vc.last_embedding_h2d_bytes)))
+            if vc.stream_lm_head:stack.enter_context(patch.object(vc,"lm_head_topk",one_vocab(vc.lm_head_topk,"head",lambda:vc.last_profile["h2d_bytes"])))
+        if getattr(kv,"_metrics",None) is not None and (mode=="diagnostic" or identity["device_type"]=="cuda"):
+            rec=kv._metrics.record_attention_execution
+            def receipt(**kw):
+                b=kw.get("native_phase_binding");f=kw.get("completion_fence")
+                if identity["device_type"]=="cuda":
+                    opid=getattr(f,"operation_id",None)
+                    if (not b or len(b)!=13 or b[4]!="cuda_event" or kw.get("status")!="submitted"
+                        or kw.get("fallback_reason") is not None or opid is None or opid in proof_ids):
+                        bad_count[0]+=1
+                    else:
+                        proof_ids.add(opid);tally[(b[2],b[6],b[10],b[11])]+=1;fences.append(f)
+                if current[0] is not None:
+                    routes.append({"tick":current[0],"binding":list(b) if b else None,"status":kw.get("status"),
+                                   "fallback":kw.get("fallback_reason"),"engine":kw.get("engine")})
+
+                return rec(**kw)
+            stack.enter_context(patch.object(kv._metrics,"record_attention_execution",receipt))
+        before=software_snapshot(rt)
+        with Peaks(rt,identity["card"]) as peaks, ThreadPoolExecutor(max_workers=len(req)) as pool:
+            barrier=threading.Barrier(len(req));url=f"http://127.0.0.1:{server.server_port}/v1/generate"
+            fs=[pool.submit(post,url,r,barrier,timeout) for r in req];rows=[f.result() for f in fs]
+        if (mode=="diagnostic" or identity["device_type"]=="cuda") and hasattr(kv,"quiesce"):
+            kv.quiesce();kv.confirm_attention_execution()
+        after=software_snapshot(rt)
+    for row in rows:
+        rid=row["request_id"];row["queue_seconds"]=dispatched[rid]-entered[rid] if rid in entered and rid in dispatched else None
+    counts=sum(len(r["token_ids"]) for r in rows)
+    return {"requests":rows,"wall_seconds":max(r["end"] for r in rows)-min(r["start"] for r in rows),
+      "offered_concurrency":len(req),"observed_http_concurrency":peak[1],"ticks":ticks,"routes":routes,
+      "route_counter":{"work_items":work_count[0],"invalid":bad_count[0],"rows":[[*k,v] for k,v in tally.items()]},
+      "cuda_events_completed":len(fences) if fences and all(getattr(f,"cuda_event",None) is not None and f.cuda_event.query() for f in fences) else 0,
+      "resources":peaks.result,"ledger":h2d(before,after,vocab,counts),"service_cleanup_errors":list(svc.cleanup_errors)}
+
