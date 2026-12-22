@@ -23,6 +23,7 @@ class TieredDenseRaggedPlan:
     max_work_item_tokens: int
     max_prefill_tokens: int
     workspace_bytes: int
+    allow_ragged_prefill: bool = False
 
     def bind(self,runtime):
         from ...kv.runtime import PagedKVRuntime
@@ -34,9 +35,9 @@ class TieredDenseRaggedPlan:
             raise ValueError("exact Active Tier runtime and research scope required")
         controls=(self.max_batch_requests,self.max_context_tokens,self.max_work_item_tokens,
                   self.max_prefill_tokens,self.workspace_bytes)
-        if (any(type(x) is not int or x<=0 for x in controls)
+        if (type(self.allow_ragged_prefill) is not bool or any(type(x) is not int or x<=0 for x in controls)
                 or self.max_context_tokens<2 or self.max_prefill_tokens>self.max_context_tokens
-                or self.max_work_item_tokens<max(self.max_batch_requests,self.max_prefill_tokens)):
+                or (not self.allow_ragged_prefill and self.max_work_item_tokens<max(self.max_batch_requests,self.max_prefill_tokens))):
             raise ValueError("invalid research width, context, token or workspace controls")
         with runtime._lock:
             runtime._check_open()
@@ -70,18 +71,32 @@ class _Scope:
                         runtime._tier_streaming_attention,runtime.kv_kernel_backend,runtime.policy,runtime.selection)
         self._geometry=(runtime.device,runtime.num_query_heads,runtime.num_kv_heads,runtime.head_dim,
                         runtime.page_size,runtime.dtype,runtime.softmax_scale)
-        # One full Prefill or every admitted owner appending one Q1 + 1 free wave.
-        if (max((plan.max_prefill_tokens+runtime.page_size-1)//runtime.page_size,plan.max_batch_requests)+1
-                >runtime.store.gpu_capacity_pages):
-            raise KVCapacityError("hot tier cannot hold writable pages plus a streaming page")
+        if plan.allow_ragged_prefill:
+            # Derive limits for a single submitted work item, independent of
+            # resident request count. One hot slot remains for a read wave.
+            hot = runtime.store.gpu_capacity_pages - 1
+            if hot < 1:
+                raise KVCapacityError("hot tier cannot fit even one write and one streaming read")
+            chunk = min(plan.max_prefill_tokens, plan.max_work_item_tokens, hot*runtime.page_size)
+            rows = min(hot, plan.max_batch_requests, plan.max_work_item_tokens)
+            one = self.require_workspace((chunk,), True)
+            # workspace_bound = f(max_Q) + per_token*sum_Q + 128*N; use
+            # independent monotone bounds, without materialising a vector of N.
+            per_token=16+runtime.num_query_heads*(runtime.head_dim*runtime.dtype.itemsize+4)
+            envelope = one + per_token*(min(plan.max_work_item_tokens, rows*chunk)-chunk) + 128*(rows-1)
+            if envelope > plan.workspace_bytes:
+                raise KVCapacityError("ragged Prefill token/request envelope exceeds research workspace")
+        else:
+            # Frozen singleton/Decode contract; no added producer eligibility.
+            if max((plan.max_prefill_tokens+runtime.page_size-1)//runtime.page_size,plan.max_batch_requests)+1 > runtime.store.gpu_capacity_pages:
+                raise KVCapacityError("hot tier cannot hold writable pages plus a streaming page")
+            self.require_workspace((plan.max_prefill_tokens,),True)
+            need=self.require_workspace((1,),True)+(plan.max_batch_requests-1)*(
+                144+runtime.num_query_heads*(runtime.head_dim*runtime.dtype.itemsize+4))
+            if need>plan.workspace_bytes: raise KVCapacityError("batch output exceeds workspace")
         if plan.max_context_tokens>runtime.page_size*min(runtime.page_count-runtime.page_pool.reserved_free_pages,
                                                           runtime._tier_capacity_pages()):
             raise KVCapacityError("single context exceeds logical/tier capacity")
-        self.require_workspace((plan.max_prefill_tokens,),True)
-        # O(1) worst Q1 output capacity independent of owner count
-        need=self.require_workspace((1,),True)+(plan.max_batch_requests-1)*(
-            144+runtime.num_query_heads*(runtime.head_dim*runtime.dtype.itemsize+4))
-        if need>plan.workspace_bytes: raise KVCapacityError("batch output exceeds workspace")
 
     def check(self):
         self.poll_groups(probe=True)
@@ -311,12 +326,15 @@ class TieredServiceBinding:
                 "kv_writer": type(r.kv_kernel_backend).__name__,
                 "decode_width": (1, p.max_batch_requests), "max_context": p.max_context_tokens,
                 "workspace_budget_bytes": p.workspace_bytes,
-                "workspace_status": "explicit_tensor_estimate_not_allocator_peak", "production": False}
+                "workspace_status": "explicit_tensor_estimate_not_allocator_peak", "production": False,
+                "prefill_mode": "ragged_chunks" if p.allow_ragged_prefill else "full_singleton",
+                "max_work_item_tokens": p.max_work_item_tokens,
+                "writable_pages_per_step": r.store.gpu_capacity_pages-1}
 
 
 def for_schedule(binding,kv,executor,model_runtime,*,max_queued,max_active,prefill_chunk_tokens,max_batch_size,
                  max_context_tokens):
-    from ...batch_schedule import BatchSchedule,BatchScheduleCapability,FULL_SINGLETON
+    from ...batch_schedule import BatchSchedule,BatchScheduleCapability,FULL_SINGLETON,RAGGED_CHUNKS
     scope = binding.scope
     binding.check(kv, executor, model_runtime)
     p=scope.plan
@@ -327,8 +345,11 @@ def for_schedule(binding,kv,executor,model_runtime,*,max_queued,max_active,prefi
             or not callable(getattr(model_runtime,'run',None))
             or getattr(model_runtime,'run_batch_work_item',None) is not None
             or getattr(model_runtime,'device',None)!=kv.device or max_batch_size>p.max_batch_requests
-            or not 1<=max_batch_size<=max_active or prefill_chunk_tokens!=p.max_prefill_tokens
-            or max_context_tokens not in (None,p.max_context_tokens)):
+            or not 1<=max_batch_size<=max_active
+            or (not p.allow_ragged_prefill and (prefill_chunk_tokens!=p.max_prefill_tokens
+                                                 or max_context_tokens not in (None,p.max_context_tokens)))
+            or (p.allow_ragged_prefill and (not 1<=prefill_chunk_tokens<=p.max_prefill_tokens
+                or (max_context_tokens is not None and not 2<=max_context_tokens<=p.max_context_tokens)))):
         raise ValueError("tiered research service requires an explicit compatible Dense/model execution binding")
     if kv.device.type == "cuda":
         from ...mixed_runtime import MixedDtypeRuntime
@@ -336,6 +357,20 @@ def for_schedule(binding,kv,executor,model_runtime,*,max_queued,max_active,prefi
             raise ValueError("CUDA research route requires the exact local streaming weight runtime")
     tokens=getattr(model_runtime,'max_work_item_tokens',None)
     rows=getattr(model_runtime,'max_work_item_requests',None)
+    if p.allow_ragged_prefill:
+        if any(x is not None and (type(x) is not int or x<1) for x in (tokens,rows)):
+            raise ValueError("invalid model work token/request limits")
+        physical=kv.store.gpu_capacity_pages-1
+        n=min(max_batch_size,physical,rows or max_batch_size,tokens or p.max_work_item_tokens,p.max_work_item_tokens)
+        t=min(tokens or p.max_work_item_tokens,p.max_work_item_tokens)
+        ctx=max_context_tokens or p.max_context_tokens
+        cap=BatchScheduleCapability(prefill_mode=RAGGED_CHUNKS,decode_widths=range(1,n+1),
+            full_prefill_tokens=min(prefill_chunk_tokens,ctx),visible_tokens=ctx,reservation_tokens=ctx,
+            max_consecutive_prefills=1,page_size=kv.page_size,
+            phase_routes=(("prefill",TIERED_DENSE_RAGGED_RESEARCH+":prefill"),("decode",TIERED_DENSE_RAGGED_RESEARCH+":decode")),
+            writable_pages_per_step=physical)
+        return BatchSchedule(cap,max_queued,max_active,max_batch_size,min(prefill_chunk_tokens,ctx),ctx,t,n,
+                             min(kv.page_count-kv.page_pool.reserved_free_pages,kv._tier_capacity_pages()))
     if tokens is not None and tokens<max(prefill_chunk_tokens,max_batch_size) or rows is not None and rows<max_batch_size:
         raise ValueError("model work limits cannot honor research dimensions")
     cap=BatchScheduleCapability(FULL_SINGLETON,range(1,p.max_batch_requests+1),p.max_prefill_tokens,

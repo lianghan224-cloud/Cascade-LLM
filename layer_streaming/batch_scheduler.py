@@ -7,7 +7,7 @@ import threading
 import torch
 
 from .batch_generation import run_batch_work_item
-from .batch_schedule import WorkItemMeta
+from .batch_schedule import RAGGED_CHUNKS, WorkItemMeta, pack_prefill_chunks
 from .batch_schedule_compat import prepare_batch_schedule
 from .chat import SamplingConfig, select_next_token
 from .kv.allocator import decide_admission, pages_for_tokens
@@ -120,7 +120,7 @@ class ContinuousBatchScheduler:
             if not prompt:
                 raise ValueError("batch prompt must not be empty")
             capability = self._schedule.capability
-            if capability.phase_separated and len(prompt) > capability.full_prefill_tokens:
+            if capability.phase_separated and capability.prefill_mode != RAGGED_CHUNKS and len(prompt) > capability.full_prefill_tokens:
                 raise ValueError(capability.prompt_limit_error or "batch request exceeds model context length")
             model_config = getattr(self.executor, "config", None)
             vocab_size = getattr(model_config, "vocab_size", None)
@@ -153,7 +153,10 @@ class ContinuousBatchScheduler:
                     raise ValueError("request exceeds total hybrid state budget")
             else:
                 pool = self.kv_runtime.page_pool
-                if pages_for_tokens(len(prompt) + config.max_new_tokens, self.kv_runtime.page_size) > pool.page_count - pool.reserved_free_pages:
+                capacity = pool.page_count - pool.reserved_free_pages
+                if self._schedule.total_reservation_pages is not None:
+                    capacity = min(capacity, self._schedule.total_reservation_pages)
+                if pages_for_tokens(len(prompt) + config.max_new_tokens, self.kv_runtime.page_size) > capacity:
                     raise ValueError("request exceeds total KV page budget")
             if config.top_k > self.executor.top_k:
                 raise ValueError("request top_k exceeds executor top_k")
@@ -194,8 +197,16 @@ class ContinuousBatchScheduler:
             - len(item.state.block_table.handles)
             for item in (*self.active, *self._cancelling.values())
         )
-        return decide_admission(head.capacity_tokens, self.kv_runtime.page_size,
-                                pool.free_pages, pool.reserved_free_pages + unallocated)
+        reserved = pool.reserved_free_pages + unallocated
+        free = pool.free_pages
+        if self._schedule.total_reservation_pages is not None:
+            # Include cancelling and externally retained owners, not just
+            # the requests that happen to be scheduled in this tick.
+            with self.kv_runtime._lock:
+                outstanding = sum(pages_for_tokens(st.block_table.max_length, self.kv_runtime.page_size)
+                                  for st in self.kv_runtime.request_table.values())
+            free = min(free, reserved + self._schedule.total_reservation_pages - outstanding)
+        return decide_admission(head.capacity_tokens, self.kv_runtime.page_size, free, reserved)
 
     def has_consumer_work(self, eligible):
         """Read-only snapshot; `step` repeats checks under the scheduler lock."""
@@ -413,13 +424,20 @@ class ContinuousBatchScheduler:
             tokens = []
             positions = []
             remaining = self.max_work_item_tokens
+            slices = None
+            if self._schedule.capability.prefill_mode == RAGGED_CHUNKS and needs_prefill[chosen_indices[0]]:
+                slices = pack_prefill_chunks(
+                    tuple(i.prefill_cursor for i in chosen), tuple(len(i.prompt)-i.prefill_cursor for i in chosen),
+                    chunk=self.prefill_chunk_tokens, step_tokens=remaining,
+                    page_size=self._schedule.capability.page_size,
+                    writable_pages=self._schedule.capability.writable_pages_per_step)
             for index, item in enumerate(chosen):
                 if item.prefill_cursor < len(item.prompt):
                     start = item.prefill_cursor
                     allowance = (self.prefill_chunk_tokens if remaining is None else
                                  min(self.prefill_chunk_tokens,
                                      remaining - (len(chosen) - index - 1)))
-                    end = min(len(item.prompt), start + allowance)
+                    end = min(len(item.prompt), start + (slices[index] if slices is not None else allowance))
                     tokens.append(item.prompt[start:end])
                     positions.append(tuple(range(start, end)))
                 else:
