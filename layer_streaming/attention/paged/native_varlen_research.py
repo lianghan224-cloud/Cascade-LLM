@@ -35,7 +35,15 @@ class NativeVarlenResearchPlan:
     max_visible_length: int
     workspace_bytes: int
     max_prefill_tokens: int | None = None
+    # None retains the frozen singleton/full-Prefill service exactly. An integer
+    # explicitly opts into a group/chunk ABI with a total query-token bound.
+    max_prefill_batch_tokens: int | None = None
     provider: ClassVar[str] = NAME
+
+    @property
+    def prefill_workloads(self):
+        return (("full_prefill","chunked_prefill","short_suffix") if self.max_prefill_batch_tokens is not None
+                else ("full_prefill",))
 
     def __post_init__(self):
         if (type(self) is not NativeVarlenResearchPlan or type(self.target) is not AttentionTarget
@@ -47,6 +55,10 @@ class NativeVarlenResearchPlan:
         if self.max_prefill_tokens is not None and (
                 type(self.max_prefill_tokens) is not int or not 1 <= self.max_prefill_tokens <= s):
             raise ValueError("full-prefill bound must fit visible context")
+        if self.max_prefill_batch_tokens is not None and (
+                type(self.max_prefill_batch_tokens) is not int or
+                not max(self.max_prefill_tokens or s,n)<=self.max_prefill_batch_tokens<=n*(self.max_prefill_tokens or s)):
+            raise ValueError("invalid aggregate ragged Prefill token budget")
         if (n*s > SEQ32 or n*s*self.geometry[0]*self.geometry[2] > SEQ32
                 or workspace_requirement((s,),self.geometry,self.page_size,replicas=n) > self.workspace_bytes):
             raise ValueError("worst admitted varlen tick exceeds index or workspace budget")
@@ -68,6 +80,10 @@ class NativeVarlenResearchPlan:
         from ...providers.generic_cuda.paged_attention import GenericCUDAPagedKVKernelBackend
         r=PagedAttentionRegistry()
         pre=GatherSDPAPrefillBackend()
+        if self.max_prefill_batch_tokens is not None:
+            # Only this private registry gets the suffix ABI after exact
+            # prefix, absolute positions and frozen workspace validation.
+            pre.workload_kinds=self.prefill_workloads
         kv=GenericCUDAPagedKVKernelBackend()
         for cap in (pre.capability(),kv.capability()):
             if (self.target.sm not in cap.architectures or self.page_size not in cap.page_sizes
@@ -85,6 +101,9 @@ class NativeVarlenResearchPlan:
                 or stamp[0] is not registry or stamp[1] is not self
                 or stamp[2] is not registry.get(NAME) or stamp[3] is not registry.get(PREFILL)):
             raise ValueError("varlen research registry/plan changed")
+        if (type(stamp[3].attention_backend) is not GatherSDPAPrefillBackend or
+                (self.max_prefill_batch_tokens is not None and stamp[3].attention_backend.workload_kinds!=self.prefill_workloads)):
+            raise ValueError("bound Gather Prefill phase contract drifted")
         node=stamp[2].attention_backend
         if (type(node) is not NativeVarlenResearchBackend or type(node._research_scope) is not _Scope
                 or node._research_scope.checked(node) is not self):
@@ -132,9 +151,11 @@ class NativeVarlenResearchBackend(NativeFlashSDPADecodeBackend):
         self.operand_layout=LAYOUT
         self.admission_profile=NativeFlashSDPAProfile(NAME,self.geometry,self.max_visible_length,
             self.max_request_length,self.workspace_bytes,LAYOUT,page_size=plan.page_size,
-            architecture=plan.target.sm,prefill_workloads=("full_prefill",))
+            architecture=plan.target.sm,prefill_workloads=plan.prefill_workloads)
         shape=PagedWorkspaceShape(1,self.max_full_prefill,*self.geometry,plan.page_size,"bf16",2)
-        self.prefill_workspace_bytes=prefill.estimate_workspace_shape(shape).bytes
+        self.prefill_workspace_bytes=(prefill.estimate_workspace_shape(shape).bytes if plan.max_prefill_batch_tokens is None
+            else prefill.estimate_ragged_prefill_bound(plan.max_batch_requests,plan.max_visible_length,
+                    self.max_full_prefill,plan.max_prefill_batch_tokens,*self.geometry,2))
         self._research_scope=_Scope(self,plan,self.admission_profile,self.prefill_workspace_bytes)
 
     def _bound_target(self):
@@ -163,29 +184,40 @@ class NativeVarlenResearchBackend(NativeFlashSDPADecodeBackend):
         n=len(requests)
         self._check(n in self.decode_widths and len(query_lengths)==n and len({s.request_id for s in requests})==n,
                     "invalid width or duplicate request")
+        ragged=self.plan.max_prefill_batch_tokens is not None
+        if ragged:
+            self._check(all(type(q) is int and 1<=q<=self.max_full_prefill for q in query_lengths)
+                        and (sum(query_lengths)<=self.plan.max_prefill_batch_tokens or all(q==1 for q in query_lengths)),
+                        "unsupported append group/aggregate tokens")
         for state,q in zip(requests,query_lengths):
             pending=state.pending_append
             start=state.sequence_length if pending is None else pending.start
             self._check(type(q) is int and q>=1 and type(start) is int and start>=0
                         and (pending is None or pending.token_count==q) and start+q<=self.max_visible_length
-                        and ((n==1 and start==0 and q<=self.max_full_prefill) or (start>=1 and q==1)),
+                        and (ragged or (n==1 and start==0 and q<=self.max_full_prefill) or (start>=1 and q==1)),
                         "only one full Prefill or cached terminal Q1 rows allowed")
 
     def admit_attention(self,batch,query,device,causal,return_logsumexp,workload,page_count):
         self._bound_target()
         n=batch.batch_size
         q,s=batch.host_query_lengths,batch.host_sequence_lengths
+        ragged=self.plan.max_prefill_batch_tokens is not None
         self._check(type(n) is int and n in self.decode_widths
                     and type(q) is tuple and type(s) is tuple and len(q)==len(s)==n
                     and all(type(x) is int and x>0 for x in (*q,*s)) and all(x<=self.max_visible_length for x in s)
-                    and ((workload=="full_prefill" and n==1 and q==s and q[0]<=self.max_full_prefill)
+                    and ((not ragged and workload=="full_prefill" and n==1 and q==s and q[0]<=self.max_full_prefill)
+                         or (ragged and workload in self.plan.prefill_workloads and all(x<=y for x,y in zip(q,s))
+                             and max(q)<=self.max_full_prefill and sum(q)<=self.plan.max_prefill_batch_tokens
+                             and ((workload=="full_prefill" and q==s)
+                                  or (workload=="chunked_prefill" and q!=s and max(q)>4)
+                                  or (workload=="short_suffix" and q!=s and max(q)<=4)))
                          or (workload=="decode" and q==(1,)*n and all(x>=2 for x in s)))
                     and query.shape==(sum(q),self.geometry[0],self.geometry[2])
                     and query.dtype==torch.bfloat16 and query.device==device
                     and causal is True and return_logsumexp is False and page_count>0,
                     "unsupported workload, dtype, width, sequence, or query")
 
-    def validate_profile_request(self,request,architecture=None):
+    def validate_profile_request(self,request,architecture=None,*,scheduled_workload=None):
         target=self._bound_target()
         self._check(type(request) is PagedAttentionInput and architecture in (None,target.sm),
                     "wrong host ABI or SM")
@@ -204,7 +236,8 @@ class NativeVarlenResearchBackend(NativeFlashSDPADecodeBackend):
         batch=request.batch_view
         full=batch.batch_size==1 and batch.host_query_lengths==batch.host_sequence_lengths
         self.admit_attention(batch,request.query,request.query.device,request.causal,request.return_logsumexp,
-                             "full_prefill" if full else "decode",request.key_pool_view.shape[0])
+                             scheduled_workload if scheduled_workload is not None else ("full_prefill" if full else "decode"),
+                             request.key_pool_view.shape[0])
 
     def decode_route(self,request):
         return TICK,abi.VARLEN_OP

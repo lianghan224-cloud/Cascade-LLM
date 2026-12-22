@@ -367,7 +367,7 @@ def for_schedule(binding,kv,executor,model_runtime,*,max_queued,max_active,prefi
         cap=BatchScheduleCapability(prefill_mode=RAGGED_CHUNKS,decode_widths=range(1,n+1),
             full_prefill_tokens=min(prefill_chunk_tokens,ctx),visible_tokens=ctx,reservation_tokens=ctx,
             max_consecutive_prefills=1,page_size=kv.page_size,
-            phase_routes=(("prefill",TIERED_DENSE_RAGGED_RESEARCH+":prefill"),("decode",TIERED_DENSE_RAGGED_RESEARCH+":decode")),
+            phase_routes=(("prefill",kv._tier_streaming_attention.name),("decode",kv._tier_streaming_attention.name)),
             writable_pages_per_step=physical)
         return BatchSchedule(cap,max_queued,max_active,max_batch_size,min(prefill_chunk_tokens,ctx),ctx,t,n,
                              min(kv.page_count-kv.page_pool.reserved_free_pages,kv._tier_capacity_pages()))

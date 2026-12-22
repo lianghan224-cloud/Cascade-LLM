@@ -278,7 +278,14 @@ class PagedAttentionDispatcher:
                 )
             request.validate()
             architecture = detected_architecture(request.query.device)
-            if profile is not None:
+            ragged_binding = (profile is not None and
+                getattr(getattr(provider,"plan",None),"max_prefill_batch_tokens",None) is not None)
+            if ragged_binding:
+                from .native_varlen_research import NativeVarlenResearchBackend
+                if type(provider) is not NativeVarlenResearchBackend:
+                    raise KVUnsupportedError("unbound ragged Prefill provider")
+                provider.validate_profile_request(request,architecture,scheduled_workload=workload.value)
+            elif profile is not None:
                 provider.validate_profile_request(request, architecture)
             reason = fallback.capability().unsupported_reason(
                 request,
@@ -294,7 +301,8 @@ class PagedAttentionDispatcher:
             if profile is not None:
                 # Validate exact page/position values before invoking Gather computation.
                 # The bound call reuses that same checked snapshot without a second readback.
-                prepared_prefill = fallback.prepare_exact_dense_prefill(request)
+                prepared_prefill = (fallback.prepare_budgeted_ragged_prefill(request,provider.prefill_workspace_bytes)
+                                    if ragged_binding else fallback.prepare_exact_dense_prefill(request))
             self.last_decision = {
                 "requested": self.provider_name,
                 "selected": fallback_bundle.name,

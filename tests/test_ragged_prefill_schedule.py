@@ -44,6 +44,7 @@ class RaggedPrefillSchedule(unittest.TestCase):
             p=TieredDenseRaggedPlan("cpu",7,96,19,17,4<<20,allow_ragged_prefill=True)
             hf,e,rt,s,b=self.model(kv,p)
             self.assertFalse(b.as_dict()["production"])
+            self.assertEqual(s._schedule.capability.phase_routes,(("prefill",kv._tier_streaming_attention.name),("decode",kv._tier_streaming_attention.name)))
             self.assertEqual(s.max_active,6);self.assertEqual(s.max_work_item_requests,3)
             self.assertEqual(s.max_work_item_tokens,13)
             prompts={i:tuple(((j*3+i)%61+1) for j in range(n)) for i,n in [(1,23),(2,17),(3,1),(4,32),(5,20),(6,2)]}

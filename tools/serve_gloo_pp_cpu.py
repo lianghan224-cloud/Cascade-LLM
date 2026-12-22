@@ -126,7 +126,7 @@ def serve_olmoe(args, config, parser, safety_margin_mib, *, native_batch=None, o
     if native_batch is not None:
         limits.update(max_context_tokens=cap.reservation_tokens,
                       attention_workspace_bytes=phased_olmoe_workspace(native_batch))
-    maximum = min(max(cap.full_prefill_tokens, args.max_batch_size) if cap and cap.dynamic_width else
+    maximum = min((cap.aggregate_prefill_tokens or max(cap.full_prefill_tokens, args.max_batch_size)) if cap and cap.dynamic_width else
                   cap.full_prefill_tokens if cap else args.max_batch_size * args.prefill_chunk_tokens,
                   args.page_count * args.page_size)
     low, high, selected = 1, maximum, None
@@ -542,7 +542,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None):
                                     for rank, kv in zip(ranks, kv_bytes)):
         parser.error("CPU service weight and KV capacity exceeds 128 MiB per rank")
     rank_budgets = []
-    max_work_tokens = (max(prefill_cap, args.max_batch_size) if native_batch and native_batch.capability.dynamic_width
+    max_work_tokens = ((native_batch.capability.aggregate_prefill_tokens or max(prefill_cap, args.max_batch_size)) if native_batch and native_batch.capability.dynamic_width
                        else prefill_cap if native_batch else args.max_batch_size * args.prefill_chunk_tokens)
     requestwise_linear = args.requestwise_numerics or args.aligned_bf16 or native_batch is not None
     safety_bytes = safety_margin_mib * 1024 ** 2

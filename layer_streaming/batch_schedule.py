@@ -25,10 +25,15 @@ class BatchScheduleCapability:
     # Hard limit on physical pages concurrently WRITTEN by selected rows. A
     # provider reserves its own migration/read wave before projecting this.
     writable_pages_per_step: int | None = None
+    aggregate_prefill_tokens: int | None = None
 
     def __post_init__(self):
         if type(self.prefill_mode) is not str:
             raise ValueError("batch prefill policy must be a string")
+        if self.aggregate_prefill_tokens is not None and (
+                self.prefill_mode != RAGGED_CHUNKS or type(self.aggregate_prefill_tokens) is not int
+                or self.aggregate_prefill_tokens < 1):
+            raise ValueError("invalid aggregate Prefill token capability")
         if self.writable_pages_per_step is not None and (
                 self.prefill_mode != RAGGED_CHUNKS or type(self.writable_pages_per_step) is not int
                 or self.writable_pages_per_step < 1):
@@ -62,8 +67,8 @@ class BatchScheduleCapability:
                 type(row) is not tuple or len(row) != 2
                 or any(type(value) is not str or not value for value in row) for row in rows)
                 or tuple(row[0] for row in rows) != (("prefill" if self.prefill_mode == RAGGED_CHUNKS else "full_prefill"), "decode")
-                or rows[0][1] == rows[1][1]):
-            raise ValueError("strict schedule needs explicit distinct full Prefill and Decode routes")
+                or (self.prefill_mode == FULL_SINGLETON and rows[0][1] == rows[1][1])):
+            raise ValueError("strict schedule needs explicit Prefill and Decode contracts")
         if (self.prompt_limit_error is not None
                 and (type(self.prompt_limit_error) is not str or not self.prompt_limit_error)):
             raise ValueError("invalid configured full-prefill rejection reason")

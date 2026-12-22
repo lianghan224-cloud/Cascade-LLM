@@ -16,6 +16,7 @@ def main(argv=None, *, on_listening=None):
     parser.add_argument("--research-max-context", type=int, required=True)
     parser.add_argument("--research-max-requests", type=int, required=True)
     parser.add_argument("--research-workspace-mib", type=int, required=True)
+    parser.add_argument("--research-prefill-batch-tokens",type=int,help="opt-in grouped/chunked Gather Prefill aggregate bound; omitted = original singleton")
     cut = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:cut])
     extra = argv[cut + 1:]
@@ -46,7 +47,7 @@ def main(argv=None, *, on_listening=None):
             geometry=(g.num_attention_heads, g.num_key_value_heads, g.head_dim),
             page_size=parsed.page_size, max_batch_requests=args.research_max_requests,
             max_visible_length=args.research_max_context,
-            max_prefill_tokens=parsed.prefill_chunk_tokens,
+            max_prefill_tokens=parsed.prefill_chunk_tokens,max_prefill_batch_tokens=args.research_prefill_batch_tokens,
             workspace_bytes=args.research_workspace_mib * 1024 ** 2)
     except (TypeError, ValueError) as exc:
         parser.error(str(exc))

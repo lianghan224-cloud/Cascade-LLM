@@ -665,6 +665,35 @@ class GatherSDPAPrefillBackend(LegacyGatherSDPAReferenceBackend):
             qualification_status="experimental",
         )
 
+    def estimate_ragged_prefill_bound(self,n,context,max_q,total_q,q_heads,kv_heads,head_dim,dtype_bytes):
+        # Physical leaf executes one owner at a time, retaining packed output.
+        # This is a conservative aggregate envelope, not N full KV copies.
+        breakdown=_gather_sdpa_workspace_breakdown(batch_size=n,max_sequence_length=context,
+            max_query_length=min(max_q,total_q),total_query_tokens=total_q,num_query_heads=q_heads,
+            num_kv_heads=kv_heads,head_dim=head_dim,dtype_bytes=dtype_bytes,explicit_mask=True,
+            return_logsumexp=False)
+        # Previous owner outputs survive until final cat. A masked SDPA may
+        # select math, materialising scores/softmax and promoted inputs. These
+        # are software reserves; backend allocator peak requires measurement.
+        q=min(max_q,total_q)
+        resident_output=total_q*q_heads*head_dim*dtype_bytes
+        promoted_qkv=4*(2*context+q)*q_heads*head_dim
+        previous_kv=context*q_heads*head_dim*dtype_bytes*2
+        math_scores=4*4*q_heads*q*context
+        return breakdown["total_bytes"]+resident_output+previous_kv+promoted_qkv+math_scores
+
+    def prepare_budgeted_ragged_prefill(self,request,budget):
+        rows=_gather_sdpa_rows(request,exact_dense=True)
+        physical=[physical for row in rows for physical,_,_ in row.pages]
+        if len(set(physical)) != len(physical):
+            raise KVUnsupportedError("request-private ragged Prefill owners share a physical page")
+        required=self.estimate_ragged_prefill_bound(len(rows),max(r.visible_length for r in rows),
+            max(r.query_length for r in rows),sum(r.query_length for r in rows),request.num_query_heads,
+            request.num_kv_heads,request.head_dim,request.key_pool_view.element_size())
+        if required>budget:
+            raise KVUnsupportedError("actual ragged Prefill workspace exceeds bound")
+        return partial(self._execute,request,"prefill",checked_rows=rows)
+
     def prepare_exact_dense_prefill(self, request):
         """Prepare Native's explicit Prefill using one existing metadata snapshot."""
         rows = _gather_sdpa_rows(request, exact_dense=True)
