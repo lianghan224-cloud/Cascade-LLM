@@ -25,11 +25,17 @@ class NativeBatchResearchPlan:
                 or type(self.device_index) is not int or self.device_index < 0):
             raise ValueError("unsupported explicit Native batch research scope")
 
-    def check_device(self, device):
+    def check_ordinal(self, device):
         import torch
         device = torch.device(device)
-        if (device.type != "cuda" or device.index != self.device_index
-                or not self.target.matches(torch.cuda.get_device_capability(device))):
+        if device.type != "cuda" or device.index != self.device_index:
+            raise KVUnsupportedError("research requires concrete cuda:{}".format(self.device_index))
+        return device
+
+    def check_device(self, device):
+        import torch
+        device = self.check_ordinal(device)
+        if not self.target.matches(torch.cuda.get_device_capability(device)):
             raise KVUnsupportedError("research requires CUDA:{} {}".format(self.device_index, self.target.sm))
 
     def registry(self):
@@ -65,13 +71,14 @@ class _Scope:
     plan: NativeBatchResearchPlan
     owner: object
     profile: object
+    original: object
     singleton: object
     lower: object
 
     def checked(self, owner):
         if (owner is not self.owner or owner.name != type(owner).name
                 or owner.admission_profile is not self.profile
-                or self.profile != replace(type(owner).admission_profile, architecture=self.plan.target.sm)
+                or type(owner).admission_profile is not self.original
                 or owner.geometry != self.profile.geometry or owner.workspace_bytes != self.profile.workspace_bytes
                 or owner.max_visible_length != self.profile.max_visible_length
                 or owner.max_request_length != self.profile.max_request_length
@@ -101,5 +108,5 @@ def _compose(cls, plan):
         raise ValueError("unknown Native research leaf")
     profile = replace(cls.admission_profile, architecture=plan.target.sm)
     node.admission_profile = profile
-    node._research_scope = _Scope(plan, node, profile, single, lower)
+    node._research_scope = _Scope(plan, node, profile, cls.admission_profile, single, lower)
     return node

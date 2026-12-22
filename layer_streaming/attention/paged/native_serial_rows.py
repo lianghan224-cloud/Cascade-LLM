@@ -35,6 +35,8 @@ def prepare_serial_native_rows(request, *, singleton, provider, tick):
         and type(request) is PagedAttentionInput and request.batch_view.batch_size == 2,
         "serial composition requires a registered matching Native singleton and two rows",
     )
+    if scoped_match:
+        scoped.plan.check_device(request.query.device)
     snap = prepare_protected_snapshot(
         request, expected_device=request.query.device, host_abi_type=PagedAttentionInput,
         rows=2, max_visible=outer.max_visible_length, geometry=outer.geometry,

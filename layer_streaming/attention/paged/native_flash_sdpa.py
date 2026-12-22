@@ -20,6 +20,8 @@ from .capability import PagedAttentionCapability
 from .flash2_bf16 import dense_ranges
 from .workspace import PagedWorkspaceEstimate
 
+_LEGACY_TARGET = AttentionTarget()
+
 NATIVE_FLASH_SDPA_DECODE = "native_flash_sdpa_decode"
 NATIVE_FLASH_SDPA_MHA_DECODE = "native_flash_sdpa_decode_mha"
 NATIVE_FLASH_SDPA_DECODE_2K = "native_flash_sdpa_decode_2k"
@@ -185,7 +187,7 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
     def _bound_target(self):
         if self._research_scope is not None:
             return self._research_scope.checked(self).target
-        target = self._experimental_target or AttentionTarget()
+        target = self._experimental_target or _LEGACY_TARGET
         self._check(self.admission_profile.architecture == target.sm, "Native target drift")
         return target
 
@@ -257,6 +259,8 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
                        "append exceeds the bounded {}-token context".format(self.max_visible_length))
 
     def admit_stream(self, device):
+        if self._research_scope is not None:
+            self._research_scope.checked(self).check_device(device)
         self._check(device.type == "cuda", "requires CUDA " + self._bound_target().sm.upper())
         with torch.cuda.device(device):
             self._check(not torch.cuda.is_current_stream_capturing(),

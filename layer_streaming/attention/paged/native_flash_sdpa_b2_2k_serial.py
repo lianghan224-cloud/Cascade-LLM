@@ -1,11 +1,10 @@
 """Explicit paired streaming work with two sequential, unmodified Native2K attentions."""
 from dataclasses import replace
 
-import torch
 
 from .abi import PagedAttentionInput
 from . import native_flash_sdpa as b1
-from .native_flash_sdpa_b2_2k import NativeFlashSDPAB2_2KDecodeBackend, _SINGLE_2K
+from .native_flash_sdpa_b2_2k import NativeFlashSDPAB2_2KDecodeBackend
 from .native_serial_rows import prepare_serial_native_rows
 
 NAME = "native_flash_sdpa_decode_b2_2k_serial_attention"

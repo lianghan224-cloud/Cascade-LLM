@@ -64,14 +64,16 @@ class _PhasedBatchService:
         return max(cap.min_usable_pages, cap.decode_widths[-1] * (
             (cap.reservation_tokens + cap.page_size - 1) // cap.page_size))
 
-    def qualify_model(self, config, *, device, expected_adapter_type=None):
+    def qualify_model(self, config, *, device, expected_adapter_type=None, _live_research=False):
         """Resolve an in-process adapter, not an object or name asserted by a caller."""
         assigned = torch.device(device)
         if assigned.type != "cuda" or assigned.index is None:
             raise ValueError("phased batch service needs an explicit CUDA ordinal")
         if self._research_plan is not None:
             self.check_registered_route()
-            self._research_plan.check_device(assigned)
+            self._research_plan.check_ordinal(assigned)
+            if _live_research:
+                self._research_plan.check_device(assigned)
         before = _config_signature(config)
         adapter = adapter_for_config(config)
         if expected_adapter_type is not None and type(adapter) is not expected_adapter_type:
@@ -172,6 +174,8 @@ class _QualifiedModel:
         """
         service = self._service
         self._verify_receipt()
+        if service._research_plan is not None:
+            service._research_plan.check_device(kv_runtime.device)
         self.adapter.validate_phased_batch_executor(
             self._config, executor, device=self.device, kv_runtime=kv_runtime,
         )

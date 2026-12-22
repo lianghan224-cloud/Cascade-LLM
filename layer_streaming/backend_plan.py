@@ -157,6 +157,9 @@ class BackendPlan:
         if (self.service is None or resolve_model(config).family is not self.spec.family
                 or _fingerprint(config) != self.config_sha256):
             raise ValueError("backend plan does not describe this phased service model")
+        if self.service._research_plan is not None:
+            return self.service.qualify_model(config, device=device, expected_adapter_type=expected_adapter_type,
+                                              _live_research=not self.plan_only)
         return self.service.qualify_model(config, device=device,
                                           expected_adapter_type=expected_adapter_type)
 
