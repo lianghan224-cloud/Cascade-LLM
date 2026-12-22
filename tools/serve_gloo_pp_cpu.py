@@ -240,7 +240,7 @@ def serve_olmoe(args, config, parser, safety_margin_mib, *, native_batch=None, o
     torch.cuda.empty_cache()
 
 
-def main(argv=None, *, on_listening=None):
+def main(argv=None, *, on_listening=None, _native_research_plan=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--host", default="127.0.0.1")
@@ -305,6 +305,15 @@ def main(argv=None, *, on_listening=None):
     )
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args(argv)
+    # Private qualification harness only; no public CLI or default registry expansion.
+    if _native_research_plan is not None:
+        from layer_streaming.attention.paged.native_batch_research import NativeBatchResearchPlan
+        if (type(_native_research_plan) is not NativeBatchResearchPlan
+                or args.native_phased_decode != _native_research_plan.provider
+                or args.mode != "single" or args.device != "cuda" or args.devices is not None
+                or args.kv_prefill_backend != "gather_sdpa_prefill"):
+            parser.error("research Native requires its exact model-bound single CUDA phased route")
+
     if (min(args.page_count, args.page_size, args.top_k, args.max_queued,
             args.max_active, args.prefill_chunk_tokens, args.max_batch_size,
             args.work_timeout_seconds, args.idle_lease_seconds,
@@ -404,9 +413,15 @@ def main(argv=None, *, on_listening=None):
         provider = (args.native_phased_decode if explicit_phased else NATIVE_B2_2K_SERIAL if args.native_b2_2k_serial_attention else
                     NATIVE_B2_2K if native_long else NATIVE_B4_SHORT if args.native_b4_short else NATIVE_B2)
         try:
-            decision = decision.with_phased_service(
-                default_paged_registry(), decode=provider, prefill="gather_sdpa_prefill",
-            )
+            if _native_research_plan is None:
+                decision = decision.with_phased_service(
+                    default_paged_registry(), decode=provider, prefill="gather_sdpa_prefill",
+                )
+            else:
+                decision = decision.with_phased_service(
+                    _native_research_plan.registry(), decode=provider, prefill="gather_sdpa_prefill",
+                    research_plan=_native_research_plan,
+                )
             native_batch = decision.service
         except ValueError as error:
             parser.error(str(error))

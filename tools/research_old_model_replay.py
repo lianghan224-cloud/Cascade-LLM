@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Re-run old Native model profiles with actual batch width and raw logits.
 
-No CUDA in --plan-only or --reference-only; real execution is explicit.
+No CUDA in --plan-only; CUDA references and real service runs are explicit.
 Default inputs are deterministic NEW witnesses, not the unavailable old raw
 receipt. Supply --samples for the original prompt IDs when available.
 """
@@ -20,6 +20,100 @@ PROFILES={
 }
 
 
+B2_SHORT = 'native_flash_sdpa_decode_b2'
+_RESEARCH_CASES = {
+    'llama-short-b2': ('llama', B2_SHORT, 64, 8, (2,)),
+    'llama-short-b4': ('llama', PROFILES['qwen3'][1], 64, 16, (2, 4)),
+    'llama-b2-2k-serial': ('llama', *PROFILES['llama'][1:]),
+    'qwen3-short-b4': ('qwen3', *PROFILES['qwen3'][1:]),
+    'olmoe-short-b2-serial': ('olmoe', *PROFILES['olmoe'][1:]),
+}
+
+
+def select_profile(a):
+    if a.research_profile and not a.research_target_sm:
+        raise ValueError('a research profile requires an explicit research target')
+    if not a.research_target_sm:
+        return PROFILES[a.model]
+    if a.research_target_sm != 'sm89':
+        raise ValueError('unplanned research target')
+    if a.reference_only and (not a.reference_gpu or a.reference_attn != 'sdpa'):
+        raise ValueError('research HF reference requires explicit GPU SDPA')
+    if a.cuda_execute and (a.reference is None or a.reference_attn != 'sdpa'):
+        raise ValueError('research execution requires matching independent GPU SDPA reference')
+    family, route, cap, pages, widths = (_RESEARCH_CASES[a.research_profile] if a.research_profile
+                                          else (a.model, *PROFILES[a.model][1:]))
+    if a.model != family:
+        raise ValueError('wrong checkpoint family for this qualification case')
+    return PROFILES[a.model][0], route, cap, pages, widths
+
+
+def validate_burst_scope(groups, calls, widths, prompts, rows_per_request):
+    """Reconcile HTTP groups with actual scheduled IDs, not global histogram maxima."""
+    expected = [('serial', list(range(1, len(prompts)+1)))]
+    end = len(prompts)+1
+    for width in widths:
+        expected.append(('burst'+str(width), list(range(end,end+width))))
+        end += width
+    if groups != expected:
+        raise ValueError('incorrect HTTP groups')
+    expected_ids = {rid: (name, idx) for name, members in expected
+                    for idx, rid in enumerate(members)}
+    pos = {rid: 0 for rid in expected_ids}
+    per = {rid: 0 for rid in expected_ids}
+    observed = {name: set() for name,_ in expected}
+    for call in calls:
+        ids = call['request_ids']
+        if (not ids or any(type(r) is not int or r not in expected_ids for r in ids)
+                or len(set(ids)) != len(ids)
+                or len(ids)!=len(call['lengths']) or len(ids)!=len(call['positions'])):
+            raise ValueError('invalid execution request mapping')
+        owners = {expected_ids[r][0] for r in ids}
+        if len(owners) != 1 or ('serial' in owners and len(ids) != 1):
+            raise ValueError('execution crossed HTTP groups')
+        owner = owners.pop()
+        for rid, length, positions in zip(ids,call['lengths'],call['positions']):
+            sample = expected_ids[rid][1]
+            phase = 'prefill' if per[rid] == 0 else 'decode'
+            n = len(prompts[sample]) if phase == 'prefill' else 1
+            if (call['phase'] != phase or type(length) is not int or length != n
+                    or list(positions) != list(range(pos[rid],pos[rid]+n))):
+                raise ValueError('inconsistent phase, absolute positions or token count')
+            per[rid] += 1
+            pos[rid] += n
+        if call['phase'] == 'decode':
+            observed[owner].add(len(ids))
+    if (any(n!=rows_per_request for n in per.values())
+            or 1 not in observed['serial'] or any(w not in observed['burst'+str(w)] for w in widths)):
+        raise ValueError('incomplete per-request trajectory or requested burst width not observed within its own group')
+    return {k:sorted(v) for k,v in observed.items()}
+
+
+def research_hw(torch, target):
+    from tools.qualify_generic_decode import gpu, gpu_driver_id
+    gpu(torch, target)
+    return {**gpu_driver_id(), 'sm':target.sm, 'torch':str(torch.__version__),
+            'cuda_build':torch.version.cuda, 'device_name':torch.cuda.get_device_name(0),
+            'tf32_matmul':torch.backends.cuda.matmul.allow_tf32,'tf32_cudnn':torch.backends.cudnn.allow_tf32,
+            'bf16_reduced':torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction,
+            'flash_sdp':torch.backends.cuda.flash_sdp_enabled(),'math_sdp':torch.backends.cuda.math_sdp_enabled(),
+            'efficient_sdp':torch.backends.cuda.mem_efficient_sdp_enabled()}
+
+
+def check_hf_run(witness, expected, *, requests, steps, layers):
+    import re
+    if (not isinstance(witness, dict) or witness.get('identity') != expected
+            or type(witness.get('hf_class')) is not str or not witness['hf_class']
+            or not re.fullmatch(r'[a-f0-9]{64}', str(witness.get('hf_source_sha256')))):
+        raise ValueError('HF research witness or execution identity mismatch')
+    ops = witness.get('ops')
+    if (type(ops) is not list or len(ops) != requests or any(type(seq) is not list or len(seq) != steps
+            or any(type(op) is not dict or set(op) != {'aten::_scaled_dot_product_flash_attention'}
+                   or type(next(iter(op.values()))) is not int or next(iter(op.values())) != layers for op in seq)
+            for seq in ops)):
+        raise ValueError('missing or mixed actual HF Flash operator evidence')
+
+
 def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model',choices=PROFILES,required=True)
@@ -29,6 +123,8 @@ def parser():
     m.add_argument('--plan-only',action='store_true')
     m.add_argument('--reference-only',action='store_true')
     m.add_argument('--cuda-execute',action='store_true')
+    p.add_argument('--research-target-sm',choices=('sm89',),help='explicit private hardware research only; never grants public admission')
+    p.add_argument('--research-profile',choices=tuple(_RESEARCH_CASES),help='explicit additional replay matrix row')
     p.add_argument('--reference',type=Path,help='independent HF raw output')
     p.add_argument('--reference-gpu',action='store_true',help='explicitly run HF reference on cuda:0; only with --reference-only')
     p.add_argument('--reference-attn',choices=('eager','sdpa'),default='eager')
@@ -52,11 +148,11 @@ def _check_returned_path(row, route, phase, provider):
         NATIVE_FLASH_SDPA_DECODE, NATIVE_FLASH_SDPA_DECODE_2K, NATIVE_FLASH_SDPA_MHA_DECODE, OP_NAME)
     from layer_streaming.attention.paged.native_flash_sdpa_b2 import NAME as B2, VARLEN_OP
     single = {PROFILES['llama'][1]: NATIVE_FLASH_SDPA_DECODE_2K,
-              PROFILES['qwen3'][1]: NATIVE_FLASH_SDPA_DECODE,
+              B2: NATIVE_FLASH_SDPA_DECODE, PROFILES['qwen3'][1]: NATIVE_FLASH_SDPA_DECODE,
               PROFILES['olmoe'][1]: NATIVE_FLASH_SDPA_MHA_DECODE}[route]
     if width == 1:
         wanted = (single, 'planned_native_singleton', OP_NAME, 1)
-    elif route == PROFILES['qwen3'][1] and width in (2, 4):
+    elif (route == PROFILES['qwen3'][1] and width in (2, 4)) or (route == B2 and width == 2):
         wanted = (B2 if width == 2 else route, f'native_packed_varlen_b{width}', VARLEN_OP, 1)
     elif width == 2 and route in (PROFILES['llama'][1], PROFILES['olmoe'][1]):
         tick = 'native_serial_attention_b2_2k' if route == PROFILES['llama'][1] else 'native_serial_rows_b2'
@@ -76,7 +172,7 @@ def verify_route_ledger(stats, route, *, require_cuda=False, scheduled_calls=Non
     routing = stats.get('provider_routing_summary')
     if not all(isinstance(x, dict) and x.get('schema_version') == 2 for x in (ledger, routing)):
         raise ValueError('missing or legacy actual provider ledger')
-    if route not in {spec[1] for spec in PROFILES.values()}:
+    if route not in {B2_SHORT, *(spec[1] for spec in PROFILES.values())}:
         raise ValueError('not a bound G1 Native replay profile')
     if any(ledger.get(k) != 0 for k in ('fallback_calls', 'failed_calls', 'pending_calls', 'unresolved_error_calls')):
         raise ValueError('fallback, failure or completion uncertainty in actual attention')
@@ -158,7 +254,8 @@ def main(argv=None):
     a=parser().parse_args(argv)
     if a.reference_gpu and not a.reference_only:
         raise ValueError('--reference-gpu requires --reference-only')
-    name,route,cap,pages,widths=PROFILES[a.model]
+    name,route,cap,pages,widths=select_profile(a)
+    long_case=cap == 2048
     checkpoint=a.models_root/name
     from tools.qwen4_artifact_identity import checkpoint_identity
     identity=checkpoint_identity(checkpoint)
@@ -167,14 +264,14 @@ def main(argv=None):
         prompts=json.loads(a.samples.read_text())
         source='user_supplied_frozen_ids'
     else:
-        lens=[2048,2047] if a.model=='llama' else ([11,12,13,14] if a.model=='qwen3' else [11,12])
+        lens=[2048,2047] if long_case else list(range(11,11+max(widths)))
         prompts=[[17+(i%23) for i in range(n)] for n in lens]
         source='new_deterministic_witness_not_historical'
-    count=3 if a.model=='llama' else 8
-    if len(prompts)!=max(widths) or any(not v or len(v)>cap or any(type(i) is not int or i<0 for i in v) for v in prompts):
+    count=3 if long_case else 8
+    if len(prompts)!=max(widths) or any(not v or len(v)>cap or any(type(i) is not int or not 0<=i<vocab_size for i in v) for v in prompts):
         raise ValueError('incorrect prompt shape for selected Native profile')
     # Llama provider reservation ceiling 2051; short routes <=64 visible.
-    if any(len(s)+count>(2051 if a.model=='llama' else 64) for s in prompts):
+    if any(len(s)+count>(2051 if long_case else 64) for s in prompts):
         raise ValueError('prompt+generation exceeds Native reservation')
     common=['--checkpoint',str(checkpoint),'--mode','single','--device','cuda',
             '--native-phased-decode',route,'--kv-prefill-backend','gather_sdpa_prefill',
@@ -187,6 +284,22 @@ def main(argv=None):
     receipt={'checkpoint_identity':identity,'model':a.model,'checkpoint':str(checkpoint),'samples':prompts,
              'input_source':source,'generation_tokens':count,'route':route,
              'widths_required':widths,'runtime_argv':common,'GPU':'GPU_NOT_RUN','numeric':'NOT_RUN'}
+    private = {}
+    research_ident = None
+    if a.research_target_sm:
+        from layer_streaming.attention_target import AttentionTarget
+        from layer_streaming.attention.paged.native_batch_research import NativeBatchResearchPlan
+        from tools.qualify_generic_decode import checkpoint as verify_checkpoint
+        target = AttentionTarget(a.research_target_sm)
+        private = {'_native_research_plan': NativeBatchResearchPlan(route,target,device_index=0)}
+        payload_hashes, stamps = verify_checkpoint(checkpoint,a.model,verify=not a.plan_only)
+        original_stamps = stamps()
+        receipt.update(scope='PRIVATE_RESEARCH_NOT_PRODUCTION', research_target=target.sm, payload_sha256=payload_hashes)
+        if not a.plan_only:
+            import torch, transformers
+            research_ident = dict(hardware=research_hw(torch,target),payload_sha256=payload_hashes,
+                                  route=route,transformers=str(transformers.__version__))
+            receipt['research_identity']=research_ident
     def save():
         (a.output/'report.json').write_text(json.dumps(receipt,indent=2,sort_keys=True)+'\n')
     save()
@@ -194,7 +307,7 @@ def main(argv=None):
         from contextlib import redirect_stdout
         from tools.serve_gloo_pp_cpu import main as serve
         with (a.output/'plan.json').open('w') as f,redirect_stdout(f):
-            serve(common+['--plan-only'])
+            serve(common+['--plan-only'],**private)
         return 0
     import torch
     if a.reference_only:
@@ -205,22 +318,42 @@ def main(argv=None):
         hf=AutoModelForCausalLM.from_pretrained(checkpoint,local_files_only=True,
                       torch_dtype=torch.bfloat16,attn_implementation=a.reference_attn,device_map=ref_device).eval()
         refs=[]
+        witness={}
+        if research_ident is not None:
+            import inspect
+            from tools.qualify_generic_decode import digest
+            if getattr(hf.config,'_attn_implementation',None)!='sdpa' or next(hf.parameters()).dtype!=torch.bfloat16:
+                raise ValueError('actual HF implementation or dtype was not intended')
+            witness={'identity':research_ident,'hf_class':type(hf).__name__,
+                     'hf_source_sha256':digest(Path(inspect.getfile(type(hf)))),'ops':[]}
+
         with torch.inference_mode():
             for ids in prompts:
                 seq=torch.tensor([ids],dtype=torch.long,device=ref_device)
-                rows=[]; tokens=[]; past=None
+                rows=[]; tokens=[]; past=None; sample_ops=[]
+                from contextlib import nullcontext
                 for _ in range(count):
-                    out=hf(input_ids=seq,past_key_values=past,use_cache=True)
+                    profile=(torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU])
+                             if research_ident is not None else nullcontext())
+                    with profile as probe:
+                        out=hf(input_ids=seq,past_key_values=past,use_cache=True)
+                    if research_ident is not None:
+                        sample_ops.append({event.key:event.count for event in probe.key_averages()
+                                          if event.key.startswith("aten::_scaled_dot_product")})
                     past=out.past_key_values
                     row=out.logits[0,-1].float().cpu()
                     rows.append(row)
                     token=int(row.argmax())
                     tokens.append(token)
                     seq=torch.tensor([[token]],dtype=torch.long,device=ref_device)
+                if research_ident is not None: witness['ops'].append(sample_ops)
                 refs.append({'token_ids':tokens,'logits':torch.stack(rows)})
         if checkpoint_identity(checkpoint)!=identity:
             raise ValueError('checkpoint changed during reference generation')
-        torch.save({'producer':'transformers.independent_greedy','model':a.model,'checkpoint_identity':identity,
+        if research_ident is not None:
+            if original_stamps != stamps(): raise ValueError('checkpoint changed during HF execution')
+            check_hf_run(witness,research_ident,requests=len(prompts),steps=count,layers=hf.config.num_hidden_layers)
+        torch.save({'research_witness':witness,'producer':'transformers.independent_greedy','model':a.model,'checkpoint_identity':identity,
                     'recorded_steps':count,'dtype':'bfloat16','transformers':str(transformers.__version__),'prompts':prompts,'reference':refs,'device':ref_device,
                     'attn_implementation':a.reference_attn,'torch':str(torch.__version__)},a.output/'hf_reference.pt')
         receipt['numeric']='HF_INDEPENDENT_REFERENCE_ONLY'
@@ -235,10 +368,15 @@ def main(argv=None):
                             identity=identity,attention=a.reference_attn,vocab_size=vocab_size)
         receipt['reference_provenance']={k:hf[k] for k in ('producer','torch','transformers','device','attn_implementation','dtype')}
     from tools.serve_gloo_pp_cpu import main as serve
+    if research_ident is not None:
+        if hf.get('device')!='cuda:0' or hf.get('attn_implementation')!='sdpa' or hf.get('torch')!=research_ident['hardware']['torch'] or hf.get('transformers')!=research_ident['transformers']:
+            raise ValueError('incorrect independent GPU HF reference')
+        check_hf_run(hf.get('research_witness'),research_ident,requests=len(prompts),steps=count,
+                     layers=json.loads((checkpoint/'config.json').read_text())['num_hidden_layers'])
     from tools.replay_validation_service import replay_one
     from layer_streaming import batch_scheduler
     original=batch_scheduler.run_batch_work_item
-    rows={}; calls=[]; current=[]; failures=[]; responses={}; thread=[]
+    rows={}; calls=[]; current=[]; failures=[]; responses={}; thread=[]; cleanup_logs=[]
     def observer(logits):
         current.append(logits.detach().float().cpu().clone())
     def wrapped(executor,runtime,request_ids,token_ids,positions):
@@ -255,6 +393,7 @@ def main(argv=None):
                       'positions':[list(p) for p in positions]})
         return result
     def listening(server,service):
+        cleanup_logs.append(service.cleanup_errors)
         service.scheduler.executor.logits_observer=observer
         batch_scheduler.run_batch_work_item=wrapped
         def client():
@@ -301,7 +440,7 @@ def main(argv=None):
             finally: server.shutdown()
         t=threading.Thread(target=client); thread.append(t); t.start()
     try:
-        serve(common,on_listening=listening)
+        serve(common,on_listening=listening,**private)
         for t in thread:t.join()
     finally:
         batch_scheduler.run_batch_work_item=original
@@ -315,6 +454,18 @@ def main(argv=None):
         raise RuntimeError('incomplete real replay')
     if any(len(rows.get(rid,[]))!=count for rid in responses):
         raise RuntimeError('missing raw selected-logits steps')
+    if research_ident is not None:
+        receipt['service_cleanup_errors_after_shutdown']=[item for journal in cleanup_logs for item in journal]
+        if original_stamps!=stamps() or len(cleanup_logs)!=1 or receipt['service_cleanup_errors_after_shutdown'] or receipt['service_cleanup_errors']:
+            raise ValueError('research checkpoint changed or cleanup errors were recorded')
+        if any(r.get('request_id')!=rid for rid,r in responses.items()):
+            raise ValueError('response did not match submitted request')
+        receipt['decode_widths_by_http_group']=validate_burst_scope(receipt['groups'],calls,widths,prompts,count)
+        from tools.qualify_generic_decode import observed_sources, digest
+        receipt['executed_source_sha256']=observed_sources()
+        receipt['raw_replay_sha256']=digest(a.output/'raw_replay.pt')
+        receipt['numeric_scope']='selected free-greedy output rows, not all prompt tokens; serial vs real HTTP bursts; per-request B1 bitwise; expert routing and throughput not measured'
+        save()
     actual=set(receipt['actual_decode_widths'])
     if not set(widths)<=actual:
         raise RuntimeError('required actual decode widths not observed')
@@ -323,7 +474,11 @@ def main(argv=None):
     for rid,r in responses.items():
         i=int(r['sample_id'])
         x=torch.stack(rows[rid])
-        if not torch.equal(x,serial[i]):mismatches.append(rid)
+        if research_ident is not None:
+            # torch.equal alone equates +0.0 and -0.0; claim bitwise only on actual tensor bytes.
+            same=torch.equal(x.contiguous().view(torch.uint8),serial[i].contiguous().view(torch.uint8))
+        else: same=torch.equal(x,serial[i])
+        if not same:mismatches.append(rid)
     receipt['B1_bitwise_mismatched_requests']=mismatches
     if a.reference:
         if checkpoint_identity(checkpoint)!=identity:
@@ -337,6 +492,8 @@ def main(argv=None):
             if (x.shape!=y.shape or not torch.isfinite(x).all() or not torch.isfinite(y).all()
                 or not bool(((x-y).abs()<=.05+.05*y.abs()).all())
                 or not torch.equal(x.topk(10).indices,y.topk(10).indices)
+                or (research_ident is not None and not torch.equal(
+                    x.argsort(dim=-1,descending=True,stable=True)[:,:10], y.argsort(dim=-1,descending=True,stable=True)[:,:10]))
                 or r['token_ids']!=ref['token_ids']): bad.append(rid)
         receipt['HF_failed_requests']=bad
         receipt['numeric']='PASS' if not bad and not mismatches else 'FAIL'

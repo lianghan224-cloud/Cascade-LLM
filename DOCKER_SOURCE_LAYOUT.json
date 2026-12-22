@@ -1290,6 +1290,9 @@
     "tests/test_native_profile_admission.py": {
       "executable": false
     },
+    "tests/test_native_research_replay.py": {
+      "executable": false
+    },
     "tests/test_native_route_ledger.py": {
       "executable": false
     },

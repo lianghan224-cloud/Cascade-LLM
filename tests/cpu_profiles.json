@@ -93,6 +93,7 @@
       "test_mixtral_adapter",
       "test_batch_service_plan",
       "test_native_batch_research",
+      "test_native_research_replay",
       "test_serve_entry"
     ],
     "generic_v13": [
