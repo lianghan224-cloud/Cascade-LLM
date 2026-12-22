@@ -54,3 +54,5 @@ V3 在单张 RTX 3090 上用 Qwen3-8B 处理四条短 HTTP 请求，合计生成
 在正确性测试中，批宽为 1、2、4 时，每步记录的模型主机到 GPU（H2D）逻辑传输量都约为 **14.10 GiB**。这是框架记录的传输字节数，不是实测的 PCIe 带宽。以上结果只适用于这组短序列负载，不宜外推。
 
 后续要将生产准入与实际模型权重绑定，扩大数值验证矩阵，补齐长时间 GPU 资源生命周期测试，并验证模型权重确实超过显存的负载。详见[架构说明](docs/ARCHITECTURE_FINAL.md)、[待验证清单](docs/VALIDATION_QUEUE.md)和[文档索引](docs/README.md)。本仓库尚未发布维护者选定的许可证；第三方组件见[第三方声明](docs/THIRD_PARTY_NOTICES.md)。
+
+显式研究入口和部署回滚：[单卡 Dense 清单、CPU 对照及离线运行](docs/DENSE_ENTRY_RELEASE.zh-CN.md)。现有默认后端不变。
