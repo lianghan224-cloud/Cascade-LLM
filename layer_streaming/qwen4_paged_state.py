@@ -69,17 +69,37 @@ class QSAPagePool:
             need=(step.stop+self.page_size-1)//self.page_size-len(refs)
             if need>len(self._free):
                 raise BufferError("insufficient physical pages")
-            new=[]
-            for _ in range(need):
-                slot=self._free.pop()
-                self.generation[slot]+=1
-                self._owner[slot]=lease
-                self._logical[slot]=len(refs)+len(new)
-                new.append(PageRef(slot,self.generation[slot]))
-            tx=PageTransaction(self,step,refs+tuple(new),len(refs))
-            self._live[key]=lease,pos,refs
-            self._pending[key]=tx
-            self._sealed[tx]=(step,tx.refs,len(refs))
+            # Allocate Python descriptors before taking any physical slots.
+            # The existing owner record is left untouched on staging failure.
+            selected=tuple(reversed(self._free[-need:])) if need else ()
+            new=tuple(PageRef(slot,self.generation[slot]+1) for slot in selected)
+            tx=PageTransaction(self,step,refs+new,len(refs))
+            prior=self._live.get(key)
+            popped=0
+            try:
+                for i,ref in enumerate(new):
+                    slot=self._free.pop()
+                    popped+=1
+                    if slot!=ref.slot:
+                        raise RuntimeError("physical free list changed")
+                    self.generation[slot]=ref.generation
+                    self._owner[slot]=lease
+                    self._logical[slot]=len(refs)+i
+                self._live[key]=lease,pos,refs
+                self._pending[key]=tx
+                self._sealed[tx]=(step,tx.refs,len(refs))
+            except BaseException:
+                self._sealed.pop(tx,None)
+                if self._pending.get(key) is tx:
+                    del self._pending[key]
+                if prior is None:
+                    self._live.pop(key,None)
+                else:
+                    self._live[key]=prior
+                for ref in reversed(new[:popped]):
+                    self._owner[ref.slot]=self._logical[ref.slot]=None
+                    self._free.append(ref.slot)
+                raise
             return tx
 
     def begin_batch(self, batch):
@@ -108,6 +128,8 @@ class QSAPagePool:
                 need += (step.stop + self.page_size - 1) // self.page_size - len(refs)
             if need > len(self._free):
                 raise BufferError("insufficient physical pages for batch")
+            old_owners = {step.lease.request_id for step in batch.steps
+                          if step.lease.request_id in self._live}
             txs = []
             try:
                 for step in batch.steps:
@@ -116,6 +138,12 @@ class QSAPagePool:
             except BaseException:
                 for tx in reversed(txs):
                     tx.abort()
+                    key = tx.step.lease.request_id
+                    if key not in old_owners:
+                        owner, pos, refs = self._live[key]
+                        if owner is not tx.step.lease or pos or refs or key in self._pending:
+                            raise RuntimeError("unexpected live page state during rollback")
+                        del self._live[key]
                 raise
             for tx in txs:
                 tx._group = group
