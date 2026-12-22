@@ -207,6 +207,9 @@
     "layer_streaming/attention/paged/workspace.py": {
       "executable": false
     },
+    "layer_streaming/attention_target.py": {
+      "executable": false
+    },
     "layer_streaming/backend_capability.py": {
       "executable": false
     },
@@ -952,6 +955,9 @@
       "executable": false
     },
     "tests/test_api_contract.py": {
+      "executable": false
+    },
+    "tests/test_attention_target.py": {
       "executable": false
     },
     "tests/test_b_independent_p0.py": {

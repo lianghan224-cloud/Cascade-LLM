@@ -6,6 +6,7 @@ import time
 
 import torch
 
+from ...attention_target import PAGED_SMS
 from ...attention.paged import (
     PAGED_ATTENTION_ABI_VERSION,
     PagedAttentionCapability,
@@ -27,7 +28,7 @@ class _GenericCUDAKernelSupport:
     """Shared NVRTC module/launch support; it owns no page lifecycle."""
 
     name = "generic_cuda"
-    architectures = ("sm80", "sm86", "sm89", "sm90")
+    architectures = PAGED_SMS
     qualification_status = "compiled"
     supported_head_dims = ()
     _modules = {}

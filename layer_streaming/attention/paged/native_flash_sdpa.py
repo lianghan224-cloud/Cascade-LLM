@@ -5,12 +5,13 @@ This compute backend never selects an SDPA fallback or changes global flags.
 """
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from types import MappingProxyType
 
 import torch
 
+from ...attention_target import AttentionTarget, LEGACY_SM
 from ...kv.errors import KVUnsupportedError
 from ...kv_policy import KVAccuracy, KVDataType, KVReusePolicy, KVSelectionPolicy, KVStoragePolicy
 from .abi import PagedAttentionInput, PagedAttentionOutput
@@ -50,7 +51,7 @@ class NativeFlashSDPAProfile:
     workspace_bytes: int
     operand_layout: str
     page_size: int = PAGE_SIZE
-    architecture: str = "sm86"
+    architecture: str = LEGACY_SM
     dtype: str = "bf16"
     kv_layout: str = "contiguous_hnd"
     prefill_provider: str = PREFILL
@@ -90,11 +91,11 @@ def _reject_unless(ok, reason):
     if not ok:
         raise KVUnsupportedError("{}: {}".format(NATIVE_FLASH_SDPA_DECODE, reason))
 
-@lru_cache(maxsize=1)
-def native_flash_op():
+@lru_cache(maxsize=2)
+def native_flash_op(*, pinned=True):
     """The exact experimental op is not a stable PyTorch public ABI."""
     _reject_unless(
-        torch.__version__ == "2.4.1+cu121" and torch.version.cuda == "12.1",
+        not pinned or (torch.__version__ == "2.4.1+cu121" and torch.version.cuda == "12.1"),
         "requires the pinned PyTorch 2.4.1+cu121 native Flash SDPA ABI",
     )
     try:
@@ -102,12 +103,23 @@ def native_flash_op():
         available = torch._C._dispatch_has_kernel_for_dispatch_key(OP_NAME, "CUDA")
         schema = str(op._schema)
     except (AttributeError, RuntimeError) as error:
-        raise KVUnsupportedError("pinned native CUDA Flash SDPA op is unavailable") from error
+        raise KVUnsupportedError("native CUDA Flash SDPA op is unavailable") from error
     _reject_unless(available and schema == OP_SCHEMA, "missing CUDA Flash SDPA op/schema")
     return op
 
+def _check_device(device, target, check):
+    check(device.type == "cuda" and target.matches(torch.cuda.get_device_capability(device)),
+          "requires CUDA " + target.sm.upper())
+
+
+def _resolve_op(target):
+    # Historical profiles require the frozen build. An explicit experimental
+    # B1 instance still requires the exact ATen schema and CUDA dispatch key.
+    return native_flash_op() if target is None else native_flash_op(pinned=False)
+
+
 def validate_native_flash_profile(policy, prefill_backend, device, geometry, allow_reference,
-                                  *, expected_geometry=GEOMETRY, check=_reject_unless):
+                                  *, expected_geometry=GEOMETRY, check=_reject_unless, target=None):
     """Shared static CLI/runtime preflight before either allocates model/KV memory."""
     profile = NATIVE_FLASH_CAPABILITY_PROFILES.get(policy.attention_backend)
     check(profile is not None and profile.geometry == expected_geometry,
@@ -126,9 +138,12 @@ def validate_native_flash_profile(policy, prefill_backend, device, geometry, all
                        "MHA" if expected_geometry[0] == expected_geometry[1] else "GQA",
                    ))
     device = torch.device(device)
-    check(device.type == "cuda" and torch.cuda.get_device_capability(device) == (8, 6),
-                   "requires CUDA SM86")
-    return native_flash_op()
+    if target is not None:
+        check(type(target) is AttentionTarget and profile.decode_provider in
+              (NATIVE_FLASH_SDPA_DECODE, NATIVE_FLASH_SDPA_MHA_DECODE),
+              "experimental target only valid for short Native B1")
+    _check_device(device, target or AttentionTarget(profile.architecture), check)
+    return _resolve_op(target)
 
 def validate_request_length(length, *, check=_reject_unless):
     check(type(length) is int and 1 <= length <= MAX_SEQUENCE,
@@ -148,6 +163,20 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
     max_request_length = admission_profile.max_request_length
     workspace_bytes = admission_profile.workspace_bytes
     operand_layout = admission_profile.operand_layout
+
+    def __init__(self, *, experimental_target=None):
+        super().__init__()
+        if experimental_target is not None:
+            if (type(self) not in (NativeFlashSDPADecodeBackend, NativeFlashSDPAMHADecodeBackend)
+                    or type(experimental_target) is not AttentionTarget):
+                raise KVUnsupportedError("target override only supported for short Native B1")
+            self.admission_profile = replace(self.admission_profile, architecture=experimental_target.sm)
+        self._experimental_target = experimental_target
+
+    def _bound_target(self):
+        target = self._experimental_target or AttentionTarget()
+        self._check(self.admission_profile.architecture == target.sm, "Native target drift")
+        return target
 
     def _check(self, ok, reason):
         if not ok:
@@ -177,9 +206,10 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
 
     def validate_profile(self, policy, prefill, device, geometry, allow_reference=False):
         self._check(policy.attention_backend == self.name, "native profile/provider does not match policy")
+        self._bound_target()
         return validate_native_flash_profile(
             policy, prefill, device, geometry, allow_reference,
-            expected_geometry=self.geometry, check=self._check,
+            expected_geometry=self.geometry, check=self._check, target=self._experimental_target,
         )
 
     def validate_runtime(self, runtime, allow_reference):
@@ -208,7 +238,7 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
                        "append exceeds the bounded {}-token context".format(self.max_visible_length))
 
     def admit_stream(self, device):
-        self._check(device.type == "cuda", "requires CUDA SM86")
+        self._check(device.type == "cuda", "requires CUDA " + self._bound_target().sm.upper())
         with torch.cuda.device(device):
             self._check(not torch.cuda.is_current_stream_capturing(),
                            "CUDA Graph capture is unsupported")
@@ -303,9 +333,10 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
         self.admit_attention(request.batch_view, request.query, request.query.device,
                              request.causal, request.return_logsumexp, "decode",
                              request.key_pool_view.shape[0])
-        self._check(torch.cuda.get_device_capability(request.query.device) == (8, 6),
-                    "requires CUDA SM86")
-        op = native_flash_op()
+        target = self._bound_target()
+        self._check(target.matches(torch.cuda.get_device_capability(request.query.device)),
+                    "requires CUDA " + target.sm.upper())
+        op = _resolve_op(self._experimental_target)
         rows = dense_ranges(request, expected_geometry=self.geometry)
         self._check(len(rows) == 1 and rows[0][:2] == (0, 1), "requires one Decode row")
         physical = self._metadata_integers(request.flat_block_table)

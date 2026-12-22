@@ -96,7 +96,8 @@
     ],
     "generic_v13": [
       "test_generic_decode_entry",
-      "test_generic_decode_route"
+      "test_generic_decode_route",
+      "test_attention_target"
     ],
     "backend_optimization": [
       "test_qwen4_transfer_ledger",

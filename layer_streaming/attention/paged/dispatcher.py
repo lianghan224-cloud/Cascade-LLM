@@ -373,7 +373,7 @@ class PagedAttentionDispatcher:
         return result
 
 
-def default_paged_registry(load_cuda=True):
+def default_paged_registry(load_cuda=True, *, native_b1_target=None):
     registry = PagedAttentionRegistry()
     registry.register(
         PagedProviderBundle(
@@ -421,7 +421,10 @@ def default_paged_registry(load_cuda=True):
                     kv_kernel_backend=GenericCUDAPagedKVKernelBackend(),
                 )
             )
-            from .native_flash_sdpa import NATIVE_FLASH_SDPA_PROFILES
+            from .native_flash_sdpa import (
+                NATIVE_FLASH_SDPA_PROFILES, NativeFlashSDPADecodeBackend,
+                NativeFlashSDPAMHADecodeBackend,
+            )
             from .native_flash_sdpa_b2 import NativeFlashSDPAB2DecodeBackend, NativeFlashSDPAMHASerialRowsBackend
             from .native_flash_sdpa_b4_short import NativeFlashSDPAB4ShortBackend
             from .native_flash_sdpa_b2_2k import NativeFlashSDPAB2_2KDecodeBackend
@@ -431,7 +434,11 @@ def default_paged_registry(load_cuda=True):
                             NativeFlashSDPAB2_2KDecodeBackend, NativeFlashSDPAB2_2KSerialAttentionBackend):
                 registry.register(PagedProviderBundle(
                     name=profile.name,
-                    attention_backend=profile(),
+                    attention_backend=(
+                        profile(experimental_target=native_b1_target)
+                        if profile in (NativeFlashSDPADecodeBackend, NativeFlashSDPAMHADecodeBackend)
+                        else profile()
+                    ),
                     kv_kernel_backend=GenericCUDAPagedKVKernelBackend(),
                 ))
             from ...providers.sm80.paged_attention import (
