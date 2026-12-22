@@ -43,6 +43,7 @@ def _registered_provider_runtime():
     versions = set()
     architectures = set()
     loaded = False
+    bindings = set()
     try:
         from ..backends import default_backend_registry
 
@@ -50,10 +51,20 @@ def _registered_provider_runtime():
             provider_name = str(getattr(backend, "provider_name", ""))
             if not provider_name:
                 continue
-            loaded = loaded or "cutlass" in provider_name
             version = getattr(backend, "provider_version", None)
             if version is not None:
                 versions.add(int(version))
+            # Only explicit, loaded-provider evidence can participate in
+            # extension admission. A file-sidecar or a name substring cannot.
+            describe = getattr(backend, "loaded_provider_bindings", None)
+            if callable(describe):
+                for binding in describe():
+                    name, backend_name, abi, arch = binding
+                    if (backend_name == backend.name and type(abi) is int
+                            and abi == version and isinstance(name, str)
+                            and name and isinstance(arch, str)):
+                        bindings.add((name, backend_name, abi, arch))
+                        loaded = loaded or name == "cutlass_w8a16_sm86_abi2"
             info = getattr(backend, "info", None)
             architectures.update(
                 str(item)
@@ -83,7 +94,7 @@ def _registered_provider_runtime():
     except BaseException:
         # Invalid/missing metadata never becomes a positive capability signal.
         pass
-    return loaded, tuple(sorted(versions)), tuple(sorted(architectures))
+    return loaded, tuple(sorted(versions)), tuple(sorted(architectures)), tuple(sorted(bindings))
 
 
 @lru_cache(maxsize=16)
@@ -147,7 +158,7 @@ def _detect(device_index):
             ),
             async_copy_supported=True,
         )
-    extension_loaded, abi_versions, compiled = _registered_provider_runtime()
+    extension_loaded, abi_versions, compiled, bindings = _registered_provider_runtime()
     runtime = RuntimeFeatureProfile(
         cuda_available=cuda_available,
         cuda_graph_available=bool(
@@ -157,6 +168,7 @@ def _detect(device_index):
         cutlass_extension_loaded=extension_loaded,
         provider_abi_versions=abi_versions,
         compiled_architectures=compiled,
+        loaded_provider_bindings=bindings,
         deterministic_mode=bool(
             torch.are_deterministic_algorithms_enabled()
         ),

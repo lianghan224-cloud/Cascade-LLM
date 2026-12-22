@@ -130,13 +130,13 @@ class CompatibilityResolver:
                         hardware.architecture
                     )
                 )
-            if not runtime.cutlass_extension_loaded:
-                reasons.append("CUTLASS extension is not loaded")
-            if capability.provider_abi not in runtime.provider_abi_versions:
+            binding = (
+                capability.provider_name, capability.backend_name,
+                capability.provider_abi, hardware.architecture,
+            )
+            if binding not in runtime.loaded_provider_bindings:
                 reasons.append(
-                    "provider ABI {} is not loaded".format(
-                        capability.provider_abi
-                    )
+                    "exact loaded provider/ABI/architecture binding missing: {}".format(binding)
                 )
         if capability.qualification_status not in _QUALIFIED:
             warnings.append(

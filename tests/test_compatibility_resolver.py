@@ -18,6 +18,10 @@ def runtime(architecture, loaded=False, abi=()):
         provider_abi_versions=tuple(abi),
         compiled_architectures=(architecture,) if loaded else (),
         deterministic_mode=False,
+        loaded_provider_bindings=(
+            (("cutlass_w8a16_sm86_abi2", "fused_w8a16", 2, "sm86"),)
+            if loaded and architecture == "sm86" and 2 in abi else ()
+        ),
     )
 
 
@@ -53,6 +57,25 @@ class CompatibilityResolverTest(unittest.TestCase):
         self.assertTrue(decision.supported)
         self.assertEqual(decision.status, "performance_qualified")
         self.assertEqual(decision.provider_name, "cutlass_w8a16_sm86_abi2")
+
+    def test_aggregate_abi_and_sm_cannot_cross_authorize(self):
+        from dataclasses import replace
+        base = runtime("sm86", loaded=True, abi=(1, 2))
+        for bindings in ((), (
+                ("other_provider", "fused_w8a16", 2, "sm86"),
+                ("cutlass_w8a16_sm86_abi2", "fused_w8a16", 1, "sm86"),
+                ("cutlass_w8a16_sm86_abi2", "fused_w8a16", 2, "sm89"),
+        )):
+            profile = replace(base, loaded_provider_bindings=bindings)
+            restored = RuntimeFeatureProfile.from_dict(profile.as_dict())
+            result = self.resolver.resolve(fake_hardware_profile("sm86"), restored, request())
+            self.assertFalse(result.supported)
+            self.assertIn("exact loaded provider", " ".join(result.reasons))
+        legacy = base.as_dict()
+        del legacy["loaded_provider_bindings"]
+        result = self.resolver.resolve(fake_hardware_profile("sm86"),
+                                       RuntimeFeatureProfile.from_dict(legacy), request())
+        self.assertFalse(result.supported)
 
     def test_future_architectures_are_declared_but_unavailable(self):
         for architecture in ("sm80", "sm89", "sm90"):
