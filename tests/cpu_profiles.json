@@ -73,10 +73,7 @@
       "test_gather_sdpa_absolute_positions",
       "test_rgkv_lifecycle_transactions",
       "test_tiered_streaming_attention",
-      "test_native_flash_sdpa_decode",
-      "test_tiered_dense_ragged_research",
-      "test_tiered_group_independent",
-      "test_kv_metrics"
+      "test_native_flash_sdpa_decode"
     ],
     "no_gpu_research": [
       "test_no_gpu_entry_binding",
@@ -138,6 +135,11 @@
       "test_dynamic_varlen_route_independent",
       "test_parametric_host_execution_chain",
       "test_typed_dense_weights"
+    ],
+    "tiered_research": [
+      "test_tiered_dense_ragged_research",
+      "test_tiered_group_independent",
+      "test_kv_metrics"
     ]
   },
   "method_allowlists": {
@@ -253,43 +255,6 @@
       ],
       "test_native_flash_sdpa_decode": [
         "NativeFlashDecodeTest.test_grouped_operand_replay_uses_valid_slots_and_exact_native_op_contract"
-      ],
-      "test_tiered_dense_ragged_research": [
-        "TieredDenseGroup.test_physical_cold_pages_fp64_nonuniform_grouped_heads_and_mixed_rows",
-        "TieredDenseGroup.test_scope_fail_closed_and_budget_before_resources",
-        "TieredDenseGroup.test_post_submit_failure_quarantines_group_until_safe_drain",
-        "TieredDenseGroup.test_actual_common_scheduler_model_run_once_per_step",
-        "TieredDenseGroup.test_multi_layer_membership_stable_and_partial_commit_is_quarantined",
-        "TieredDenseGroup.test_unproved_failure_prevents_release_and_rethrows_original_writer",
-        "TieredDenseGroup.test_event_owner_and_handles_associated_at_submission_mock_only",
-        "TieredDenseGroup.test_returned_compute_cannot_replay_on_event_registration_or_diagnostics_error",
-        "TieredDenseGroup.test_late_registered_failure_and_query_error_quarantine_group_not_normal_pending"
-      ],
-      "test_tiered_group_independent": [
-        "IndependentTieredRagged.test_physical_hot_cold_ragged_join_matches_fp64_for_gqa_and_mha",
-        "IndependentTieredRagged.test_owner_entry_substitution_rejected_before_pin_or_fallback",
-        "IndependentTieredRagged.test_budget_admission_precedes_any_reservation_and_preserves_legacy_b1",
-        "IndependentTieredRagged.test_failed_inflight_writer_holds_all_pages_until_cleanup_proof",
-        "IndependentTieredRagged.test_group_with_one_reader_pin_does_not_publish_another_owners_writes",
-        "IndependentTieredRagged.test_failed_unpublished_append_pins_retried_without_double_release",
-        "IndependentTieredRagged.test_completion_or_registration_failure_after_real_compute_quarantines_and_is_counted",
-        "IndependentTieredRagged.test_late_known_failed_completion_refuses_any_new_owner_or_shared_step"
-      ],
-      "test_kv_metrics": [
-        "KVMetricsSchemaTest.test_attention_audit_is_unavailable_until_observed",
-        "KVMetricsSchemaTest.test_attention_confirmation_is_per_call_and_releases_fence",
-        "KVMetricsSchemaTest.test_no_fence_stays_submitted_and_failed_fence_is_failed",
-        "KVMetricsSchemaTest.test_guard_or_last_wave_completion_is_not_call_completion",
-        "KVMetricsSchemaTest.test_history_eviction_does_not_remove_pending_association",
-        "KVMetricsSchemaTest.test_repeated_calls_keep_bounded_aggregate",
-        "KVMetricsSchemaTest.test_auto_reaps_ten_thousand_completed_events_and_bounds_history",
-        "KVMetricsSchemaTest.test_unfinished_events_are_retained_and_reaped_fairly",
-        "KVMetricsSchemaTest.test_ownership_prunes_completed_history_without_dropping_unfinished",
-        "KVMetricsSchemaTest.test_query_error_keeps_event_and_unresolved_evidence",
-        "KVMetricsSchemaTest.test_tier_metrics_are_initialized_without_claiming_sampling",
-        "KVMetricsSchemaTest.test_tier_observation_uses_absolute_cumulative_snapshots",
-        "KVMetricsSchemaTest.test_empty_tier_observation_is_rejected",
-        "KVMetricsSchemaTest.test_decode_execution_audit_metrics_are_explicit_host_deltas"
       ]
     },
     "no_gpu_research": {
@@ -512,13 +477,52 @@
         "TypedDenseWeightsTest.test_schema_downgrade_cannot_bypass_registered_same_shape_permutation",
         "TypedDenseWeightsTest.test_unchanged_legacy_v1_bytes"
       ]
+    },
+    "tiered_research": {
+      "test_tiered_dense_ragged_research": [
+        "TieredDenseGroup.test_physical_cold_pages_fp64_nonuniform_grouped_heads_and_mixed_rows",
+        "TieredDenseGroup.test_scope_fail_closed_and_budget_before_resources",
+        "TieredDenseGroup.test_post_submit_failure_quarantines_group_until_safe_drain",
+        "TieredDenseGroup.test_actual_common_scheduler_model_run_once_per_step",
+        "TieredDenseGroup.test_multi_layer_membership_stable_and_partial_commit_is_quarantined",
+        "TieredDenseGroup.test_unproved_failure_prevents_release_and_rethrows_original_writer",
+        "TieredDenseGroup.test_event_owner_and_handles_associated_at_submission_mock_only",
+        "TieredDenseGroup.test_returned_compute_cannot_replay_on_event_registration_or_diagnostics_error",
+        "TieredDenseGroup.test_late_registered_failure_and_query_error_quarantine_group_not_normal_pending"
+      ],
+      "test_tiered_group_independent": [
+        "IndependentTieredRagged.test_physical_hot_cold_ragged_join_matches_fp64_for_gqa_and_mha",
+        "IndependentTieredRagged.test_owner_entry_substitution_rejected_before_pin_or_fallback",
+        "IndependentTieredRagged.test_budget_admission_precedes_any_reservation_and_preserves_legacy_b1",
+        "IndependentTieredRagged.test_failed_inflight_writer_holds_all_pages_until_cleanup_proof",
+        "IndependentTieredRagged.test_group_with_one_reader_pin_does_not_publish_another_owners_writes",
+        "IndependentTieredRagged.test_failed_unpublished_append_pins_retried_without_double_release",
+        "IndependentTieredRagged.test_completion_or_registration_failure_after_real_compute_quarantines_and_is_counted",
+        "IndependentTieredRagged.test_late_known_failed_completion_refuses_any_new_owner_or_shared_step"
+      ],
+      "test_kv_metrics": [
+        "KVMetricsSchemaTest.test_attention_audit_is_unavailable_until_observed",
+        "KVMetricsSchemaTest.test_attention_confirmation_is_per_call_and_releases_fence",
+        "KVMetricsSchemaTest.test_no_fence_stays_submitted_and_failed_fence_is_failed",
+        "KVMetricsSchemaTest.test_guard_or_last_wave_completion_is_not_call_completion",
+        "KVMetricsSchemaTest.test_history_eviction_does_not_remove_pending_association",
+        "KVMetricsSchemaTest.test_repeated_calls_keep_bounded_aggregate",
+        "KVMetricsSchemaTest.test_auto_reaps_ten_thousand_completed_events_and_bounds_history",
+        "KVMetricsSchemaTest.test_unfinished_events_are_retained_and_reaped_fairly",
+        "KVMetricsSchemaTest.test_ownership_prunes_completed_history_without_dropping_unfinished",
+        "KVMetricsSchemaTest.test_query_error_keeps_event_and_unresolved_evidence",
+        "KVMetricsSchemaTest.test_tier_metrics_are_initialized_without_claiming_sampling",
+        "KVMetricsSchemaTest.test_tier_observation_uses_absolute_cumulative_snapshots",
+        "KVMetricsSchemaTest.test_empty_tier_observation_is_rejected",
+        "KVMetricsSchemaTest.test_decode_execution_audit_metrics_are_explicit_host_deltas"
+      ]
     }
   },
   "excluded_from_default": {
     "test_page_local_sdpa": "GPU_REQUIRED; no real CUDA run in CPU profiles",
     "test_device_paged_attention_abi": "CONDITIONAL; mixed CPU and actual GPU cases",
     "test_rgkv_device_attention_gate": "CONDITIONAL; explicit CUDA skip guards and CPU tensorized cases",
-    "test_kv_metrics": "CONDITIONAL; exact CPU methods run in kv_retirement; test_real_cuda_completion_event requires GPU",
+    "test_kv_metrics": "CONDITIONAL; exact CPU methods run in tiered_research; test_real_cuda_completion_event requires GPU",
     "test_kv_framework_v1": "CONDITIONAL; includes real device cases; only the exact CPU allowlist runs in kv_retirement"
   }
 }
