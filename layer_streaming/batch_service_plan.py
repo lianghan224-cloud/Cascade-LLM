@@ -48,6 +48,8 @@ class _PhasedBatchService:
     _route: tuple = field(repr=False, compare=False)
     _profile: object = field(repr=False, compare=False)
 
+    _research_plan: object = field(default=None, repr=False, compare=False)
+
     @property
     def decode(self):
         return self.capability.phase_routes[1][1]
@@ -67,6 +69,9 @@ class _PhasedBatchService:
         assigned = torch.device(device)
         if assigned.type != "cuda" or assigned.index is None:
             raise ValueError("phased batch service needs an explicit CUDA ordinal")
+        if self._research_plan is not None:
+            self.check_registered_route()
+            self._research_plan.check_device(assigned)
         before = _config_signature(config)
         adapter = adapter_for_config(config)
         if expected_adapter_type is not None and type(adapter) is not expected_adapter_type:
@@ -85,6 +90,8 @@ class _PhasedBatchService:
 
     def check_registered_route(self, dispatcher=None):
         """Recheck registration before allocating; live binding supplies its actual dispatcher."""
+        if self._research_plan is not None:
+            self._research_plan.verify_registry(self.registry, self.decode, self.prefill)
         try:
             if dispatcher is None:
                 dispatcher = PagedAttentionDispatcher(
@@ -178,10 +185,29 @@ class _QualifiedModel:
                 or pool.page_count - pool.reserved_free_pages < service.min_pages):
             raise ValueError("live phased batch device, numeric geometry or usable page capacity changed")
         service.check_registered_route(kv_runtime.dispatcher)
-        return bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, capability=service.capability)
+        if service._research_plan is None:
+            return bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, capability=service.capability)
+        seal = _ResearchBatchSeal(service._research_plan, kv_runtime, executor, model_runtime,
+                                  _MODEL_BINDING_AUTHORITY)
+        return bind_trusted_batch_schedule(kv_runtime, executor, model_runtime,
+                                           capability=service.capability, _research_seal=seal)
 
 
-def resolve_phased_batch_service(registry, *, decode, prefill):
+@dataclass(frozen=True)
+class _ResearchBatchSeal:
+    plan: object
+    kv: object
+    executor: object
+    model: object
+    authority: object
+
+    def matches(self, plan, kv, executor, model):
+        return (self.authority is _MODEL_BINDING_AUTHORITY and self.plan is plan
+                and self.kv is kv and self.executor is executor and self.model is model)
+
+
+
+def resolve_phased_batch_service(registry, *, decode, prefill, research_plan=None):
     """Pure on an existing registry: no extension load, allocation or device check."""
     if type(decode) is not str or type(prefill) is not str:
         raise ValueError("phased batch providers must be explicitly selected")
@@ -203,7 +229,17 @@ def resolve_phased_batch_service(registry, *, decode, prefill):
     q_heads, kv_heads, _ = profile.geometry
     head_mode = ("supports_mha" if q_heads == kv_heads else
                  "supports_mqa" if kv_heads == 1 else "supports_gqa")
-    if (profile.architecture != "sm86" or profile.dtype != "bf16" or profile.kv_layout != "contiguous_hnd"
+    scope = getattr(backend, "_research_scope", None)
+    expected_sm = "sm86"
+    if research_plan is not None:
+        from .attention.paged.native_batch_research import NativeBatchResearchPlan
+        if type(research_plan) is not NativeBatchResearchPlan or scope is None:
+            raise ValueError("an exact scoped Native batch research provider is required")
+        research_plan.verify_registry(registry, decode, prefill)
+        expected_sm = research_plan.target.sm
+    elif scope is not None or getattr(registry, "_native_batch_research_identity", None) is not None:
+        raise ValueError("research providers cannot use the production qualification route")
+    if (profile.architecture != expected_sm or profile.dtype != "bf16" or profile.kv_layout != "contiguous_hnd"
             or profile.geometry != backend.geometry or profile.page_size != capability.page_size
             or not isinstance(profile.operand_layout, str) or not profile.operand_layout
             or type(profile.workspace_bytes) is not int or profile.workspace_bytes <= 0
@@ -219,4 +255,4 @@ def resolve_phased_batch_service(registry, *, decode, prefill):
                    or (cap.head_dims and profile.geometry[-1] not in cap.head_dims)
                    for cap in (decode_cap, prefill_cap, kernel_cap))):
         raise ValueError("registered phased batch numeric or workspace contract is incompatible")
-    return _PhasedBatchService(capability, profile.workspace_bytes, prefill_workspace, registry, route, profile)
+    return _PhasedBatchService(capability, profile.workspace_bytes, prefill_workspace, registry, route, profile, research_plan)

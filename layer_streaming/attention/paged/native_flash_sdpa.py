@@ -119,7 +119,7 @@ def _resolve_op(target):
 
 
 def validate_native_flash_profile(policy, prefill_backend, device, geometry, allow_reference,
-                                  *, expected_geometry=GEOMETRY, check=_reject_unless, target=None):
+                                  *, expected_geometry=GEOMETRY, check=_reject_unless, target=None, _research_backend=None):
     """Shared static CLI/runtime preflight before either allocates model/KV memory."""
     profile = NATIVE_FLASH_CAPABILITY_PROFILES.get(policy.attention_backend)
     check(profile is not None and profile.geometry == expected_geometry,
@@ -138,6 +138,13 @@ def validate_native_flash_profile(policy, prefill_backend, device, geometry, all
                        "MHA" if expected_geometry[0] == expected_geometry[1] else "GQA",
                    ))
     device = torch.device(device)
+    if _research_backend is not None:
+        scope = _research_backend._research_scope
+        plan = scope.checked(_research_backend)
+        check(type(_research_backend) is NATIVE_FLASH_SDPA_PROFILES[profile.decode_provider]
+              and target is None, "research leaf does not match the exact Native profile")
+        plan.check_device(device)
+        return native_flash_op()  # frozen build + dense CUDA kernel and schema
     if target is not None:
         check(type(target) is AttentionTarget and profile.decode_provider in
               (NATIVE_FLASH_SDPA_DECODE, NATIVE_FLASH_SDPA_MHA_DECODE),
@@ -173,10 +180,21 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
             self.admission_profile = replace(self.admission_profile, architecture=experimental_target.sm)
         self._experimental_target = experimental_target
 
+    _research_scope = None
+
     def _bound_target(self):
+        if self._research_scope is not None:
+            return self._research_scope.checked(self).target
         target = self._experimental_target or AttentionTarget()
         self._check(self.admission_profile.architecture == target.sm, "Native target drift")
         return target
+
+    def _check_execution_device(self, device):
+        target = self._bound_target()
+        if self._research_scope is not None:
+            return self._research_scope.plan.check_device(device)
+        self._check(target.matches(torch.cuda.get_device_capability(device)),
+                    "requires CUDA " + target.sm.upper())
 
     def _check(self, ok, reason):
         if not ok:
@@ -210,6 +228,7 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
         return validate_native_flash_profile(
             policy, prefill, device, geometry, allow_reference,
             expected_geometry=self.geometry, check=self._check, target=self._experimental_target,
+            _research_backend=self if self._research_scope is not None else None,
         )
 
     def validate_runtime(self, runtime, allow_reference):
@@ -333,9 +352,7 @@ class NativeFlashSDPADecodeBackend(PagedAttentionBackend):
         self.admit_attention(request.batch_view, request.query, request.query.device,
                              request.causal, request.return_logsumexp, "decode",
                              request.key_pool_view.shape[0])
-        target = self._bound_target()
-        self._check(target.matches(torch.cuda.get_device_capability(request.query.device)),
-                    "requires CUDA " + target.sm.upper())
+        self._check_execution_device(request.query.device)
         op = _resolve_op(self._experimental_target)
         rows = dense_ranges(request, expected_geometry=self.geometry)
         self._check(len(rows) == 1 and rows[0][:2] == (0, 1), "requires one Decode row")

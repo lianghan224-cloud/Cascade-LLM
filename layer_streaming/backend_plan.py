@@ -128,7 +128,7 @@ class BackendPlan:
             raise ValueError("backend plan storage plan changed after qualification")
         return self.linear
 
-    def with_phased_service(self, registry, *, prefill, decode):
+    def with_phased_service(self, registry, *, prefill, decode, research_plan=None):
         """Reuse the existing exact registry/provider and model qualification."""
         self.require()
         if (self.binding.task != "serve" or not self.spec.family.phased_route
@@ -138,7 +138,15 @@ class BackendPlan:
                 or (self.binding.decode is not None and self.binding.decode != decode)):
             raise ValueError("phased service differs from requested routes")
         from .batch_service_plan import resolve_phased_batch_service
-        service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill)
+        if research_plan is None:
+            service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill)
+        else:
+            from .attention.paged.native_batch_research import NativeBatchResearchPlan
+            if type(research_plan) is not NativeBatchResearchPlan:
+                raise ValueError("invalid phased research scope")
+            self._check_device("cuda:{}".format(research_plan.device_index))
+            service = resolve_phased_batch_service(registry, decode=decode, prefill=prefill,
+                                                   research_plan=research_plan)
         if self.width is not None and self.width not in service.capability.decode_widths:
             raise ValueError("backend plan width is not supported by the phased service")
         return _seal(replace(self, service=service))

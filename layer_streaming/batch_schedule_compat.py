@@ -16,6 +16,7 @@ class _TrustedBatchBinding:
     model_runtime: object = field(compare=False, repr=False)
     route_backends: tuple = field(compare=False, repr=False)
     authority: object = field(compare=False, repr=False)
+    research_seal: object = field(default=None, compare=False, repr=False)
 
 
 def _project_batch_capability(backend, selected, *, prefill_name=_NO_DISPATCHER, allow_reference=False):
@@ -124,7 +125,7 @@ def _registered_route_backends(dispatcher, capability):
     return backend, prefill, kernel
 
 
-def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capability):
+def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capability, _research_seal=None):
     """Bind an explicit declaration at trusted in-process bootstrap, not through user input.
 
     The caller must already have validated checkpoint/executor semantics. This
@@ -144,6 +145,16 @@ def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capabili
             or dispatcher.prefill_provider_name != capability.phase_routes[0][1]
             or dispatcher.allow_reference is not False):
         raise ValueError("explicit batch schedule requires the real registered runtime admission")
+    scope = getattr(backend, "_research_scope", None)
+    if scope is not None:
+        from .batch_service_plan import _ResearchBatchSeal
+        plan = scope.checked(backend)
+        if (type(_research_seal) is not _ResearchBatchSeal
+                or not _research_seal.matches(plan, kv_runtime, executor, model_runtime)):
+            raise ValueError("Native research scheduler requires the exact model-bound scope")
+        plan.verify_registry(dispatcher.registry, backend.name, dispatcher.prefill_provider_name)
+    elif _research_seal is not None:
+        raise ValueError("research scope cannot bind a production backend")
     route_backends = _registered_route_backends(dispatcher, capability)
     if (getattr(executor, "requestwise_linear", False) is not True
             or not callable(getattr(executor, "begin", None)) or not callable(getattr(executor, "finish", None))
@@ -151,7 +162,7 @@ def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capabili
             or getattr(model_runtime, "run_batch_work_item", None) is not None):
         raise ValueError("explicit batch schedule needs a trusted compatible local requestwise executor")
     return _TrustedBatchBinding(
-        capability, kv_runtime, executor, model_runtime, route_backends, _BINDING_AUTHORITY,
+        capability, kv_runtime, executor, model_runtime, route_backends, _BINDING_AUTHORITY, _research_seal,
     )
 
 
@@ -180,14 +191,16 @@ def prepare_batch_schedule(kv_runtime, executor, model_runtime, *, max_queued, m
     if binding is not None:
         if binding.capability != capability:
             raise ValueError("batch schedule capability changed after trusted bootstrap")
-        current = bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, capability=capability)
+        current = bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, capability=capability,
+                                              _research_seal=binding.research_seal)
         if any(old is not new for old, new in zip(binding.route_backends, current.route_backends, strict=True)):
             raise ValueError("registered batch route changed after trusted bootstrap")
 
     if capability is not None:
         width = capability.decode_widths[-1]
         compatible = binding is not None
-        if not compatible and not getattr(kv_runtime.attention_backend, "requires_model_schedule_binding", False):
+        if (not compatible and getattr(kv_runtime.attention_backend, "_research_scope", None) is None
+                and not getattr(kv_runtime.attention_backend, "requires_model_schedule_binding", False)):
             from .llama31 import Llama31DecodeExecutor
             compatible = type(executor) is Llama31DecodeExecutor
         if (max_active != width or max_batch_size != width or prefill_chunk_tokens != capability.full_prefill_tokens

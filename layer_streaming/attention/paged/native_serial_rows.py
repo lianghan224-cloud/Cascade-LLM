@@ -17,9 +17,15 @@ def prepare_serial_native_rows(request, *, singleton, provider, tick):
     """
     profile = singleton.admission_profile
     outer = provider.admission_profile
+    scoped = getattr(provider, "_research_scope", None)
+    leaf_scope = getattr(singleton, "_research_scope", None)
+    scoped_match = (scoped is not None and leaf_scope is not None
+                    and scoped.checked(provider) is leaf_scope.checked(singleton)
+                    and scoped.singleton is singleton)
     provider._check(
         type(singleton) is b1.NATIVE_FLASH_SDPA_PROFILES.get(singleton.name)
-        and profile is b1.NATIVE_FLASH_CAPABILITY_PROFILES[singleton.name]
+        and (scoped_match or (scoped is None and leaf_scope is None
+             and profile is b1.NATIVE_FLASH_CAPABILITY_PROFILES[singleton.name]))
         and outer.decode_provider == provider.name and outer.failure_fallback is False
         and outer.geometry == profile.geometry == provider.geometry
         and outer.dtype == profile.dtype and outer.page_size == profile.page_size
