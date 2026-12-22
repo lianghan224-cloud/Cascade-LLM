@@ -171,6 +171,9 @@
     "layer_streaming/attention/paged/flash2_bf16.py": {
       "executable": false
     },
+    "layer_streaming/attention/paged/native_batch_research.py": {
+      "executable": false
+    },
     "layer_streaming/attention/paged/native_flash_sdpa.py": {
       "executable": false
     },
@@ -1273,6 +1276,9 @@
       "executable": false
     },
     "tests/test_native_b4_short.py": {
+      "executable": false
+    },
+    "tests/test_native_batch_research.py": {
       "executable": false
     },
     "tests/test_native_flash_2k_decode.py": {
