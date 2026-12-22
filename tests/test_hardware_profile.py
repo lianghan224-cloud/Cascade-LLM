@@ -73,6 +73,18 @@ class HardwareProfileTest(unittest.TestCase):
             self.assertEqual(bindings,
                 (("cutlass_w8a16_sm86_abi2","fused_w8a16",2,"sm86"),))
 
+    def test_detector_does_not_cache_mutable_provider_registry(self):
+        binding = ("cutlass_w8a16_sm86_abi2","fused_w8a16",2,"sm86")
+        with mock.patch("torch.cuda.is_available", return_value=False), mock.patch(
+            "layer_streaming.hardware.detector._registered_provider_runtime",
+            side_effect=[(True,(2,),("sm86",),(binding,)), (False,(),(),())]
+        ):
+            detector = HardwareDetector()
+            _, first = detector.detect(0, refresh=True)
+            _, second = detector.detect(0)
+            self.assertEqual(first.loaded_provider_bindings,(binding,))
+            self.assertEqual(second.loaded_provider_bindings,())
+
     def test_detector_returns_unknown_without_cuda(self):
         with mock.patch("torch.cuda.is_available", return_value=False):
             hardware, runtime = HardwareDetector().detect(0, refresh=True)

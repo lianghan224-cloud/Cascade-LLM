@@ -1,6 +1,7 @@
 """One-shot NVIDIA hardware and runtime environment detection."""
 
 from functools import lru_cache
+from dataclasses import replace
 from pathlib import Path
 import platform
 
@@ -158,17 +159,15 @@ def _detect(device_index):
             ),
             async_copy_supported=True,
         )
-    extension_loaded, abi_versions, compiled, bindings = _registered_provider_runtime()
     runtime = RuntimeFeatureProfile(
         cuda_available=cuda_available,
         cuda_graph_available=bool(
             cuda_available and hasattr(torch.cuda, "CUDAGraph")
         ),
         pinned_memory_available=_pinned_memory_available(cuda_available),
-        cutlass_extension_loaded=extension_loaded,
-        provider_abi_versions=abi_versions,
-        compiled_architectures=compiled,
-        loaded_provider_bindings=bindings,
+        cutlass_extension_loaded=False,
+        provider_abi_versions=(),
+        compiled_architectures=(),
         deterministic_mode=bool(
             torch.are_deterministic_algorithms_enabled()
         ),
@@ -189,7 +188,14 @@ class HardwareDetector:
             index = int(device)
         if refresh:
             _detect.cache_clear()
-        return _detect(index)
+        hardware, runtime = _detect(index)
+        # Provider registry is mutable; never cache loaded extension evidence
+        # together with process/device hardware properties.
+        loaded, versions, architectures, bindings = _registered_provider_runtime()
+        return hardware, replace(runtime, cutlass_extension_loaded=loaded,
+                                 provider_abi_versions=versions,
+                                 compiled_architectures=architectures,
+                                 loaded_provider_bindings=bindings)
 
 
 def fake_hardware_profile(architecture, total_memory_bytes=0):

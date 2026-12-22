@@ -124,17 +124,13 @@ class CompatibilityResolver:
         if request.workspace_limit_bytes < 0:
             reasons.append("workspace limit must be non-negative")
         if capability.requires_extension:
-            if hardware.architecture not in runtime.compiled_architectures:
-                reasons.append(
-                    "compiled architecture missing: {}".format(
-                        hardware.architecture
-                    )
-                )
             binding = (
                 capability.provider_name, capability.backend_name,
                 capability.provider_abi, hardware.architecture,
             )
             if binding not in runtime.loaded_provider_bindings:
+                if hardware.architecture not in runtime.compiled_architectures:
+                    reasons.append("compiled architecture missing: {}".format(hardware.architecture))
                 reasons.append(
                     "exact loaded provider/ABI/architecture binding missing: {}".format(binding)
                 )

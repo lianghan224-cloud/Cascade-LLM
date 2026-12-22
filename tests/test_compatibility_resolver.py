@@ -71,6 +71,11 @@ class CompatibilityResolverTest(unittest.TestCase):
             result = self.resolver.resolve(fake_hardware_profile("sm86"), restored, request())
             self.assertFalse(result.supported)
             self.assertIn("exact loaded provider", " ".join(result.reasons))
+        # Aggregate summaries cannot veto a valid exact binding either.
+        result = self.resolver.resolve(fake_hardware_profile("sm86"),
+                                       replace(base, compiled_architectures=(),
+                                               provider_abi_versions=()), request())
+        self.assertTrue(result.supported)
         legacy = base.as_dict()
         del legacy["loaded_provider_bindings"]
         result = self.resolver.resolve(fake_hardware_profile("sm86"),
