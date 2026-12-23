@@ -108,3 +108,15 @@ class DeploymentManifest(unittest.TestCase):
                 self.assertTrue(observed.startswith("python3:"))
                 self.assertIn("preflight:--entry|"+"|".join(args)+"|",observed)
                 self.assertIn("cascade:"+"|".join(args)+"|",observed)
+
+    def test_escaped_checkpoint_child_is_refused_before_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); models=root/"models"; models.mkdir()
+            _,manifest=fixture(models)
+            data=json.loads(manifest.read_text()); data["profile"]=NATIVE
+            data["native"]={"sm":"sm89","max_context":128,"workspace_mib":31}
+            manifest.write_text(json.dumps(data))
+            outside=root/"outside";outside.write_bytes(b"not a model payload")
+            (models/"tiny"/"outside-tokenizer.json").symlink_to(outside)
+            with self.assertRaisesRegex(ValueError,"outside"):
+                verify_deployment_input(["--execution-manifest",str(manifest)],model_root=models,source_root=root)

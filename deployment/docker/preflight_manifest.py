@@ -12,6 +12,18 @@ def within(root, path):
         raise ValueError("checkpoint outside configured read-only model mount")
     return path
 
+def checked_checkpoint(root, path):
+    checkpoint=within(root,path)
+    if not checkpoint.is_dir():
+        raise ValueError("checkpoint must be a directory")
+    # A safe checkpoint root alone is insufficient if weights or tokenizer
+    # material escape via symlinks. Check names before hashing content.
+    for child in checkpoint.rglob("*"):
+        if child.is_symlink():
+            if within(root,child).is_dir():
+                raise ValueError("symlink directories not allowed in verified checkpoint")
+    return checkpoint
+
 def verify_deployment_input(argv, *, model_root, source_root):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     choice = parser.add_mutually_exclusive_group(required=True)
@@ -21,7 +33,7 @@ def verify_deployment_input(argv, *, model_root, source_root):
     if args.legacy_smoke:
         # Historic one-shot recipe, not a generic admission or qualification.
         cfg = json.loads((source_root / "configs/llama8b-smoke.json").read_text())
-        checkpoint = within(model_root, cfg["checkpoint"])
+        checkpoint = checked_checkpoint(model_root, cfg["checkpoint"])
         receipt = source_root / "deployment/docker/MODEL_SHA256SUMS"
         subprocess.run(["sha256sum", "--strict", "-c", str(receipt)],
                        cwd=checkpoint, capture_output=True, text=True, check=True)
@@ -31,7 +43,7 @@ def verify_deployment_input(argv, *, model_root, source_root):
     manifest_path = args.execution_manifest.resolve(strict=True)
     # Validate model mount before hashing payload or calling the loader.
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    checkpoint = within(model_root, manifest_path.parent / data["checkpoint"])
+    checkpoint = checked_checkpoint(model_root, manifest_path.parent / data["checkpoint"])
     manifest = load_manifest(manifest_path)
     manifest.verify()
     if manifest.checkpoint != checkpoint or manifest.profile != NATIVE:
@@ -128,8 +140,8 @@ def preflight_entry(argv, *, model_root, source_root, legacy_policy=None):
         paths=value if isinstance(value,list) else [value]
     if not paths or any(type(p) is not str or not p for p in paths):
         raise ValueError("explicit legacy checkpoint required")
-    actual=[within(model_root,p) for p in paths]
-    expected={within(model_root,policy.parent/p):h for p,h in declared.items()}
+    actual=[checked_checkpoint(model_root,p) for p in paths]
+    expected={checked_checkpoint(model_root,policy.parent/p):h for p,h in declared.items()}
     if len(expected)!=len(declared) or set(actual)!=set(expected):
         raise ValueError("legacy checkpoint set differs from verified identity")
     for path,digest in expected.items():
