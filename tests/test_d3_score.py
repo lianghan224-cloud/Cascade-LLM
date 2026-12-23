@@ -35,13 +35,13 @@ class D3Contracts(unittest.TestCase):
         with TemporaryDirectory() as t:
             root=Path(t);x=torch.zeros([768,1024],dtype=torch.bfloat16)
             (root/"config.json").write_text('{"model_type":"llama"}')
-            shard="part.safetensors";save_file({"weight":x},str(root/shard))
+            shard="part.safetensors";save_file({"weight":x},str(root/shard),metadata={"alias":"weight"})
             (root/"model.safetensors.index.json").write_text(json.dumps({"weight_map":{"weight":shard}}))
             pinned={f.name:sha256(f.read_bytes()).hexdigest() for f in root.iterdir()}
             w=BenchmarkCheckpointIdentity.capture(root)
             e={"weights_sha256":w.weights_sha256,"model_config_sha256":w.model_config_sha256}
             inv=weight_inventory(root,pinned=pinned,entry=e)
-            actual=loaded_weights([("we",x),("alias",x)])
+            actual=loaded_weights([("weight",x),("alias",x)])
             uid="GPU-11111111-1234-4321-8234-123456789abc"
             card=dict(uuid=uid,physical_vram_bytes=1<<20,nvidia_smi_mib=1,
                 physical_source="NVML whole device total bytes; UUID cross-checked with nvidia-smi")
@@ -59,6 +59,20 @@ class D3Contracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"frozen"):weight_inventory(root,pinned={})
             with self.assertRaisesRegex(ValueError,"actual D3"):weight_inventory(root,entry={**e,"weights_sha256":"0"*64})
             with self.assertRaisesRegex(ValueError,"actual hardware"):score(fixtures(),over_vram_checkpoint=root)
+            with self.assertRaisesRegex(ValueError,"loaded tensor"):
+                assess(inv,loaded_weights([("weight",x),("undeclared",x)]),card,uid,qualified=True)
+            with self.assertRaisesRegex(ValueError,"straddle"):
+                assess(inv,actual,{**card,"physical_vram_bytes":(1<<20)+100,"nvidia_smi_mib":2},uid,qualified=True)
+            # Same shape and aggregate byte/content inventory is insufficient for swapped logical K/V.
+            y=x+1
+            save_file({"k_proj":x,"v_proj":y},str(root/shard))
+            (root/"model.safetensors.index.json").write_text(json.dumps({"weight_map":{"k_proj":shard,"v_proj":shard}}))
+            changed={f.name:sha256(f.read_bytes()).hexdigest() for f in root.iterdir()}
+            kv=weight_inventory(root,pinned=changed)
+            self.assertTrue(assess(kv,loaded_weights([("k_proj",x),("v_proj",y)]),card,uid,qualified=True)["claim"])
+            with self.assertRaisesRegex(ValueError,"loaded tensor"):
+                assess(kv,loaded_weights([("k_proj",y),("v_proj",x)]),card,uid,qualified=True)
+            (root/"model.safetensors.index.json").write_text(json.dumps({"weight_map":{"weight":shard}}))
             # Same size/shape but changed checkpoint must not bind the previous experiment.
             save_file({"weight":x+1},str(root/shard))
             with self.assertRaisesRegex(ValueError,"SHA"):weight_inventory(root,pinned=pinned)
