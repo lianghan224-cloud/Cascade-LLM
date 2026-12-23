@@ -75,3 +75,14 @@ class TestHardcodingGate(unittest.TestCase):
         self.assertEqual(self.run_case(prefix+route,allow=allow)[1],[])
         changed=self.run_case(prefix.replace('LIMIT=7','LIMIT=9')+route,allow=allow)[1]
         self.assertEqual([x['rule'] for x in changed],['indirect-batch-bound'])
+
+    def test_freeze_rejects_obsolete_budget(self):
+        import contextlib, io
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder); manifest=root/hc.BASELINE; manifest.parent.mkdir(parents=True)
+            manifest.write_text('old.py\tf\tbatch-bound\tabc\t1\t07\tretired cap\n')
+            subprocess.run(['git','init','-q'],cwd=root,check=True)
+            subprocess.run(['git','add','--','.'],cwd=root,check=True)
+            with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(hc.main(['--root',str(root)]),0)
+                self.assertEqual(hc.main(['--root',str(root),'--strict-inventory']),1)

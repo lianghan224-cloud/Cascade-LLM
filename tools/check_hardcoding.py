@@ -224,7 +224,7 @@ def collect(root):
 def key(row):
     return (row['path'], row['scope'], row['rule'], row['digest'])
 
-def check(root, rows):
+def tracked_counts(root):
     counts=collections.Counter()
     for n,line in enumerate((root/BASELINE).read_text().splitlines(),1):
         if line.startswith('#'):continue
@@ -233,6 +233,11 @@ def check(root, rows):
         k=tuple(fields[:4])
         if k in counts: raise ValueError('duplicate baseline '+str(k))
         counts[k]=int(fields[4])
+        if counts[k]<1:raise ValueError('invalid count '+str(k))
+    return counts
+
+def check(root,rows):
+    counts=tracked_counts(root)
     observed=collections.Counter(key(r) for r in rows if kind(r['path']) in ('python','deployment'))
     diff=observed-counts
     errors=[]
@@ -286,6 +291,10 @@ def inventory(root,tracked,rows):
         fields=line.split('\t')
         notes[tuple(fields[:4])]=fields[5:7]
     for r in rows:
+        # Test import edges do not execute a branch. Unknown must remain explicit.
+        f=details[r['path']]
+        r['consumer_evidence']='STATIC_FILE_EDGE' if f['static_consumers'] else 'NO_STATIC_CALLER_IDENTIFIED'
+        r['branch_test_evidence']='UNVERIFIED_STATIC_TEST_LEADS' if f['test_leads'] else 'UNVERIFIED_NO_STATIC_TEST_LEAD'
         r['task_and_disposition']=notes.get(key(r),['fixture' if kind(r['path'])=='fixture' else 'reference' if kind(r['path'])=='document' else 'UNREVIEWED',''])
     return dict(files=details,hits=rows)
 
@@ -294,6 +303,7 @@ def main(argv=None):
     par=argparse.ArgumentParser()
     par.add_argument('--root',type=Path,default=Path(__file__).resolve().parents[1])
     par.add_argument('--inventory',type=Path)
+    par.add_argument('--strict-inventory',action='store_true',help='release audit: reject unused frozen allowances as well as new sites')
     opts=par.parse_args(argv)
     tracked,rows=collect(opts.root)
     if opts.inventory:
@@ -301,6 +311,12 @@ def main(argv=None):
     errors=check(opts.root,rows)
     for r in errors: print('{path}:{line} {scope} {rule} {expr}'.format(**r)[:450],file=sys.stderr)
     print(f'tracked={len(tracked)} findings={len(rows)} unreviewed={len(errors)}')
+    if opts.strict_inventory:
+        seen=collections.Counter(key(r) for r in rows if kind(r['path']) in ('python','deployment'))
+        obsolete=tracked_counts(opts.root)-seen
+        for k,count in sorted(obsolete.items()): print('stale',*k,count,file=sys.stderr)
+        print('unused_occurrences='+str(sum(obsolete.values())))
+        if obsolete:return 1
     return int(bool(errors))
 
 if __name__=='__main__': raise SystemExit(main())
