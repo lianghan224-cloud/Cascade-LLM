@@ -22,3 +22,11 @@ class D1HTTP(unittest.TestCase):
         w=[e for e in events if e["event"]=="warmup_complete"][0]
         self.assertGreaterEqual(w["requests"],w["history_capacity"])
         self.assertEqual(sum(e["event"]=="wave" for e in events),w["waves"]+2)
+        for event in [v for v in events if v["event"]=="wave" and v["cut"]]:
+            q=event["refill_evidence"];rows=event["requests"]
+            victim,survivor,refill=[r[1] for r in rows]
+            self.assertEqual(q["victim"],victim);self.assertEqual(q["replacement"],refill)
+            for key in ("survivors_at_cancel","survivors_at_submission","survivors_at_admission","survivors_in_same_work_item"):
+                self.assertEqual(q[key],[survivor])
+            self.assertEqual(set(q["same_work_item"]),{survivor,refill})
+            self.assertEqual(len(q["row_positions"]),2)

@@ -94,8 +94,23 @@ class D1ResourceAccounting(unittest.TestCase):
         check.begin_waves({"a":[3,5],"b":[2,4]},("a","b"),1)
         def row(id,k,status,ts):return {"request_id":id,"sample_id":k,"status":status,"token_ids":ts}
         rows=[row(2,"a","cancelled",[3]),row(3,"b","finished",[2,4]),row(4,"a","finished",[3,5])]
+        with self.assertRaisesRegex(ValueError,"replacement wave"):check.accept_wave(rows,True)
+        check.s.active=[S(request_id=3,status="active")]
+        w=check.begin_refill();w.submitted(2);w.submitted(3);w.cancelled(2);w.submitted(4);w.admitted([4])
+        with self.assertRaisesRegex(ValueError,"same-work-item"):check.accept_wave(rows,True)
+        w.work_completed([3,4],[(2,),(1,)],"decode")
         for bad in ([*rows[:2]], [rows[0],rows[1],dict(rows[2],request_id=3)],
                     [dict(rows[0],token_ids=[3,5]),*rows[1:]], [rows[0],dict(rows[1],token_ids=[1,4]),rows[2]]):
             with self.assertRaises(ValueError):check.accept_wave(bad,True)
         check.accept_wave(rows,True);self.assertEqual(check._counts["finished"],2)
         with self.assertRaises(ValueError):check.accept_wave(rows,True)
+
+    def test_replacement_after_survivor_retires_never_counts_as_inflight(self):
+        from types import SimpleNamespace as S
+        from layer_streaming.qualification_refill import InFlightRefill
+        s=S(active=[S(request_id=9,status="active")])
+        w=InFlightRefill(s,2)
+        w.submitted(8);w.submitted(9);w.cancelled(8)
+        s.active=[]
+        with self.assertRaisesRegex(ValueError,"after survivors retired"):w.submitted(10)
+        with self.assertRaisesRegex(ValueError,"same-work-item"):w.verify([])

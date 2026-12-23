@@ -270,7 +270,7 @@ class _LiveGPURun:
         if hasattr(self,"_isolation") or not expected or set(expected)!=set(order) or not first_request_id:
             raise ValueError("missing independent serial reference or repeated session")
         self._isolation={k:tuple(v) for k,v in expected.items()}
-        self._order=tuple(order);self._last_request=first_request_id
+        self._order=tuple(order);self._last_request=first_request_id;self._refill=None
         self._counts={k:0 for k in ("submitted","finished","cancelled","failed","replacements","cross_page","mixed_lengths")}
 
     def observe_step(self):
@@ -280,8 +280,18 @@ class _LiveGPURun:
             self._counts["mixed_lengths"]|=int(len({len(r.prompt) for r in rows})>1)
             self._counts["cross_page"]|=int(any(len(r.state.block_table.handles)>1 for r in rows))
 
+    def begin_refill(self):
+        from .qualification_refill import InFlightRefill
+        if not hasattr(self,"_counts") or self._refill is not None:
+            raise ValueError("unexpected or unfinished replacement wave")
+        self._refill=InFlightRefill(self.s,len(self._order))
+        return self._refill
+
     def accept_wave(self,output,cut):
         if not hasattr(self,"_counts"):raise ValueError("missing live serial reference")
+        if type(cut)!=bool or cut!=(self._refill is not None):
+            raise ValueError("missing live replacement wave")
+        if cut:self._refill.verify(output)
         order=self._order+(self._order[:1] if cut else ())
         ids={r["request_id"] for r in output}
         if (tuple(r["sample_id"] for r in output)!=order or len(ids)!=len(order)
@@ -294,6 +304,6 @@ class _LiveGPURun:
             if (row.get("error") or row["status"]!=status or actual[row["request_id"]]!=status or
                 not tokens or tokens!=gold[:len(tokens)] or cancelled!=(len(tokens)<len(gold))):
                 raise ValueError("terminal/serial evidence mismatch")
-        self._last_request+=len(order)
+        self._last_request+=len(order);self._refill=None
         self._counts["submitted"]+=len(order);self._counts["finished"]+=len(order)-int(cut)
         self._counts["cancelled"]+=int(cut);self._counts["replacements"]+=int(cut)

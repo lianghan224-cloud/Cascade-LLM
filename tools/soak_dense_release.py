@@ -12,6 +12,7 @@ from unittest.mock import patch
 from layer_streaming.resource_accounting import capture_dense_resources, require_empty, validate_soak
 from .d3_capture import workload
 from .d1_http_clients import clients
+from layer_streaming.qualification_refill import InFlightRefill
 from .d3_observe import runtime_id
 from .d3_benchmark import source_hash
 
@@ -49,6 +50,35 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
     record({"event":"identity",**source,"runtime":identity,"entry":entry,"workload":spec})
     if sum(r["input_ids"]==requests[0]["input_ids"] for r in requests)!=1:
         raise ValueError("cancel victim needs a distinct prompt")
+    from contextlib import ExitStack
+    from layer_streaming import batch_scheduler as bs
+    inflight=None
+    submit,pump,admit,work=svc.submit,svc.pump,sched.admit,bs.run_batch_work_item
+    def observed_submit(*args,**kw):
+        with svc.lock:
+            out=submit(*args,**kw)
+            if inflight is not None:
+                req=out[0] if isinstance(out,tuple) else out
+                inflight.submitted(req.request_id)
+            return out
+    def arrival_paced_pump():
+        # Shape arrivals outside the service lock. Never fabricate a token,
+        # admission, completion or work-item size.
+        while True:
+            with svc.lock:
+                gate=inflight.arrival_gate() if inflight is not None else None
+                if gate is None or svc._stop.is_set():return pump()
+            if not gate.wait(timeout):raise TimeoutError("missing real HTTP arrival for overlap")
+    def observed_admit(*args,**kw):
+        ids=admit(*args,**kw)
+        if inflight is not None:inflight.admitted(ids)
+        return ids
+    def completed_work(ex,rt,ids,tokens,positions):
+        meta=getattr(ex.kv_cache,"work_item_meta",None)
+        out=work(ex,rt,ids,tokens,positions)
+        if inflight is not None:
+            inflight.work_completed(ids,positions,getattr(meta,"phase","unspecified"))
+        return out
     cancel_armed=threading.Event()
     enqueue=svc._enqueue
     def enqueue_and_cancel(rid,kind,value):
@@ -60,6 +90,7 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
             if req is not None and req.status=="active" and tuple(req.prompt)==tuple(requests[0]["input_ids"]):
                 cancel_armed.clear()
                 svc.cancel(rid)
+                inflight.cancelled(rid)
     def send(r):return send_many([r])[0]
     def drain():
         deadline=monotonic()+timeout
@@ -91,13 +122,21 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
             if live:live.observe_step()
         return result
     def wave(cut):
-        with svc.lock:first=svc.last_request_id
-        if cut:cancel_armed.set()
-        output=send_many(requests)
-        if cut:
-            # A new request through the actual endpoint after the cancellation,
-            # not a synthetic release or direct page allocation.
-            output.append(send(requests[0]))
+        nonlocal inflight
+        with svc.lock:
+            first=svc.last_request_id
+            if cut:
+                inflight=(live.begin_refill() if live and hasattr(live,"_counts") else
+                          InFlightRefill(sched,len(requests)))
+                cancel_armed.set()
+        try:
+            output=send_many(requests,refill=cut)
+            with svc.lock:overlap=inflight.verify(output) if cut else None
+        finally:
+            with svc.lock:
+                if inflight is not None:
+                    inflight.originals_ready.set();inflight.refill_ready.set()
+                inflight=None
         ids=[v["request_id"] for v in output]
         if None in ids or set(ids)!=set(range(first+1,first+len(ids)+1)):
             raise ValueError("missing, duplicated or unaccounted internal request ID")
@@ -114,12 +153,16 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
                     (tokens!=target if want=="finished" else len(tokens)>=len(target) or tokens!=target[:len(tokens)])):
                 raise ValueError("output owner, reference or terminal mismatch: "+str((i,v["status"],terminal[v["request_id"]],len(tokens))))
         if live and hasattr(live,"_counts"):live.accept_wave(output,cut)
-        record({"event":"wave","cut":cut,"requests":[(v["sample_id"],v["request_id"],v["status"],v["token_ids"]) for v in output]})
+        record({"event":"wave","cut":cut,"refill_evidence":overlap,"requests":[(v["sample_id"],v["request_id"],v["status"],v["token_ids"]) for v in output]})
         return len(output)
     # Keep the sampling history off the measured process heap. Reconstruct it
     # only AFTER the final RSS sample, including on real multi-hour runs.
     with tempfile.TemporaryFile(mode="w+",encoding="utf-8") as f:
-        with patch.object(sched,"step",new=observed_step), patch.object(svc,"_enqueue",new=enqueue_and_cancel):
+        with ExitStack() as stack:
+            for obj,name,fn in ((sched,"step",observed_step),(svc,"_enqueue",enqueue_and_cancel),
+                                (svc,"submit",observed_submit),(svc,"pump",arrival_paced_pump),
+                                (sched,"admit",observed_admit),(bs,"run_batch_work_item",completed_work)):
+                stack.enter_context(patch.object(obj,name,new=fn))
             # Warm both arms, and fill the fixed-size retirement/timing rings before
             # the first comparable drain. This depends only on declared capacities,
             # not on observed RSS or whether a run would pass the trend gate.
