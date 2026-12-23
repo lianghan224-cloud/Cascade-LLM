@@ -1,4 +1,4 @@
-"""Packed ragged request adapter for the existing Llama executor."""
+"""Packed KV adapter: scheduled phase and row ownership, or explicit legacy replay."""
 
 import torch
 
@@ -34,6 +34,9 @@ class RaggedBatchKVCache:
         if len(lengths) != len(self.states) or any(length <= 0 for length in lengths):
             raise ValueError("ragged query lengths must be positive per request")
         if self.work_item_meta is not None:
+            from ..batch_schedule import WorkItemMeta
+            if type(self.work_item_meta) is not WorkItemMeta:
+                raise ValueError("scheduled work item requires exact typed metadata")
             self.work_item_meta.check_live(self.states)
             if self.work_item_meta.query_lengths != lengths:
                 raise ValueError("packed lengths differ from scheduled work item")

@@ -28,7 +28,7 @@ class HardcodeRaggedTest(unittest.TestCase):
                         for column,actual in enumerate(operands[1:3]):
                             want=torch.cat([row[column].repeat_interleave(h//k,1) for row in gold])
                             self.assertTrue(torch.equal(actual,want))
-                        for change in (dict(workspace_bytes=budget(req)-1),dict(max_visible=max(lens)-1)):
+                        for change in (dict(workspace_bytes=None),dict(workspace_bytes=budget(req)-1),dict(max_visible=max(lens)-1)):
                             with self.assertRaises(ValueError): core.prepare_lookup_torch(req,**(kw|change))
                         self.assertTrue(metrics["gathers_full_visible_kv"])
         with self.assertRaises(TypeError):
@@ -94,3 +94,138 @@ class HardcodeRaggedTest(unittest.TestCase):
         self.assertEqual(dims,[1,1,1])
         self.assertEqual((met["scheduled_request_count"],met["attention_operator_calls"],met["attention_batch_size"]),(3,3,1))
         self.assertFalse(met["gathers_full_visible_kv"])
+
+    def test_real_cpu_scheduler_six_active_four_rows_and_15_plus_one(self):
+        import json
+        from layer_streaming import SamplingConfig,batch_scheduler
+        from layer_streaming.attention.paged.tiered_ragged_research import TieredDenseRaggedPlan
+        from tests.test_ragged_prefill_schedule import RaggedPrefillSchedule
+        from tests.test_tiered_dense_ragged_research import make
+        with make(dtype=torch.bfloat16,layers=2,d=4,hot=12,logical=48) as kv, torch.inference_mode():
+            p=TieredDenseRaggedPlan("cpu",6,96,24,15,4<<20,allow_ragged_prefill=True)
+            _,_,rt,s,_=RaggedPrefillSchedule.model(self,kv,p,active=6,n=4,chunk=15,max_tokens=24,max_reqs=4)
+            events=[]; peaks=[]
+            real=batch_scheduler.run_batch_work_item
+            def work(ex,rt,ids,rows,positions):
+                m=ex.kv_cache.work_item_meta
+                m.check_live(ex.kv_cache.states);m.check_positions(positions)
+                self.assertEqual(m.request_ids,tuple(ids))
+                self.assertLessEqual(len(ids),4);self.assertLessEqual(sum(m.query_lengths),24)
+                self.assertLessEqual(max(m.query_lengths),15)
+                peaks.append(len(s.active))
+                events.append((m.phase,m.request_ids,m.starts,m.query_lengths))
+                return real(ex,rt,ids,rows,positions)
+            def submit(i,n,g):
+                s.submit(i,tuple(1+j%53 for j in range(n)),SamplingConfig(top_k=3,max_new_tokens=g))
+            with patch.object(batch_scheduler,"run_batch_work_item",work):
+                submit(10,16,8);s.step();s.step()
+                self.assertEqual(events[:2],[("prefill",(10,),(0,),(15,)),("prefill",(10,),(15,),(1,))])
+                for i,n,g in [(11,1,6),(12,4,5),(13,19,4),(14,1,1),(15,32,7)]: submit(i,n,g)
+                s.step();s.cancel(15);submit(16,8,4)
+                for _ in range(80):
+                    if not s.active and not s.queued:break
+                    s.step()
+            self.assertEqual(max(peaks),6)
+            self.assertEqual(s.requests[15].status,"cancelled")
+            self.assertTrue(all(s.requests[i].status=="finished" for i in (10,11,12,13,14,16)))
+            self.assertTrue(any(ph=="decode" and len(ids)==4 for ph,ids,*_ in events))
+            self.assertEqual(rt.calls,len(events));self.assertEqual(kv.page_pool.allocated_pages,0)
+            print("HC08_WORK_ITEMS="+json.dumps(events,separators=(",",":")))
+            s.close()
+
+    def test_same_scheduler_cpu_decode_width_transition(self):
+        from layer_streaming import SamplingConfig,batch_scheduler
+        from layer_streaming.attention.paged.tiered_ragged_research import TieredDenseRaggedPlan
+        from tests.test_ragged_prefill_schedule import RaggedPrefillSchedule
+        from tests.test_tiered_dense_ragged_research import make
+        with make(dtype=torch.bfloat16,layers=2,d=4,hot=16,logical=48) as kv, torch.inference_mode():
+            p=TieredDenseRaggedPlan("cpu",9,96,32,15,4<<20,allow_ragged_prefill=True)
+            _,_,_,s,_=RaggedPrefillSchedule.model(self,kv,p,active=9,n=9,chunk=15,max_tokens=32,max_reqs=9)
+            sids=tuple(range(100,109)); widths=[]; real=batch_scheduler.run_batch_work_item
+            def record(ex,rt,ids,rows,positions):
+                m=ex.kv_cache.work_item_meta
+                m.check_live(ex.kv_cache.states);m.check_positions(positions)
+                self.assertEqual(m.phase,"decode");widths.append(m.width)
+                return real(ex,rt,ids,rows,positions)
+            previous=0
+            try:
+                for n in (1,3,5,9,4,1):
+                    if n>previous:
+                        new=sids[previous:n]
+                        for i in new:s.submit(i,(i%32,),SamplingConfig(top_k=3,max_new_tokens=24))
+                        # Let the public scheduler admit the new rows, without changing a control limit.
+                        for _ in range(10):
+                            s.step()
+                            if all(s.requests[i].generated for i in new):break
+                        self.assertTrue(all(s.requests[i].generated for i in new))
+                    elif n<previous:
+                        for i in sids[n:previous]:s.cancel(i)
+                    with patch.object(batch_scheduler,"run_batch_work_item",record):
+                        self.assertEqual(set(s.step()), set(sids[:n]))
+                    previous=n
+                self.assertEqual(widths,[1,3,5,9,4,1])
+            finally:
+                s.close()
+            self.assertEqual(kv.page_pool.allocated_pages,0)
+
+    def test_pack_cpu_observed_tensor_peak_not_cuda_allocator_peak(self):
+        # Count simultaneously live CPU tensor storages created by pack only.
+        # Exclude the existing Q and page pools; include actual index and K/V operands.
+        # This is not the allocator's reserved memory or the opaque CUDA op workspace.
+        import weakref
+        from torch.utils._python_dispatch import TorchDispatchMode
+        from torch.utils._pytree import tree_leaves
+        req,_=make_case(11,(4,2,16),4,lengths=tuple(2+i for i in range(11)))
+        kw=dict(expected_device="cpu",host_abi_type=PagedAttentionInput,rows=11,geometry=(4,2,16),
+                page_size=4,max_visible=12,workspace_bytes=budget(req))
+        lookup=core.prepare_lookup_torch(req,**kw)
+        existing={t.untyped_storage().data_ptr() for t in (req.query,req.key_pool_view,req.value_pool_view)}
+        live=[];peak=[0]
+        class Seen(TorchDispatchMode):
+            def __torch_dispatch__(self,func,types,args=(),kwargs=None):
+                out=func(*args,**(kwargs or {}))
+                live.extend(weakref.ref(t) for t in tree_leaves(out) if isinstance(t,torch.Tensor))
+                storage={}
+                for ref in live:
+                    t=ref()
+                    if t is not None:
+                        self_device=t.device.type
+                        if self_device!="cpu": raise AssertionError("non-CPU storage in CPU witness")
+                        st=t.untyped_storage();ptr=st.data_ptr()
+                        if ptr not in existing: storage[ptr]=st.nbytes()
+                peak[0]=max(peak[0],sum(storage.values()))
+                return out
+        with Seen():
+            operands,metrics=core.pack_torch_operands(req,lookup)
+        self.assertEqual(operands[0].shape[0],11)
+        self.assertGreaterEqual(peak[0],metrics["repeated_kv_payload_bytes"])
+        self.assertLessEqual(peak[0],kw["workspace_bytes"])
+        print("HC10_CPU_PACK_PEAK",peak[0],"declared workspace bound",kw["workspace_bytes"])
+
+    def test_phase_required_executor_without_fixed_width_or_linear_sidecar(self):
+        from layer_streaming import ContinuousBatchScheduler, SamplingConfig
+        from tests.test_batch_scheduler import BatchSchedulerTest,FakeKVRuntime
+        seen=[]
+        class DistributedDouble:
+            device=torch.device("cpu")
+            requires_explicit_phase=True
+            def run_batch_work_item(self,ex,ids,tokens,pos):
+                m=ex.kv_cache.work_item_meta
+                m.check_live(ex.kv_cache.states);m.check_positions(pos)
+                self_test.assertFalse(ex.kv_cache._legacy_shape_phase)
+                seen.append((m.phase,tuple(ids),m.starts,m.query_lengths))
+                return BatchSchedulerTest.fake_work(ex,self,ids,tokens,pos)
+        self_test=self
+        s=ContinuousBatchScheduler(FakeKVRuntime(32),NS(top_k=2,kv_cache=None),DistributedDouble(),
+                                   max_active=3,max_batch_size=3,prefill_chunk_tokens=2)
+        try:
+            for i,p in enumerate(((1,2,3),(4,),(5,))):
+                s.submit(i,p,SamplingConfig(top_k=1,max_new_tokens=3))
+            for _ in range(30):
+                if not s.active and not s.queued:break
+                s.step()
+            self.assertEqual({s.requests[i].status for i in range(3)},{"finished"})
+            self.assertTrue(any(ph=="prefill" and ids==(0,) and start==(2,) and q==(1,)
+                                for ph,ids,start,q in seen))
+            self.assertTrue(any(ph=="decode" and len(ids)>=2 for ph,ids,_,_ in seen))
+        finally:s.close()

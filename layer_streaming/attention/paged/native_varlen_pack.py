@@ -3,6 +3,7 @@ from dataclasses import dataclass, fields
 import math
 from itertools import accumulate
 
+_LEGACY_NO_WORKSPACE_LIMIT = object()
 SEQ32, IDX64 = (1 << 31)-1, (1 << 63)-1
 
 
@@ -98,7 +99,7 @@ def workspace_requirement(sizes, geometry, page_size, *, replicas=1):
 
 def _check_budget(sizes, geometry, page_size, workspace_bytes):
     require(sum(sizes) <= SEQ32, "packed int32 sequence total overflow")
-    if workspace_bytes is not None:
+    if workspace_bytes is not _LEGACY_NO_WORKSPACE_LIMIT:
         require(type(workspace_bytes) is int and 0 < workspace_bytes <= IDX64
                 and workspace_requirement(sizes,geometry,page_size) <= workspace_bytes,
                 "packed decode exceeds explicit workspace budget")

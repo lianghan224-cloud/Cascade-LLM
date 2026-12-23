@@ -85,6 +85,10 @@ class ContinuousBatchScheduler:
             cols = bool(getattr(executor, "requestwise_linear", False))
             if self.max_batch_size > 1 and self._linear_plan.requestwise_linear != cols:
                 raise ValueError("qualified Linear packing does not match executor")
+        # A distributed executor can require homogeneous, authoritative metadata
+        # without inheriting any local Linear sidecar or fixed Decode profile.
+        self._explicit_work_phase = (self._linear_plan is not None or
+                                     getattr(type(model_runtime), "requires_explicit_phase", False) is True)
         self._prefill_streak = 0
         self.queued = deque()
         self.active = deque()
@@ -411,11 +415,11 @@ class ContinuousBatchScheduler:
             if self.max_work_item_tokens is not None:
                 count = min(count, self.max_work_item_tokens)
             needs_prefill = tuple(item.prefill_cursor < len(item.prompt) for item in active)
-            if self._linear_plan is not None and not self._schedule.capability.phase_separated:
+            if self._explicit_work_phase and not self._schedule.capability.phase_separated:
                 # Keep the round-robin head; rotate only winners so neither phase starves.
                 same = tuple(i for i, needed in enumerate(needs_prefill) if needed == needs_prefill[0])
                 width = min(count, len(same))
-                if not needs_prefill[0]:
+                if not needs_prefill[0] and self._linear_plan is not None:
                     width = max(w for w in self._linear_plan.decode_widths if w <= width)
                 chosen_indices = same[:width]
             else:
@@ -456,7 +460,7 @@ class ContinuousBatchScheduler:
             old_cache = self.executor.kv_cache if self._hybrid is None else None
             try:
                 if self._hybrid is None:
-                    separated = self._linear_plan is not None or self._schedule.capability.phase_separated
+                    separated = self._explicit_work_phase or self._schedule.capability.phase_separated
                     # Only the historical unseparated scheduler may mix row phases in one item.
                     factory = RaggedBatchKVCache if separated else RaggedBatchKVCache.legacy
                     cache = factory(self.kv_runtime, [item.state for item in chosen])
