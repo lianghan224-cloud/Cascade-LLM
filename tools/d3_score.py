@@ -171,7 +171,7 @@ def inspect_diag(t,device,arm,nlayers,providers,*,card_uuid=None,geometry=None):
             require(all(aten.get(name)==count for name,count in physical.items()),"ATen/operator receipt mismatch")
     return marks
 
-def score(records):
+def score(records,*,over_vram_checkpoint=None):
     """Input = receipts from separately launched processes. Diagnostic passes cannot enter timing."""
     require(bool(records),"no receipts")
     first=records[0];spec=first["workload"];req=workload(spec)
@@ -232,9 +232,16 @@ def score(records):
             math.isclose(l["software_weight_h2d_bytes_per_output_token"],
                 l["software_weight_h2d_bytes"]/sum(len(r["token_ids"]) for r in t["requests"])))
     resources_complete=device=="cuda" and all(measured(t) for t in all_t)
+    over={"status":"NOT_RUN","claim":False}
+    if over_vram_checkpoint is not None:
+        from .over_vram_qualification import weight_inventory,assess
+        require(device=="cuda" and card,"over-VRAM qualification requires actual hardware")
+        inv=weight_inventory(over_vram_checkpoint,entry=ident["entry_identity"])
+        over=assess(inv,ident["weights"],card,card["uuid"],qualified=resources_complete and actual_batch)
     return {"scope":"performance_only; independent logits, external comparator and suite coverage are separate mandatory gates",
        "device_type":device,"identity":ident,"workload_sha256":digest(spec),"pairs":pairs,"paired_fractional_gains":g,
-       "median_fractional_gain":median(g),"completion_rate":1.0,"diagnostic":d,"actual_weights_exceed_card":(p>v if v and p else None),
+       "median_fractional_gain":median(g),"completion_rate":1.0,"diagnostic":d,"actual_weights_exceed_card":(over["inventory"]["payload_bytes"]>over["physical_vram_bytes"] if "inventory" in over else None),
+       "over_vram_qualification":over,
        "workload_file_sha256":first.get("workload_file_sha256"),
        "release_qualification":"NOT_ESTABLISHED: independent full-logit/HF/stress and complete model matrix must be joined separately",
        "matched_measurement":"real_card" if device=="cuda" and resources_complete else "cpu_or_incomplete",

@@ -12,7 +12,7 @@ def digest(obj):
 
 def loaded_weights(views):
     import torch
-    seen,spans,bindings,dtypes={},{},[],Counter()
+    seen,spans,bindings,dtypes={},{},[],Counter();unique=[]
     for name,t in sorted(views,key=lambda pair:pair[0]):
         if not isinstance(name,str) or t.device.type!="cpu" or not t.is_contiguous() or not t.numel():
             raise ValueError("noncontiguous/missing/non-host execution weight")
@@ -23,6 +23,7 @@ def loaded_weights(views):
         if key not in seen:
             raw=t.detach().reshape(-1).view(torch.uint8).numpy()
             seen[key]=(name,hashlib.sha256(memoryview(raw)).hexdigest())
+            unique.append([seen[key][1],str(t.dtype),list(t.shape)])
             spans.setdefault(base,[]).append((lo,lo+n))
             dtypes[str(t.dtype)]+=n
         canonical,sha=seen[key]
@@ -34,6 +35,7 @@ def loaded_weights(views):
             end=hi
     if not bindings:raise ValueError("empty loaded weight inventory")
     return {"unique_weight_bytes":sum(dtypes.values()),"dtype_bytes":dict(dtypes),"binding_content_sha256":digest(bindings),
+            "unique_payload_multiset_sha256":digest(sorted(unique)),
             "logical_content_sha256":digest([[n,sha,dt,shape] for n,canonical,sha,dt,shape in bindings]),
             "logical_tensors":len(bindings),"unique_tensors":len(seen),"method":"actual_loaded_cpu_tensors_sha256"}
 

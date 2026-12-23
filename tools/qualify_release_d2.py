@@ -150,7 +150,7 @@ def reference_calibration(dirs,target,manifest):
     return {"case_sha256":ident["case_sha256"],"raw_sha256":[r["raw_sha256"],s["raw_sha256"]],"rows":counts,
             "checkpoint":ident["checkpoint_name"],"hf_class":b["class"],"hf_source":b["hf_source"],"accelerate":b["reference_execution"]["accelerate"]}
 
-def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,reference_mode="resident",calibration_dirs=None):
+def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,reference_mode="resident",calibration_dirs=None,over_vram_checkpoint=None):
     reports=[];data=[]
     for path in dirs:
         a,b=load_arm(path);reports.append(a);data.append(b)
@@ -204,6 +204,13 @@ def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,referen
         identity=ident,verified_hf_implementation=hf_provenance,reference_execution=reference,reference_calibration=calibration,entry_identity=assembled[0] if assembled else None,
         practical_status="PRACTICAL_PASS" if result["practical"] else "PRACTICAL_FAIL",
         strict_status="STRICT_PASS_THIS_PANEL" if result["strict"] else "STRICT_FAIL")
+    result["over_vram_qualification"]={"status":"NOT_RUN","claim":False}
+    if over_vram_checkpoint is not None:
+        from .over_vram_qualification import weight_inventory,assess
+        demand(reference_mode==OFFLOAD and calibration is not None,"over-VRAM D2 requires calibrated independent weight offload")
+        inv=weight_inventory(over_vram_checkpoint,pinned=ident["checkpoint"])
+        result["over_vram_qualification"]=assess(inv,data[1].get("offload_weight_proof",{}),data[1].get("whole_card"),
+            "GPU-"+str(uuid.UUID(hex=ident["device"]["gpu_uuid"])),qualified=result["strict"] and result["practical"])
     result["runs"]=[{"arm":a["arm"],"raw_sha256":a["raw_sha256"],"run_id":a["run_id"]} for a in reports]
     result["scope"]="this case/checkout/device/checkpoint only; diagnostic instrumentation is NOT a timing benchmark"
     return result
@@ -216,16 +223,18 @@ def main(argv=None):
     from .d2_reference_execution import MODES,RESIDENT,OFFLOAD,prepare,observe,fingerprint
     p.add_argument("--reference-mode",choices=MODES,default=RESIDENT,help="HF producer or expected grade placement; no automatic fallback")
     p.add_argument("--reference-calibration",nargs=2,type=Path,metavar=("FIT_HF_RESIDENT","FIT_HF_OFFLOAD"))
+    p.add_argument("--over-vram-checkpoint",type=Path,help="grade only: independently rehash BF16 tensor payloads and require > actual NVML physical VRAM")
     p.add_argument("--sm");p.add_argument("--workspace-mib",type=int,default=128);p.add_argument("--gpu-weight-mib",type=int,default=4096)
     p.add_argument("--timeout",type=float,default=300);p.add_argument("--inputs",nargs=5,type=Path,metavar=("TEACHER","HF","SERIAL_1","SERIAL_2","HTTP_FREE"))
     a=p.parse_args(argv); case=json.loads(a.case.read_text());case_check(case);out=a.output;out.mkdir(parents=True,exist_ok=False)
     if a.reference_mode!=RESIDENT and a.arm not in ("hf","grade"):
         p.error("--reference-mode is only for hf/grade")
+    if a.over_vram_checkpoint and a.arm!="grade":p.error("--over-vram-checkpoint is grade-only")
     if a.arm=="grade":
         if not a.inputs:p.error("--inputs TEACHER HF SERIAL_1 SERIAL_2 HTTP_FREE")
         report=grade_directories(case,a.inputs,case_sha256=digest(a.case),manifest=a.manifest,reference_mode=a.reference_mode,calibration_dirs=a.reference_calibration,
-            entry_sha256=digest(a.entry_manifest) if a.entry_manifest else None);write_json(out/"report.json",report)
-        return 0 if report["strict"] and report["practical"] else 1
+            entry_sha256=digest(a.entry_manifest) if a.entry_manifest else None,over_vram_checkpoint=a.over_vram_checkpoint);write_json(out/"report.json",report)
+        return 0 if report["strict"] and report["practical"] and (not a.over_vram_checkpoint or report["over_vram_qualification"]["claim"]) else 1
     if not a.checkpoint or not a.sm or a.timeout<=0:p.error("explicit --checkpoint and --sm are required")
     from tools.serve_native_varlen_research import main as serve
     ckpt=a.checkpoint.resolve(); cfg=json.loads((ckpt/"config.json").read_text());case_check(case,cfg["vocab_size"])
@@ -258,6 +267,10 @@ def main(argv=None):
         hf=transformers.AutoModelForCausalLM.from_pretrained(ckpt,local_files_only=True,trust_remote_code=False,
             torch_dtype=torch.bfloat16,attn_implementation="sdpa",device_map=("cpu" if a.reference_mode==OFFLOAD else "cuda:0")).eval()
         demand(hf.config._attn_implementation=="sdpa" and next(hf.parameters()).dtype==torch.bfloat16,"wrong HF precision/implementation")
+        if a.reference_mode==OFFLOAD:
+            from .d3_observe import loaded_weights,card_identity
+            host_weights=loaded_weights(hf.named_parameters(remove_duplicate=False))
+            physical_card=card_identity(torch.device("cuda:0"))
         prepare(hf,a.reference_mode,"cuda:0")
         with observe(hf,a.reference_mode,"cuda:0") as ref:
             data=hf_capture(hf,case,"cuda:0",cuda=True,offloaded=a.reference_mode==OFFLOAD)
@@ -266,6 +279,7 @@ def main(argv=None):
                    transformers=str(transformers.__version__),torch=str(torch.__version__),
                    accelerate=metadata.version("accelerate") if a.reference_mode==OFFLOAD else None)
         data["reference_execution"]=ref
+        if a.reference_mode==OFFLOAD:data.update(offload_weight_proof=host_weights,whole_card=physical_card)
     else:
         from .release_d2_http import service_capture
         data=service_capture(serve,argv,case,a.arm,a.timeout)

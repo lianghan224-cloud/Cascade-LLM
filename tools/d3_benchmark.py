@@ -91,12 +91,13 @@ def main(argv=None):
             s.add_argument("--repeat-id",required=True)
         else:s.add_argument("--repeats",type=int,default=3);s.add_argument("--historical",type=Path)
     sc=subs.add_parser("score");sc.add_argument("receipts",type=Path,nargs="+");sc.add_argument("--historical",type=Path)
+    sc.add_argument("--over-vram-checkpoint",type=Path,help="Offline BF16 tensor payload and physical card size qualification")
     sc.add_argument("--output",required=True,type=Path);sc.add_argument("--external",type=Path)
     a=p.parse_args(argv)
     if a.action=="score":
         try:
             records=[read(f) for f in a.receipts]
-            r=score(records)
+            r=score(records,over_vram_checkpoint=a.over_vram_checkpoint)
             if a.external:
                 from .d3_external_score import compare
                 r["external"]=compare(records,read(a.external))
@@ -107,7 +108,7 @@ def main(argv=None):
                 raw=read(path);t=raw.get("trial",{});r["observed"].append({"file":path.name,"trial_status":raw.get("status"),
                     "requested":t.get("requested"),"completed":t.get("completed"),"completion_rate":t.get("completion_rate"),
                     "error":raw.get("error")})
-        save(a.output,r);return int("reason" in r)
+        save(a.output,r);return int("reason" in r or (a.over_vram_checkpoint is not None and not r.get("over_vram_qualification",{}).get("claim")))
     cfg=read(a.manifest);spec=read(a.workload);workload(spec);wire_sha256=hashlib.sha256(Path(a.workload).read_bytes()).hexdigest()
     if cfg.get("profile")!="cpu_dense_reference" and not a.allow_cuda:
         p.error("non-CPU profile is disabled without --allow-cuda")

@@ -98,3 +98,13 @@ python -m tools.d3_benchmark suite --manifest "$ENTRY" --workload "$D3_WORKLOAD"
 Join the requested matched external baseline separately with tools.d3_external /
 tools.d3_external_score. Without independently verified real-card over-VRAM
 raw runs and numerical evidence, release acceptance remains outstanding.
+
+### 超物理显存专项（不可由小模型结果代替）
+D2 使用已校准的 `cpu_weight_offload` HF，再给原 grade 命令附加
+`--over-vram-checkpoint "$CKPT"`；D3 在独立的 `score` 子命令附加同一参数。
+两者均在评分端流式重读冻结 safetensors 索引、每个分片和每个 BF16 张量区间，
+以内容 SHA、dtype、shape 的多重集合对照**实际加载的去别名权重**，再与该 UUID 的
+NVML 整卡字节数作严格大于比较，不使用磁盘占用、压缩包、预留预算或显存峰值。
+本专项不支持的权重布局或精度拒绝，不推断。D2 同时要求 strict 和 practical；
+D3 同时要求真实批宽及完整资源证据，速度提升仍是独立结论。不带参数默认
+`NOT_RUN`，CPU 不能写成绩。当前未运行任何 GPU 或真正超显存实验。

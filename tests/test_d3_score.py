@@ -24,6 +24,44 @@ def fixtures():
     return rec
 
 class D3Contracts(unittest.TestCase):
+    def test_over_vram_gate_independent_payloads_and_physical_capacity(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from hashlib import sha256
+        from safetensors.torch import save_file
+        from tools.over_vram_qualification import weight_inventory,assess
+        from layer_streaming.benchmarking import BenchmarkCheckpointIdentity
+        import json
+        with TemporaryDirectory() as t:
+            root=Path(t);x=torch.zeros([768,1024],dtype=torch.bfloat16)
+            (root/"config.json").write_text('{"model_type":"llama"}')
+            shard="part.safetensors";save_file({"weight":x},str(root/shard))
+            (root/"model.safetensors.index.json").write_text(json.dumps({"weight_map":{"weight":shard}}))
+            pinned={f.name:sha256(f.read_bytes()).hexdigest() for f in root.iterdir()}
+            w=BenchmarkCheckpointIdentity.capture(root)
+            e={"weights_sha256":w.weights_sha256,"model_config_sha256":w.model_config_sha256}
+            inv=weight_inventory(root,pinned=pinned,entry=e)
+            actual=loaded_weights([("we",x),("alias",x)])
+            uid="GPU-11111111-1234-4321-8234-123456789abc"
+            card=dict(uuid=uid,physical_vram_bytes=1<<20,nvidia_smi_mib=1,
+                physical_source="NVML whole device total bytes; UUID cross-checked with nvidia-smi")
+            # Parser-only simulated capacity; never GPU evidence or an emitted graded run.
+            self.assertTrue(assess(inv,actual,card,uid,qualified=True)["claim"])
+            self.assertFalse(assess(inv,actual,card,uid,qualified=False)["claim"])
+            for cap in (inv["payload_bytes"],2<<20):
+                self.assertFalse(assess(inv,actual,{**card,"physical_vram_bytes":cap,"nvidia_smi_mib":2},uid,qualified=True)["claim"])
+            for change in ({"unique_weight_bytes":2<<20},{"unique_payload_multiset_sha256":"0"*64},
+                           {"method":"file_size"},{"dtype_bytes":{"torch.float16":inv["payload_bytes"]}}):
+                with self.assertRaisesRegex(ValueError,"loaded tensor"):
+                    assess(inv,{**actual,**change},card,uid,qualified=True)
+            for change in ({"uuid":"other"},{"physical_source":"budget"},{"nvidia_smi_mib":9}):
+                with self.assertRaisesRegex(ValueError,"whole-card"):assess(inv,actual,{**card,**change},uid,qualified=True)
+            with self.assertRaisesRegex(ValueError,"frozen"):weight_inventory(root,pinned={})
+            with self.assertRaisesRegex(ValueError,"actual D3"):weight_inventory(root,entry={**e,"weights_sha256":"0"*64})
+            with self.assertRaisesRegex(ValueError,"actual hardware"):score(fixtures(),over_vram_checkpoint=root)
+            # Same size/shape but changed checkpoint must not bind the previous experiment.
+            save_file({"weight":x+1},str(root/shard))
+            with self.assertRaisesRegex(ValueError,"SHA"):weight_inventory(root,pinned=pinned)
     def test_real_tensors_exclude_padding_deduplicate_alias(self):
         x=torch.arange(12,dtype=torch.float32)
         wt=loaded_weights([("tied",x[:3]),("other",x[8:]),("in",x[:3])])
