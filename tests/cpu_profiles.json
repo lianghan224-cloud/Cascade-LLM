@@ -46,7 +46,10 @@
       "test_hc_transfer_ownership",
       "test_hc_tier_generation",
       "test_hc_cross_state",
-      "test_hc_expert_ticket"
+      "test_hc_expert_ticket",
+      "test_d2_reference_placement",
+      "test_generic_separate_panel",
+      "test_deployment_manifest_preflight"
     ],
     "dense_fake": [
       "test_dense_decode_execution",
@@ -560,7 +563,8 @@
         "AcceptanceMatrix.test_fixed_panel_and_separate_visible_and_reservation",
         "AcceptanceMatrix.test_scope_rejects_not_silently_shrinks",
         "AcceptanceMatrix.test_fa2_scope_and_no_allocation_before_operator_validation",
-        "AcceptanceMatrix.test_three_geometry_classes_and_direct_fa2_separate_scope"
+        "AcceptanceMatrix.test_three_geometry_classes_and_direct_fa2_separate_scope",
+        "AcceptanceMatrix.test_capability_widths_keep_primary_rows_and_record_overflow"
       ],
       "test_accept_cutlass_linear_cpu": [
         "CutlassCPU.test_identity_is_one_artifact_not_unions",
@@ -611,7 +615,11 @@
         "D3Contracts.test_score_refuses_cuda_label_without_card_or_real_entry",
         "D3Contracts.test_d3_binds_inputs_by_http_owner_and_requires_all_phases",
         "D3Contracts.test_diagnostic_prefill_requires_per_row_sdpa_operators",
-        "D3Contracts.test_external_each_trial_has_its_own_two_warmups"
+        "D3Contracts.test_external_each_trial_has_its_own_two_warmups",
+        "D3Contracts.test_over_vram_gate_independent_payloads_and_physical_capacity",
+        "D3Contracts.test_missing_operator_evidence_never_uses_width_of_other_observations",
+        "D3Contracts.test_link_not_run_on_cpu_or_timing_and_no_payload_byte_inference",
+        "D3Contracts.test_layer_attributed_cpu_aten_sdpa_operands_not_hardware"
       ],
       "test_release_d2": [
         "ReleaseD2.test_real_cpu_all_rows_hf_forced_and_separate_free",
