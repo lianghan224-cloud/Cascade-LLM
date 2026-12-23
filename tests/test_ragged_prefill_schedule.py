@@ -25,7 +25,7 @@ class RaggedPrefillSchedule(unittest.TestCase):
 
     def model(self,kv,p,*,active=6,n=4,chunk=11,max_tokens=13,max_reqs=3,ctx=96):
         from transformers import LlamaConfig,LlamaForCausalLM
-        torch.manual_seed(47)
+        torch.manual_seed(getattr(self,"fixture_weight_seed",47))
         c=LlamaConfig(hidden_size=16,intermediate_size=32,num_attention_heads=4,num_key_value_heads=2,
                       num_hidden_layers=kv.layer_count,vocab_size=64,max_position_embeddings=96,torch_dtype="bfloat16")
         hf=LlamaForCausalLM(c).to(torch.bfloat16).eval()
@@ -43,6 +43,19 @@ class RaggedPrefillSchedule(unittest.TestCase):
         self._run_tiny_e2e()
 
     def _run_tiny_e2e(self):
+        # Frozen HF checks remain mandatory for every original test caller.
+        result = self._collect_tiny_e2e()
+        for item in result.values():
+            lookup = item["hf"]; prompt=item["prompt"]; generated=item["generated"]
+            for pos,row in item["rows"]:
+                expected=lookup[pos]
+                torch.testing.assert_close(row,expected,atol=.05,rtol=.05)
+                self.assertEqual(int(row.argmax()),int(expected.argmax()))
+            self.assertEqual(list(generated),[int(lookup[len(prompt)-1+j].argmax()) for j in range(len(generated))])
+        return result
+
+    def _collect_tiny_e2e(self):
+        # Diagnostics capture all rows, including counterexamples, for independent grading.
         with make(dtype=torch.bfloat16,layers=2,d=4,hot=5,logical=36) as kv:
             p=TieredDenseRaggedPlan("cpu",7,96,19,17,4<<20,allow_ragged_prefill=True)
             hf,e,rt,s,b=self.model(kv,p)
@@ -50,7 +63,7 @@ class RaggedPrefillSchedule(unittest.TestCase):
             self.assertEqual(s._schedule.capability.phase_routes,(("prefill",kv._tier_streaming_attention.name),("decode",kv._tier_streaming_attention.name)))
             self.assertEqual(s.max_active,6);self.assertEqual(s.max_work_item_requests,3)
             self.assertEqual(s.max_work_item_tokens,13)
-            prompts={i:tuple(((j*3+i)%61+1) for j in range(n)) for i,n in [(1,23),(2,17),(3,1),(4,32),(5,20),(6,2)]}
+            prompts={i:tuple(((j*3+i+getattr(self,"fixture_token_offset",0))%61+1) for j in range(n)) for i,n in [(1,23),(2,17),(3,1),(4,32),(5,20),(6,2)]}
             sampler=SamplingConfig(top_k=3,max_new_tokens=5)
             for rid in (1,2,3,4):s.submit(rid,prompts[rid],sampler)
             events=[];actual={rid:[] for rid in prompts};slot={}
@@ -80,11 +93,6 @@ class RaggedPrefillSchedule(unittest.TestCase):
                 with torch.inference_mode():
                     lookup=hf(torch.tensor([prompt+tuple(r.generated[:-1])])).logits[0].float()
                 result[rid]={"prompt":prompt,"generated":tuple(r.generated),"rows":actual[rid],"hf":lookup}
-                for pos,row in actual[rid]:
-                    expected=lookup[pos]
-                    torch.testing.assert_close(row,expected,atol=.05,rtol=.05)
-                    self.assertEqual(int(row.argmax()),int(expected.argmax()))
-                self.assertEqual(r.generated,[int(lookup[len(prompt)-1+j].argmax()) for j in range(len(r.generated))])
             self.assertEqual(rt.calls,len(events))
             self.assertTrue(any(ph=="prefill" and len(ids)>1 and len(set(qs))>1 for ph,ids,qs,st in events),events)
             self.assertTrue(any(ph=="prefill" and any(a>0 for a in st) for ph,ids,qs,st in events))

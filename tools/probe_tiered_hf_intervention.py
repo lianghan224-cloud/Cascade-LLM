@@ -1,6 +1,7 @@
 """Bounded tiny CPU investigation. Replacing attention here is an intervention, never a service backend."""
 from dataclasses import replace
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -10,8 +11,16 @@ from layer_streaming.kv.runtime import PagedKVRuntime
 from tests.test_ragged_prefill_schedule import RaggedPrefillSchedule
 
 
-def arm(replace_math, match_fixture_rope=False):
+def arm(replace_math, match_fixture_rope=False, *, bounded_pv=False, fixture=(47,0), raw_file=None):
     case=RaggedPrefillSchedule()
+    case.fixture_weight_seed, case.fixture_token_offset = fixture
+    if bounded_pv:
+        if replace_math:
+            raise ValueError("the bounded candidate must never substitute SDPA outputs")
+        base_model = case.model
+        def build(kv,plan,**kw):
+            return base_model(kv,replace(plan,pv_weight_rounding="bf16_exp"),**kw)
+        case.model = build
     original_append=PagedKVRuntime.append; original_attend=PagedKVRuntime.attend
     buffers={}; attention=[]; saved_qkv={}; hf_calls=[]
     hf_proj=[]; candidate_proj={}
@@ -19,6 +28,7 @@ def arm(replace_math, match_fixture_rope=False):
     from layer_streaming.llama31 import Llama31DecodeExecutor
     old_forward=LlamaForCausalLM.forward; old_linear=Llama31DecodeExecutor._linear
     rotary_buffers = {}
+    weight_digest = []
     original_build = Llama31DecodeExecutor._build_rotary_embedding
     def rotary_record(module):
         return dict(dtype=str(module.inv_freq.dtype), values=module.inv_freq.detach().cpu().float().tolist())
@@ -32,6 +42,12 @@ def arm(replace_math, match_fixture_rope=False):
         return module
     def traced_hf(net,*args,**kw):
         rotary_buffers["hf"] = rotary_record(net.model.rotary_emb)
+        if not weight_digest:
+            digest=hashlib.sha256()
+            for name,tensor in sorted(net.state_dict().items()):
+                digest.update(name.encode()+b"\0")
+                digest.update(tensor.detach().contiguous().view(torch.uint8).numpy().tobytes())
+            weight_digest.append(digest.hexdigest())
         row={};handles=[]
         mods=net.model.layers[0]
         for name,mod in (("embedding",net.model.embed_tokens),("normalized",mods.input_layernorm),
@@ -69,6 +85,11 @@ def arm(replace_math, match_fixture_rope=False):
         return slots
     def attend(runtime,states,layer,query,lengths,*args,**kwargs):
         result=original_attend(runtime,states,layer,query,lengths,*args,**kwargs)
+        if bounded_pv:
+            m=result.provider_metrics
+            if not (m["pv_weight_rounding"]=="bf16_exp" and m["resident_working_set_pages"]==1
+                    and m["streaming_passes"]==2 and not m["full_kv_workspace"] and not m["full_score_matrix"]):
+                raise AssertionError("bounded candidate used an unexpected route")
         output=result.output.clone();start=0
         for st,size in zip(states,lengths):
             track=buffers[id(st),layer];track[0].append(query[start:start+size].detach().clone())
@@ -88,7 +109,7 @@ def arm(replace_math, match_fixture_rope=False):
         return replace(result,output=output)
     try:
         with patch.object(Llama31DecodeExecutor,"_build_rotary_embedding",build_rotary),patch.object(PagedKVRuntime,"append",append),patch.object(PagedKVRuntime,"attend",attend),patch.object(F,"scaled_dot_product_attention",hf_sdpa),patch.object(LlamaForCausalLM,"forward",traced_hf),patch.object(Llama31DecodeExecutor,"_linear",traced_linear),torch.no_grad():
-            full=case._run_tiny_e2e()
+            full=case._collect_tiny_e2e()
         # Held-out HF runs the entire owner trajectory, ordinary (non-candidate) forward.
         # Look up by unique length, not assumed execution order; exactly two attention layers per owner.
         lengths={len(d["prompt"])+len(d["generated"])-1:rid for rid,d in full.items()}
@@ -108,29 +129,47 @@ def arm(replace_math, match_fixture_rope=False):
                     raise ValueError("HF/candidate operand geometry mismatch")
                 first_inputs.append(dict(owner=rid,layer=0,operand=label,elements=have.numel(),
                           unequal=(have!=want).sum().item(),max_abs=(have.float()-want.float()).abs().max().item()))
-        rows=[]
+        rows=[]; raw_actual=[]; raw_expected=[]
         for i,data in full.items():
             for pos,logits in data["rows"]:
                 expected=data["hf"][pos]
-                rows.append(dict(owner=i,pos=pos,torch10=torch.equal(logits.topk(10).indices,expected.topk(10).indices),
+                if raw_file is not None:
+                    raw_actual.append(logits);raw_expected.append(expected)
+                prefix=(data["prompt"] + data["generated"][:-1])[:pos+1]
+                rows.append(dict(owner=i,pos=pos,input_ids=prefix,torch10=torch.equal(logits.topk(10).indices,expected.topk(10).indices),
                     stable10=torch.equal(logits.argsort(descending=True,stable=True)[:10],expected.argsort(descending=True,stable=True)[:10]),
                     allclose=bool(torch.allclose(logits,expected,atol=.05,rtol=.05)),greedy=int(logits.argmax())==int(expected.argmax()),
                     bitwise=torch.equal(logits,expected),max_abs=(logits-expected).abs().max().item()))
-        return dict(replace_math=replace_math, match_fixture_rope=match_fixture_rope, rotary_buffers=rotary_buffers, torch=str(torch.__version__),rows=rows,independent_first_layer_inputs=first_inputs,same_operands=attention)
+        if raw_file is not None:
+            from safetensors.torch import save_file
+            if raw_file.exists():raise FileExistsError(raw_file)
+            save_file(dict(actual=torch.stack(raw_actual),hf=torch.stack(raw_expected),
+                      owner_position=torch.tensor([(a["owner"],a["pos"]) for a in rows])),raw_file)
+        return dict(fixture=fixture,weights_sha256=weight_digest[0],replace_math=replace_math, match_fixture_rope=match_fixture_rope, bounded_pv=bounded_pv, rotary_buffers=rotary_buffers, torch=str(torch.__version__),rows=rows,independent_first_layer_inputs=first_inputs,same_operands=attention)
     finally:case.doCleanups()
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--out",type=Path,required=True);a=p.parse_args()
+    p.add_argument("--out",type=Path,required=True)
+    p.add_argument("--bounded-pv",action="store_true",help="add two actual one-page research arms, no SDPA substitution")
+    p.add_argument("--held-out-panels",action="store_true",help="include different tiny weights and token IDs, actual leaves only")
+    p.add_argument("--raw-dir",type=Path,help="create a new directory for full per-owner logits and references")
+    a=p.parse_args()
     import os
     if os.environ.get("CUDA_VISIBLE_DEVICES")!="-1":p.error("CPU-only diagnostic")
     torch.cuda.is_available=lambda:False; torch.cuda.device_count=lambda:0
     def forbid(*args,**kw):raise RuntimeError("GPU initialization forbidden")
     torch.cuda._lazy_init=forbid
     torch.set_num_threads(1)
-    result=[arm(replace_math, match_fixture_rope) for match_fixture_rope in (False, True)
-            for replace_math in (False, True)]
+    arms=[(x,y,False,(47,0)) for y in (False,True) for x in (False,True)]
+    if a.bounded_pv:
+        arms.extend((False,y,True,(47,0)) for y in (False,True))
+    if a.held_out_panels:
+        arms.extend((False,False,pv,fixture) for fixture in ((443,7),(809,19)) for pv in (False,True))
+    if a.raw_dir is not None:a.raw_dir.mkdir(exist_ok=False)
+    result=[arm(x,y,bounded_pv=pv,fixture=fixture,raw_file=a.raw_dir/f"arm-{i:02}.safetensors" if a.raw_dir is not None else None)
+            for i,(x,y,pv,fixture) in enumerate(arms)]
     with a.out.open("x") as fp:json.dump(result,fp,indent=2)
 
 if __name__=="__main__":main()

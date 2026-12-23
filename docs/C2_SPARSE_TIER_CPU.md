@@ -100,3 +100,53 @@ full-vocabulary differences. This does not prove either leaf wrong vs real
 arithmetic or justify replacing bounded streaming by dense SDPA. Neither the
 strict baseline failure nor this fixture-specific attribution may be lifted to
 other models, RoPE variants, loaders, GPUs, or production acceptance.
+
+### Bounded follow-up: explicit BF16-PV rounding (private CPU experiment)
+
+The default is unchanged. Only a directly constructed and bound dense CPU/BF16
+research plan may set `pv_weight_rounding="bf16_exp"`; it is not a public CLI
+or JSON selector, sparse mode, hardware implementation, or production profile.
+The plan and per-call receipt name the option. Pass 1 still reads one page at
+a time for the global maximum. Pass 2 adds full FP32 exp weights to the FP32
+denominator, rounds the **unnormalized weights for PV only** once to BF16,
+re-expands them and accumulates products in FP32. This does not replace the
+RoPE buffer, query positions, page mapping or working set by an HF copy.
+A two-token closed-form regression distinguishes the option from both the
+original method and rounding the denominator.
+
+Explicit tensor budget adds at most 6 × maximum owner query length × query heads
+× page size bytes for the two conversions on a single score tile. There are
+two extra scalar conversions per weight, no third traversal or host transfer.
+Existing two passes may evict and reload cold pages. In the 30 paired CPU
+scenarios observed visits and migrate-in/out payloads were identical in every
+pair; at maximum the operation visited 514 pages counting both passes.
+No allocator peak, hardware PCIe bytes, TTFT or speed claim.
+
+On Torch 2.4.1 CPU, Transformers 4.45.2, three tiny independently initialized
+Llama panels each have 33 full-vocabulary output positions vs independent HF.
+Torch/stable Top-10 mismatch counts (default → option) are 4/6 → 0/0, 3/3 →
+0/0, 4/2 → 0/0. Greedy 98/99 → 99/99. Both modes pass .05/.05 on all 99
+rows. The option is bitwise equal on 97/99, not 99/99. Each arm is graded only
+against HF on its own actual prefix. In the third panel the original diverges
+once in greedy; one cross-arm logit row has a different prefix and is not
+evidence for a same-input comparison. Original failures remain failures.
+
+Independent operator holdout: 30 pairs (two seeds, MHA/GQA/MQA, page-16
+boundary, 63/65, 511/513, 1023/1025 and 2047/2051, each with an additional
+Decode token). Every result is attention over actual one-page tier waves with
+cold page movement, not a full-KV invocation. Only the controls use full
+FP64 or PyTorch SDPA; observed control leaf for all 120 owner/phase comparisons
+was `aten._scaled_dot_product_flash_attention_for_cpu`. Both arithmetic options
+passed .05/.05 vs independent FP64 and the tighter separate LSE regression.
+Default vs SDPA: 9,861/26,000 elements non-bitwise (max abs 0.0078125).
+Option: 2,687/26,000 non-bitwise over 49/120 owner/phase comparisons (max abs
+0.0009765625). At context 511, MQA(8,1,32) seed 812, Prefill: 6/768 unequal.
+Max abs vs FP64 was 0.00389637 default, 0.00448455 option. This is a partial
+CPU Flash numerical compatibility choice, not improved mathematical accuracy
+or a universal HF match. No full-size model or GPU was run, and no GPU path
+is enabled for this new choice. Public or overall strict qualification is not
+granted. No claim that a universally matching bounded algorithm is impossible.
+
+    python tools/probe_tiered_hf_intervention.py --bounded-pv --held-out-panels --raw-dir /tmp/c2-hf-logits-new --out /tmp/c2-ten-arm-new.json
+    python tools/probe_tiered_bf16_pv_holdout.py --out /tmp/c2-operator-holdout-new.jsonl
+    python tools/run_cpu_file.py test_tiered_bf16_pv_research --out /tmp/c2-bf16-cpu-new

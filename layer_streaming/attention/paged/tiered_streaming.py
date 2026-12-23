@@ -109,11 +109,13 @@ class TieredStreamingExactAttention:
             for r in range(len(owners)):
                 a,z=qptr[r:r+2];lo,hi=pptr[r:r+2]
                 row=self._execute_fp32(request,lambda i,lo=lo:page_loader(lo+i),metadata[lo:hi],
-                                       query_span=slice(a,z),count=hi-lo)
+                                       query_span=slice(a,z),count=hi-lo,
+                                       pv_weight_rounding=scope.plan.pv_weight_rounding)
                 output[a:z].copy_(row.output)
                 if lse is not None:lse[a:z].copy_(row.logsumexp)
                 del row
         return PagedAttentionOutput(output,lse,dict(provider=self.name,actual_attention_provider=self.name,
+            **({"pv_weight_rounding": scope.plan.pv_weight_rounding} if scope.plan.pv_weight_rounding != "fp32" else {}),
             phase="tiered_streaming",native_tick=(request.selected_pages.selection_name+"_two_pass" if scope.is_sparse else "tiered_dense_ragged_two_pass"),attention_batch_size=len(ids),
             request_ids=ids,query_tokens=lengths,page_counts=counts,streamed_page_visits=2*len(entries),
             workspace_bytes=workspace,workspace_is_estimate=True,
@@ -122,7 +124,8 @@ class TieredStreamingExactAttention:
             resident_working_set_pages=1,streaming_passes=2,selection_exact=request.selected_pages.exact,
             selection=request.selected_pages.selection_name, selected_request_pages=request.selected_pages.metadata.get("request_pages")))
 
-    def _execute_fp32(self, request, page_loader, page_metadata, *, query_span=None,count=None):
+    def _execute_fp32(self, request, page_loader, page_metadata, *, query_span=None,count=None,
+                      pv_weight_rounding="fp32"):
         batch = request.batch_view
         page_count = int(request.flat_block_table.numel()) if count is None else count
         if page_count <= 0:
@@ -203,6 +206,10 @@ class TieredStreamingExactAttention:
                     groups, dim=0
                 )
                 denominator.add_(weights.sum(dim=-1))
+                if pv_weight_rounding == "bf16_exp":
+                    # FP32 denominator is untouched. Round only this tile,
+                    # then perform each PV product / accumulation in FP32.
+                    weights = weights.to(torch.bfloat16).float()
                 numerator.add_(torch.einsum("qht,htd->qhd", weights, values))
 
         output = (numerator / denominator.unsqueeze(-1)).to(

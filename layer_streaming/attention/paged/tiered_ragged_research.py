@@ -24,6 +24,9 @@ class TieredDenseRaggedPlan:
     max_prefill_tokens: int
     workspace_bytes: int
     allow_ragged_prefill: bool = False
+    # Opt-in CPU/BF16 exact-selection research: round unnormalized FP32 exp
+    # weights only for PV. This is an arithmetic choice, not a Flash provider.
+    pv_weight_rounding: str = "fp32"
 
     def bind(self,runtime):
         return self._bind(runtime, None)
@@ -43,6 +46,11 @@ class TieredDenseRaggedPlan:
             raise ValueError("exact Active Tier runtime and research scope required")
         controls=(self.max_batch_requests,self.max_context_tokens,self.max_work_item_tokens,
                   self.max_prefill_tokens,self.workspace_bytes)
+        if self.pv_weight_rounding not in ("fp32", "bf16_exp"):
+            raise ValueError("unsupported Tiered PV weight rounding")
+        if self.pv_weight_rounding == "bf16_exp" and (
+                strategy is not None or runtime.device.type != "cpu" or runtime.dtype != torch.bfloat16):
+            raise KVUnsupportedError("bf16_exp is CPU/BF16 dense-selection research only")
         if (type(self.allow_ragged_prefill) is not bool or any(type(x) is not int or x<=0 for x in controls)
                 or self.max_context_tokens<2 or self.max_prefill_tokens>self.max_context_tokens
                 or (not self.allow_ragged_prefill and self.max_work_item_tokens<max(self.max_batch_requests,self.max_prefill_tokens))):
@@ -257,6 +265,9 @@ class _Scope:
     def require_workspace(self,lengths,lse):
         r=self.runtime
         size=workspace_bound(lengths,r.num_query_heads,r.num_kv_heads,r.head_dim,r.page_size,r.dtype.itemsize,lse)
+        if self.plan.pv_weight_rounding == "bf16_exp":
+            # At most one page tile, BF16 cast (2B) plus re-expansion (4B).
+            size += 6 * max(lengths) * r.num_query_heads * r.page_size
         if size>self.plan.workspace_bytes: raise KVCapacityError("ragged attention workspace exceeded")
         return size
 
@@ -355,6 +366,7 @@ class TieredServiceBinding:
                 "decode_width": (1, p.max_batch_requests), "max_context": p.max_context_tokens,
                 "workspace_budget_bytes": p.workspace_bytes,
                 "workspace_status": "explicit_tensor_estimate_not_allocator_peak", "production": False,
+                **({"pv_weight_rounding": p.pv_weight_rounding} if p.pv_weight_rounding != "fp32" else {}),
                 "prefill_mode": "ragged_chunks" if p.allow_ragged_prefill else "full_singleton",
                 "max_work_item_tokens": p.max_work_item_tokens,
                 "writable_pages_per_step": r.store.gpu_capacity_pages-1}
