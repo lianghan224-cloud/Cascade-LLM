@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import torch
 
 from .cross_node import ActivationMessage, CrossNodeEdge
+from .batch_schedule import WorkItemMeta
 from .kv.ragged_api import RaggedBatchKVCache
 from .parallel_topology import (
     LocalLayerKVCache, pack_pipeline_handoff, receive_pipeline_handoff,
@@ -37,12 +38,36 @@ def _failure(transport, edge, step):
                                             device=transport.device)))
 
 
+_WORK_ABI = 1
+_PHASE_TO_WIRE = {"prefill": 1, "decode": 2}
+
+
+def _bind_received_work(descriptor, ids, lengths, positions, owners, epochs, phase_word):
+    """Validate the scheduler's intent against *this* rank before touching KV."""
+    phase = {1: "prefill", 2: "decode"}.get(phase_word)
+    if (phase is None or descriptor is None or descriptor.request_ids != ids
+            or descriptor.payload.dtype != torch.long
+            or descriptor.payload.shape != (len(ids),3)):
+        raise ValueError("invalid PP work-item phase/descriptor")
+    meta = WorkItemMeta.capture(phase, owners, lengths)
+    if meta.request_ids != ids or len(positions) != len(ids) or not set(ids) <= set(epochs):
+        raise ValueError("PP work-item local ownership mismatch")
+    expected = tuple((epochs[i], start, n) for i,start,n in zip(ids,meta.starts,lengths))
+    actual = tuple(map(tuple,descriptor.payload.tolist()))
+    if actual != expected or any(not torch.equal(pos,torch.arange(start,start+n,device=pos.device))
+                                 for pos,start,n in zip(positions,meta.starts,lengths)):
+        raise ValueError("PP work-item owner generation, length or position changed")
+    return meta
+
+
 class PipelineBatchRuntime:
     """Rank-zero scheduler hooks; each work item visits every rank once."""
 
+    requires_explicit_phase = True
+
     def __init__(self, transport, controls, acks, forwards, result, rank, plan,
                  executor, weights, kv_runtime, *, streaming_runtime=None,
-                 control_store=None):
+                 control_store=None, topology=None):
         if rank.rank != 0 or kv_runtime.device != transport.device:
             raise ValueError("PP coordinator requires rank zero and matching KV device")
         self.transport = transport
@@ -52,6 +77,15 @@ class PipelineBatchRuntime:
         self.result = result
         self.rank = rank
         self.plan = plan
+        self.topology = tuple(topology or ())
+        if self.topology:
+            spans = tuple((r.layer_start,r.layer_stop) for r in self.topology)
+            if (tuple(r.rank for r in self.topology) != tuple(range(len(controls)+1))
+                    or rank != self.topology[0] or spans[0][0] != 0
+                    or spans[-1][1] != plan.geometry.num_hidden_layers
+                    or any(a >= b for a,b in spans)
+                    or any(left[1] != right[0] for left,right in zip(spans,spans[1:]))):
+                raise ValueError("invalid PP rank/layer partition")
         self.executor = executor
         self.weights = weights
         self.kv_runtime = kv_runtime
@@ -62,16 +96,17 @@ class PipelineBatchRuntime:
             plan.geometry.hidden_size * 4, 8,
         )
         self.max_work_item_requests = min(transport.max_request_ids,
-                                          transport.max_payload_bytes // 8)
+                                          transport.max_payload_bytes // 24)
         if min(self.max_work_item_tokens, self.max_work_item_requests) < 1:
             raise ValueError("PP activation budget cannot fit one token and request ID")
         self.step_number = 0
+        self._owner_epochs = {}
         self.closed = False
         self.closing = False
         self.quarantined = False
         self.close_error = None
 
-    def _command(self, opcode, request_id=0, capacity=0):
+    def _command(self, opcode, request_id=0, capacity=0, *, descriptor=None):
         if self.closed or self.close_error is not None or (self.closing and opcode!=4):
             raise RuntimeError("PP runtime no longer accepts commands")
         if self.quarantined and opcode not in (2,4):
@@ -84,9 +119,16 @@ class PipelineBatchRuntime:
             if self.control_store is not None:
                 self.control_store.set("cascade:command:{}:{}".format(edge.target_rank, step),
                                        "ready")
-            payload = torch.tensor([[opcode, step, request_id, capacity]],
+            header = [opcode, step, request_id, capacity]
+            if descriptor is not None:
+                target = self.topology[edge.target_rank]
+                header.extend((target.rank,target.layer_start,target.layer_stop))
+            payload = torch.tensor([header],
                                    dtype=torch.long, device=self.device)
             self.transport.send(edge, _frame(self.transport, edge, 0, (0,), payload))
+            if descriptor is not None:
+                ids, rows = descriptor
+                self.transport.send(edge, _frame(self.transport, edge, step, ids, rows))
         return step
 
     def _acks(self, step):
@@ -101,6 +143,8 @@ class PipelineBatchRuntime:
             raise RuntimeError("PP rank command failed: {}".format(failures))
 
     def admit_request(self, request_id, capacity):
+        if request_id in self._owner_epochs:
+            raise ValueError("duplicate PP coordinator owner")
         step = self._command(1, request_id, capacity)
         try:
             self._acks(step)
@@ -108,16 +152,18 @@ class PipelineBatchRuntime:
             # A failed admission may have succeeded on earlier ranks.
             self.release_request(request_id)
             raise
+        self._owner_epochs[request_id] = step
 
     def release_request(self, request_id):
         step = self._command(2, request_id)
         self._acks(step)
+        self._owner_epochs.pop(request_id,None)
 
     def run_batch_work_item(self, executor, request_ids, tokens, positions):
         request_ids = tuple(request_ids)
         lengths = tuple(len(item) for item in tokens)
         if (not request_ids or len(set(request_ids)) != len(request_ids)
-                or len(request_ids) > self.transport.max_request_ids
+                or len(request_ids) > self.max_work_item_requests
                 or len(tokens) != len(request_ids)
                 or len(positions) != len(request_ids)
                 or any(len(token) != len(position) or not token
@@ -133,7 +179,18 @@ class PipelineBatchRuntime:
         flat_tokens = [token for item in tokens for token in item]
         flat_positions = [position for item in positions for position in item]
         endpoints = [sum(lengths[:index + 1]) - 1 for index in range(len(lengths))]
-        step = self._command(3)
+        meta = getattr(executor.kv_cache, "work_item_meta", None)
+        if not self.topology:
+            raise ValueError("PP work item requires a validated layer partition")
+        if type(meta) is not WorkItemMeta or meta.request_ids != request_ids or meta.query_lengths != lengths:
+            raise ValueError("PP requires an explicit matching scheduler work item")
+        meta.check_live(owners)
+        meta.check_positions(positions)
+        if any(i not in self._owner_epochs for i in request_ids):
+            raise ValueError("PP owner has not been admitted")
+        rows = torch.tensor([(self._owner_epochs[i],start,n) for i,start,n in zip(request_ids,meta.starts,lengths)],
+                            dtype=torch.long,device=self.device)
+        step = self._command(3, _PHASE_TO_WIRE[meta.phase], _WORK_ABI, descriptor=(request_ids,rows))
         original = executor.kv_cache
         executor.kv_cache = LocalLayerKVCache(original, self.rank)
         error = None
@@ -199,6 +256,7 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
     incoming = forwards[rank.rank - 1]
     outgoing = forwards[rank.rank] if rank.rank < len(forwards) else result
     states = {}
+    epochs = {}
     step_number = 0
     failures = []
     stop_step=None
@@ -209,10 +267,13 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                                  lease_seconds=idle_lease_seconds,
                                  key_prefix="cascade:command:{}:".format(rank.rank))
             command = transport.receive(control, step=0, microbatch=0)
-            if (command.request_ids != (0,) or command.payload.shape != (1, 4)
+            if (command.request_ids != (0,) or command.payload.shape not in ((1,4),(1,7))
                     or command.payload.dtype != torch.long):
                 raise ValueError("PP command frame is invalid")
-            opcode, step, request_id, capacity = (int(item) for item in command.payload[0])
+            words = command.payload[0].tolist()
+            opcode, step, request_id, capacity = words[:4]
+            if len(words) != 4 and opcode != 3:
+                raise ValueError("unexpected PP control descriptor")
             if step != step_number:
                 raise ValueError("PP command sequence changed")
             step_number += 1
@@ -226,12 +287,14 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                         if request_id in states:
                             raise ValueError("duplicate PP admission")
                         states[request_id] = kv_runtime.create_request(capacity, request_id)
+                        epochs[request_id] = step
                     else:
                         state = states.get(request_id)
                         if state is not None:
                             kv_runtime.quiesce()
                             kv_runtime.release(state)
                             del states[request_id]
+                            del epochs[request_id]
                 except Exception as error:
                     accepted = 0
                     failures.append((opcode, step, str(error)))
@@ -242,8 +305,12 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
             if opcode != 3:
                 raise ValueError("unknown PP command")
             try:
+                descriptor = (transport.receive(control, step=step, microbatch=0)
+                              if capacity == _WORK_ABI else None)
                 handoff = receive_pipeline_handoff(transport, incoming,
                                                    step=step, microbatch=0)
+                if words[4:] != [rank.rank,rank.layer_start,rank.layer_stop]:
+                    raise ValueError("PP worker rank/layer partition does not match coordinator")
                 ids = handoff.request_ids
                 if not set(ids) <= set(states):
                     raise ValueError("PP KV request is missing")
@@ -251,11 +318,10 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                 lengths = tuple(end - start for start, end in
                                 zip((-1,) + endpoints[:-1], endpoints))
                 visible = handoff.position_ids.reshape(-1).split(lengths)
-                if any(not torch.equal(pos, torch.arange(states[owner].sequence_length,
-                        states[owner].sequence_length + count, device=pos.device))
-                       for owner, pos, count in zip(ids, visible, lengths)):
-                    raise ValueError("PP packed positions differ from rank-local KV")
-                cache = RaggedBatchKVCache.legacy(kv_runtime, [states[item] for item in ids])
+                owners = [states[item] for item in ids]
+                meta = _bind_received_work(descriptor,ids,lengths,visible,owners,epochs,request_id)
+                cache = RaggedBatchKVCache(kv_runtime, owners)
+                cache.work_item_meta = meta
                 executor.kv_cache = LocalLayerKVCache(cache, rank)
                 executor.kv_cache.set_work_item(lengths)
                 state = run_rank_cpu_stage(

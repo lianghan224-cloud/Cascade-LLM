@@ -612,7 +612,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                         runtime = (PipelineBatchRuntime(
                             transport, controls, acks, forwards, backward,
                             rank, execution_plan, executor, resident, manager,
-                            control_store=control_store,
+                            control_store=control_store, topology=ranks,
                             streaming_runtime=streaming_runtime,
                         ) if args.mode != "single" else
                             streaming_runtime if streaming_runtime is not None
