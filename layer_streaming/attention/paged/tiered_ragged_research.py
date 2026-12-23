@@ -57,7 +57,7 @@ class TieredDenseRaggedPlan:
                     or runtime.policy.experimental_dense_decode or runtime.policy.reuse!=KVReusePolicy.REQUEST_ONLY
                     or (strategy is None and (runtime.policy.accuracy!=KVAccuracy.EXACT or runtime.policy.selection!=KVSelectionPolicy.DENSE))
                     or (strategy is not None and runtime.policy.accuracy!=KVAccuracy.SPARSE)):
-                raise KVUnsupportedError("requires fresh explicitly selected dense request-private tier (no fast-path or reuse)")
+                raise KVUnsupportedError("requires a fresh matching request-private tier policy (no fast-path or reuse)")
             want=TorchPagedKVKernelBackend if device.type=="cpu" else GenericCUDAPagedKVKernelBackend
             if type(runtime.kv_kernel_backend) is not want:
                 raise KVUnsupportedError("unexpected tiered KV writer")

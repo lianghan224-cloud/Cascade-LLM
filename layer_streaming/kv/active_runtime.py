@@ -86,7 +86,7 @@ class ActiveTierRuntimeMixin:
             raise ValueError("KV policy page size does not match runtime")
         if self.policy.accuracy not in {KVAccuracy.EXACT, KVAccuracy.SPARSE}:
             raise KVUnsupportedError(
-                "executable KV supports exact or RGKV sparse accuracy"
+                "executable KV supports exact or sparse accuracy"
             )
         if self.policy.storage not in {
             KVStoragePolicy.GPU,
@@ -113,7 +113,7 @@ class ActiveTierRuntimeMixin:
                 KVAccuracy.SPARSE,
             }:
                 raise KVUnsupportedError(
-                    "gpu_cpu Active Tier requires exact or RGKV sparse KV"
+                    "gpu_cpu Active Tier requires exact or sparse KV"
                 )
             if self.policy.selection not in {
                 KVSelectionPolicy.DENSE,
@@ -121,7 +121,7 @@ class ActiveTierRuntimeMixin:
                 KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
             }:
                 raise KVUnsupportedError(
-                    "gpu_cpu Active Tier requires dense or RGKV selection"
+                    "gpu_cpu Active Tier requires dense/RGKV, or explicitly bound Quest research"
                 )
             if self.policy.reuse != KVReusePolicy.REQUEST_ONLY:
                 raise KVUnsupportedError(

@@ -257,3 +257,61 @@ class RaggedSparse(unittest.TestCase):
                 for st in states:
                     runtime.release(st)
                 self.assertEqual(runtime.profile_stats()["total_pin_count"], 0)
+
+    def test_research_policy_validation_public_admission_and_runtime_report(self):
+        from layer_streaming.kv.errors import KVUnsupportedError
+        from layer_streaming.kv_policy import KVSelectionPolicy, normalize_selection
+        self.assertIs(KVSelectionPolicy.QUEST_FLAT, KVSelectionPolicy.RGKV)
+        for spelling in ("quest", "quest_flat", "quest-flat", "rgkv"):
+            self.assertIs(normalize_selection(spelling), KVSelectionPolicy.RGKV)
+        for name in ("quest_headmean_research", "rgkv_ragged_research"):
+            with self.subTest(name=name), fixture(name) as runtime:
+                if name.startswith("quest"):
+                    with self.assertRaisesRegex(NotImplementedError, "not a public execution policy"):
+                        runtime.policy.require_executable_supported()
+                    q = runtime.policy.capability()
+                    self.assertEqual(q["qualification_status"], "declared")
+                    self.assertFalse(q["public_execution_qualified"])
+                    self.assertTrue(q["private_research_scope_required"])
+                    self.assertFalse(runtime.profile_stats()["sparse_research_admission"]["scope_bound"])
+                    with self.assertRaisesRegex(KVUnsupportedError, "explicit sparse tier scope"):
+                        runtime.create_request(16)
+                    self.assertEqual(len(runtime.request_table), 0)
+                else:
+                    self.assertIs(runtime.policy.require_executable_supported(), runtime.policy)
+                    self.assertNotIn("sparse_research_admission", runtime.profile_stats())
+                scope = TieredDenseRaggedPlan("cpu", 2, 96, 35, 32, 8 << 20, True).bind_sparse(runtime, strategy=name)
+                self.assertEqual(runtime.profile_stats()["sparse_research_admission"],
+                    dict(scope_bound=True, public_execution_qualified=False, gpu_numerical_qualification="NOT_RUN"))
+                with self.assertRaisesRegex(KVUnsupportedError, "public service"):
+                    scope.bind_service(None, None, None)
+
+    def test_invalid_quest_storages_and_budgets_reject_before_allocation(self):
+        from unittest.mock import patch
+        base = dict(accuracy="sparse", selection="quest_headmean_research",
+                    storage="gpu_cpu", reuse="request_only", page_budget=2, recent_window=16)
+        for bad in ({"storage":"gpu"}, {"storage":"gpu_cpu_nvme"}, {"reuse":"session"},
+                    {"page_budget":0}, {"recent_window":0}, {"experimental_dense_decode":True}):
+            with self.subTest(bad=bad), patch("layer_streaming.kv.runtime.default_paged_registry") as registry:
+                with self.assertRaisesRegex(ValueError, "Quest research needs"):
+                    PagedKVRuntime(layer_count=1,num_query_heads=2,num_kv_heads=1,head_dim=8,
+                                   page_count=4,page_size=16,device="cpu",policy=KVPolicy(**{**base, **bad}))
+                registry.assert_not_called()
+
+    def test_public_cli_and_json_refuse_private_quest(self):
+        from contextlib import redirect_stderr
+        from pathlib import Path
+        import io, json, sys, tempfile
+        from unittest.mock import patch
+        from tools.run_llama31 import parse_args
+        with tempfile.TemporaryDirectory() as d:
+            config=Path(d)/"run.json"
+            config.write_text(json.dumps({"kv_selection":"quest_headmean_research"}))
+            for args in (["--kv-selection","quest_headmean_research"],["--config",str(config)]):
+                msg=io.StringIO()
+                with patch.object(sys,"argv",["run","--checkpoint",d]+args), redirect_stderr(msg):
+                    with self.assertRaises(SystemExit) as e:
+                        parse_args()
+                self.assertEqual(e.exception.code,2)
+                self.assertIn("invalid choice",msg.getvalue())
+                self.assertIn("quest_headmean_research",msg.getvalue())

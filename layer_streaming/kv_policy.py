@@ -217,6 +217,11 @@ class KVPolicy:
         elif self.selection == KVSelectionPolicy.DENSE:
             raise ValueError("sparse KV requires an explicit sparse index")
 
+        if self.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+            if (self.storage != KVStoragePolicy.GPU_CPU or self.reuse != KVReusePolicy.REQUEST_ONLY
+                    or self.page_budget < 1 or self.recent_window < 1 or self.experimental_dense_decode):
+                raise ValueError("Quest research needs gpu_cpu, request_only, positive page and recent "
+                                 "budgets, and no dense fast path")
         if (
             self.selection != KVSelectionPolicy.RGKV
             and self.rgkv_scorer != "cpu_reference"
@@ -283,7 +288,7 @@ class KVPolicy:
         return self
 
     def executable_support_errors(self):
-        """Return why the active paged runtime cannot execute this policy."""
+        """Return why the public paged-runtime configuration cannot execute this policy."""
 
         errors = []
         if self.accuracy not in {KVAccuracy.EXACT, KVAccuracy.SPARSE}:
@@ -295,23 +300,21 @@ class KVPolicy:
             errors.append("active NVMe KV stores are not implemented")
         if self.dtype not in {KVDataType.BF16, KVDataType.FP16}:
             errors.append("active paged KV implements BF16/FP16 storage")
-        if self.selection not in {
-            KVSelectionPolicy.DENSE,
-            KVSelectionPolicy.RGKV,
-            KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
-        }:
-            errors.append("only dense and RGKV selection are implemented")
+        if self.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+            errors.append("Quest needs a private bound sparse research scope; it is not a public execution policy")
+        elif self.selection not in {KVSelectionPolicy.DENSE, KVSelectionPolicy.RGKV}:
+            errors.append("public execution implements dense and RGKV selection only")
         if self.reuse == KVReusePolicy.PREFIX_PERSISTENT:
             errors.append("persistent prefix reuse is not implemented")
         if self.storage == KVStoragePolicy.GPU_CPU:
             if self.accuracy not in {KVAccuracy.EXACT, KVAccuracy.SPARSE}:
-                errors.append("active gpu_cpu KV requires exact or RGKV sparse accuracy")
+                errors.append("active gpu_cpu KV requires exact or sparse accuracy")
             if self.selection not in {
                 KVSelectionPolicy.DENSE,
                 KVSelectionPolicy.RGKV,
                 KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
             }:
-                errors.append("active gpu_cpu KV requires dense or RGKV selection")
+                errors.append("public gpu_cpu KV requires dense or RGKV selection")
             if self.reuse != KVReusePolicy.REQUEST_ONLY:
                 errors.append("active gpu_cpu KV requires request_only reuse")
             if self.gpu_hot_budget_bytes <= 0:
@@ -357,7 +360,7 @@ class KVPolicy:
     def capability(self):
         """Describe policy schema support without claiming kernel support."""
 
-        return {
+        result = {
             "schema_version": self.schema_version,
             "provider_abi": self.provider_abi,
             "qualification_status": self.qualification_status,
@@ -368,6 +371,10 @@ class KVPolicy:
             "reuse": tuple(item.value for item in KVReusePolicy),
             "rgkv_scorer": ("cpu_reference", "torch_tensorized"),
         }
+        if self.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+            result["private_research_scope_required"] = True
+            result["public_execution_qualified"] = False
+        return result
 
     @property
     def storage_policy(self):

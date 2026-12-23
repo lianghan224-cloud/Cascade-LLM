@@ -13,7 +13,14 @@ head-mean algorithm; it is not an implementation of every variant of Quest.
   runs the same actual page tables, stores, transfers and release logic on host
   tensors. Do not describe the resulting payload counts as physical PCIe traffic.
   The scope rejects public service binding, borrowed strategy identities and a
-  changed scorer or budget. Unknown modes do not switch to another backend.
+  changed scorer or budget. Public CLI flags and JSON reject the research
+  policy; public KVPolicy.require_executable_supported does likewise.
+  Impossible private policy combinations (e.g. GPU-only storage or zero page
+  budget) are rejected before store construction. With structurally valid
+  tier budgets, creating a private runtime allocates its bounded tier stores,
+  but no request can enter until binding. Stats mark an unbound or bound
+  private scope explicitly as not publicly qualified. Unknown modes do not
+  switch to another backend.
 - Prefill, including a one-token suffix, processes the full causal context.
   Decode selects separately for each request at each layer. The Quest-style
   index summarizes tokenwise head-mean keys; its relevance budget is additional
