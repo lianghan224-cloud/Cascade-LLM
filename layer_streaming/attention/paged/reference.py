@@ -433,46 +433,33 @@ class PageLocalSDPABackend(ReferencePagedExactBackend):
         )
 
     def _execute(self, request, phase):
-        request.validate()
-        batch = request.batch_view
+        # Reject a multi-page request before copying its logical spans to host.
         counts = request.block_table_indptr[1:] - request.block_table_indptr[:-1]
         if request.return_logsumexp or bool(torch.any(counts != 1)):
             raise KVUnsupportedError(
                 "page_local_sdpa rejected {}: multi_page_or_logsumexp requires "
                 "an explicitly authorized reference provider".format(phase)
             )
+        rows = _gather_sdpa_rows(request)
         groups = request.num_query_heads // request.num_kv_heads
         outputs = []
-        for index in range(batch.batch_size):
-            start = int(batch.query_indptr[index].item())
-            end = int(batch.query_indptr[index + 1].item())
-            block = int(request.block_table_indptr[index].item())
-            page_id = int(request.flat_block_table[block].item())
-            logical = int(request.logical_block_ids[block].item())
-            valid = int(request.page_valid_tokens[block].item())
+        for row in rows:
+            start, end = row.query_start, row.query_end
+            page_id, logical, valid = row.pages[0]
             key = request.key_pool_view[page_id, :, :valid, :]
             value = request.value_pool_view[page_id, :, :valid, :]
             key = key.unsqueeze(0).repeat_interleave(groups, dim=1)
             value = value.unsqueeze(0).repeat_interleave(groups, dim=1)
             query = request.query[start:end].transpose(0, 1).unsqueeze(0)
-            positions = batch.query_positions[start:end]
-            full_prefill = (
-                end - start == valid
-                and logical == 0
-                and bool(torch.equal(positions, torch.arange(valid, device=positions.device)))
-            )
-            simple_decode = (
-                end - start == 1 and not full_prefill
-                and int(positions[0].item()) >= logical * request.page_size + valid - 1
-            )
             mask = None
-            if request.causal and not (full_prefill or simple_decode):
+            if row.sdpa_mask:
+                positions = request.query_positions[start:end]
                 key_positions = logical * request.page_size + torch.arange(
                     valid, device=query.device)
                 mask = _build_explicit_causal_mask(key_positions, positions)
             output = F.scaled_dot_product_attention(
                 query, key, value, attn_mask=mask, dropout_p=0.0,
-                is_causal=bool(request.causal and full_prefill and valid > 1),
+                is_causal=row.implicit_causal,
                 scale=float(request.softmax_scale),
             )
             outputs.append(output.squeeze(0).transpose(0, 1))

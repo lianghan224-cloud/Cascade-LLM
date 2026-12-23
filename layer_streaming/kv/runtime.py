@@ -37,7 +37,7 @@ from .selection import (
     rgkv_scorer_provider,
 )
 from .stores import GPUKVStore
-from .types import RequestLifecycleState
+from .types import RequestLifecycleState, host_index
 class PagedKVRuntime(ActiveTierRuntimeMixin):
     """Final page/request/batch owner used by model executors.
     The logical block table stores generation-checked PageHandle objects. Only
@@ -320,14 +320,17 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
                 target_version=target_version,
             )
     def commit_speculative(self, state, draft_start, accepted_tokens):
-        draft_start = int(draft_start)
-        accepted_tokens = int(accepted_tokens)
-        if accepted_tokens < 0:
-            raise ValueError("accepted speculative tokens must not be negative")
-        target = draft_start + accepted_tokens
-        if target > state.sequence_length:
-            raise ValueError("speculative commit exceeds the appended draft")
-        return self.rollback(state, target)
+        with self._lock:
+            self._check_open()
+            self.request_table.owned_batch((state,))
+            draft_start = host_index(draft_start, "draft_start")
+            accepted = host_index(accepted_tokens, "accepted_tokens")
+            if draft_start < 0 or accepted < 0:
+                raise ValueError("speculative draft start and accepted tokens must not be negative")
+            target = draft_start + accepted
+            if target > state.sequence_length:
+                raise ValueError("speculative commit exceeds the appended draft")
+            return self.rollback(state, target)
 
     def prepare_batch(
         self,

@@ -21,7 +21,7 @@ from ..device_metadata import (
     DeviceKVPageTable,
 )
 from ..errors import KVCapacityError, KVLifecycleError
-from ..types import ComputePinToken, PageState
+from ..types import ComputePinToken, PageState, host_index
 from .base import KVStoreCapability
 from .tiered import ResidencyState
 
@@ -1386,9 +1386,9 @@ class GPUHotKVCache:
     def copy_page(self, source_slot_id, target_slot_id, valid_tokens, stream=None):
         """Copy raw hot slots; Location publication remains caller-owned."""
 
-        source_slot_id = int(source_slot_id)
-        target_slot_id = int(target_slot_id)
-        valid_tokens = int(valid_tokens)
+        source_slot_id = host_index(source_slot_id, "source_slot_id")
+        target_slot_id = host_index(target_slot_id, "target_slot_id")
+        valid_tokens = host_index(valid_tokens, "valid_tokens")
         if valid_tokens < 0 or valid_tokens > self.page_size:
             raise ValueError("valid_tokens is outside the page")
         for slot_id in (source_slot_id, target_slot_id):

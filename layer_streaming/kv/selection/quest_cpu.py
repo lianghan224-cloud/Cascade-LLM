@@ -14,6 +14,7 @@ import math
 import time
 import uuid
 
+from ..types import host_index
 from ..errors import KVLifecycleError
 
 
@@ -574,7 +575,7 @@ class QuestCPUIndex:
 
     def rollback(self, index_record, target_token_count, target_version):
         self._require_current(index_record)
-        target_token_count = int(target_token_count)
+        target_token_count = host_index(target_token_count, "target_token_count")
         if target_token_count < 0 or target_token_count > index_record.token_count:
             raise ValueError("invalid Quest rollback token count")
         if index_record.is_compact:
