@@ -146,7 +146,7 @@ def plan_streaming(config, *, max_context=128, page_size=16, max_prefill=32,
     specs = tuple(s for s in qwen4_cpu_persistent_specs(config,dtype=torch.bfloat16,
                                                        page_size=page_size)
                   if s.kind not in ('paged_kv','kv_backing'))
-    specs += (StateSpec('physical_pages',per_unit=1,unit_tokens=page_size),)
+    specs += (StateSpec('physical_pages',per_unit=1,unit_tokens=page_size,unit='pages'),)
     state = {kind:n*max_live_requests for kind,n in resource_demand(specs,max_context).items()}
     persistent = sum(v for k,v in state.items() if k!='physical_pages')
     # Conservative explicit tensor allowance, not a bound on vendor workspace.
@@ -275,16 +275,16 @@ class _StreamingBinding:
         self._claimed = self._closed = False
         self._quarantined = []
         self._bound = (self.budget,self._executor,self._transport,self.pool,self.coordinator,
-                       self.coordinator.capacity,self.coordinator.specs,self.device,self.top_k,
+                       self.coordinator.capacity,self.coordinator.specs,self.coordinator.groups,self.device,self.top_k,
                        self.config.vocab_size,self.config.max_position_embeddings)
 
     def check_contract(self):
         live = (self.budget,self._executor,self._transport,self.pool,self.coordinator,
-                self.coordinator.capacity,self.coordinator.specs,self.device,self.top_k,
+                self.coordinator.capacity,self.coordinator.specs,self.coordinator.groups,self.device,self.top_k,
                 self.config.vocab_size,self.config.max_position_embeddings)
         if (self._closed or self._quarantined or
-                any(a is not b for a,b in zip(live[:7],self._bound[:7])) or
-                live[7:] != self._bound[7:]):
+                any(a is not b for a,b in zip(live[:8],self._bound[:8])) or
+                live[8:] != self._bound[8:]):
             raise RuntimeError('research binding changed, closed or quarantined')
         self._executor.check_contract()
         if (self.pool._slab is not self._pool_layout[0] or

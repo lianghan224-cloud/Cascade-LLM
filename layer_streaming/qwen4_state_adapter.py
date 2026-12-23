@@ -28,7 +28,7 @@ def qwen4_cpu_persistent_specs(config_dict, *, dtype, page_size):
     n, g, di = c["ngram_size"], c["indexer_compress_ratio"], c["indexer_head_dim"]
     # _compute stages the whole new state before publishing; provision two copies.
     return (
-        StateSpec("paged_kv", per_unit=qsa, unit_tokens=page_size),
+        StateSpec("paged_kv", per_unit=qsa, unit_tokens=page_size, unit="pages"),
         StateSpec("kv_backing", per_unit=2*qsa*2*c["num_key_value_heads"]*c["head_dim"]*b),
         StateSpec("delta_recurrent", fixed=2*lin*hv*dk*dv*4),
         StateSpec("conv_history", fixed=2*lin*(c["linear_conv_kernel_dim"]-1)*(2*hk*dk+hv*dv)*b),

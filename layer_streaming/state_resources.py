@@ -22,10 +22,13 @@ class StateSpec:
     fixed: int = 0
     per_unit: int = 0
     unit_tokens: int = 1
+    unit: str = "bytes"
 
     def __post_init__(self):
         if type(self.kind) is not str or not self.kind.strip():
             raise ValueError("missing state resource kind")
+        if self.unit not in ("bytes", "pages", "slots", "tokens"):
+            raise ValueError("unknown state resource unit")
         _nat(self.fixed, "fixed")
         _nat(self.per_unit, "per_unit")
         _nat(self.unit_tokens, "unit_tokens", 1)
@@ -37,9 +40,12 @@ class StateSpec:
 
 def resource_demand(specs, tokens):
     totals = Counter()
+    units = {}
     for spec in specs:
         if type(spec) is not StateSpec:
             raise TypeError("invalid state specification")
+        if units.setdefault(spec.kind, spec.unit) != spec.unit:
+            raise ValueError("one state kind cannot mix resource units")
         totals[spec.kind] += spec.units(tokens)
     return dict(totals)
 
@@ -109,7 +115,8 @@ class StateCoordinator:
             raise ValueError("capacity must cover exactly the declared resource kinds")
         self.capacity = MappingProxyType({k: _nat(v, k) for k, v in capacity.items()})
         self.groups = tuple(groups)
-        if (any(type(g) is not BudgetGroup or not set(g.resources) <= kinds for g in self.groups)
+        byte_kinds = {s.kind for s in self.specs if s.unit == "bytes"}
+        if (any(type(g) is not BudgetGroup or not set(g.resources) <= byte_kinds for g in self.groups)
                 or len({g.name for g in self.groups}) != len(self.groups)):
             raise ValueError("invalid aggregate resource budget")
         self._used = {k: 0 for k in kinds}
