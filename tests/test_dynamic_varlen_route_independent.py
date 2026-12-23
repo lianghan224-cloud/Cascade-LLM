@@ -27,17 +27,17 @@ def plan(geometry=(4,2,16),**kwargs):
 
 class DynamicRoutingIndependent(unittest.TestCase):
     def test_real_dispatcher_selected_width_not_just_printed_or_split(self):
-        for n in (1,3,5,7,9):
+        for n in (1,3,5,6,7,9,11,13):
             for geometry in ((4,2,16),(4,4,32)):
                 with self.subTest(width=n,g=geometry),ExitStack() as s:
-                    p=plan(geometry);r=p.registry()
+                    p=plan(geometry,max_batch_requests=13);r=p.registry()
                     d=PagedAttentionDispatcher(r,p.provider,prefill_provider_name=PRE)
                     b=r.get(NAME).attention_backend
                     # CUDA selection is intentionally mocked and not evidence of hardware support.
                     s.enter_context(patch.object(type(p),"check_ordinal",return_value=torch.device("cpu")))
                     s.enter_context(patch.object(type(b),"admit_stream",return_value=None))
                     s.enter_context(patch("layer_streaming.attention.paged.dispatcher.detected_architecture",return_value="sm89"))
-                    req,orig=make_case(n,geometry,16)
+                    req,orig=make_case(n,geometry,16,lengths=tuple(2+(5*i)%46 for i in range(n)))
                     def fake(q,k,v,cuq,cuk,mq,mk,dropout,causal,debug,*,scale):
                         self.assertEqual((mq,mk,dropout,causal,debug,scale),(1,max(req.batch_view.host_sequence_lengths),0.,False,False,req.softmax_scale))
                         self.assertEqual(cuq.tolist(),list(range(n+1)))
@@ -45,7 +45,7 @@ class DynamicRoutingIndependent(unittest.TestCase):
                     calls=[]
                     def op(*a,**kw):
                         calls.append(a[0].shape[0]);return fake(*a,**kw)
-                    s.enter_context(patch("layer_streaming.attention.paged.native_flash_sdpa_b2.native_varlen_flash_op",return_value=op))
+                    s.enter_context(patch("layer_streaming.attention.paged.native_varlen_abi.native_varlen_flash_op",return_value=op))
                     s.enter_context(patch("layer_streaming.attention.paged.native_flash_sdpa.native_flash_op",side_effect=AssertionError("silent B1 fallback")))
                     s.enter_context(patch.object(r.get(PRE).attention_backend,"prepare_exact_dense_prefill",side_effect=AssertionError("decode reclassified")))
                     got=d.execute(req,phase="decode")
@@ -66,7 +66,7 @@ class DynamicRoutingIndependent(unittest.TestCase):
         def fault(*args,**kwargs):calls.append(1);raise RuntimeError("injected CPU operator failure")
         with patch.object(type(p),"check_ordinal",return_value=torch.device("cpu")),patch.object(type(b),"admit_stream"),patch(
                 "layer_streaming.attention.paged.dispatcher.detected_architecture",return_value="sm89"),patch(
-                "layer_streaming.attention.paged.native_flash_sdpa_b2.native_varlen_flash_op",return_value=fault),patch(
+                "layer_streaming.attention.paged.native_varlen_abi.native_varlen_flash_op",return_value=fault),patch(
                 "layer_streaming.attention.paged.native_flash_sdpa.native_flash_op",side_effect=AssertionError("silent B1 fallback")),patch.object(
                 r.get(PRE).attention_backend,"prepare_exact_dense_prefill",side_effect=AssertionError("silent prefill")):
             with self.assertRaisesRegex(RuntimeError,"injected CPU operator failure"):

@@ -18,6 +18,16 @@ class RaggedBatchKVCache:
         self.query_lengths = None
         self._phase = None
         self.work_item_meta = None
+        self._bound_item = None
+        self._appended_layer = None
+        self._legacy_shape_phase = False
+
+    @classmethod
+    def legacy(cls, runtime, states):
+        """Explicit legacy mixed-work adapter without per-row phase metadata."""
+        obj = cls(runtime, states)
+        obj._legacy_shape_phase = True
+        return obj
 
     def set_work_item(self, query_lengths):
         lengths = snapshot_host_lengths(query_lengths)
@@ -27,6 +37,9 @@ class RaggedBatchKVCache:
             self.work_item_meta.check_live(self.states)
             if self.work_item_meta.query_lengths != lengths:
                 raise ValueError("packed lengths differ from scheduled work item")
+        self._bound_item = self.work_item_meta
+        self._appended_layer = None
+        self._phase = None
         self.query_lengths = lengths
         return self
 
@@ -43,6 +56,9 @@ class RaggedBatchKVCache:
     def append_only(self, layer_index, key, value):
         if self.query_lengths is None:
             raise RuntimeError("set_work_item is required before ragged append")
+        if not self._legacy_shape_phase and (self.work_item_meta is None or self.work_item_meta is not self._bound_item):
+            raise ValueError("missing or replaced scheduled work item before ragged append")
+        self._appended_layer = None
         starts = tuple(
             state.pending_append.start
             if state.pending_append is not None else state.sequence_length
@@ -53,21 +69,31 @@ class RaggedBatchKVCache:
             if starts != self.work_item_meta.starts or self.query_lengths != self.work_item_meta.query_lengths:
                 raise ValueError("scheduled request lengths differ before KV append")
             self._phase = self.work_item_meta.phase
-        else:
+        elif self._legacy_shape_phase:
             self._phase = (
                 "prefill"
                 if any(start == 0 or length > 1 for start, length in zip(starts, self.query_lengths))
                 else "decode"
             )
-        return self.runtime.append(
+        else:
+            raise ValueError("missing scheduled work item before ragged append")
+        result = self.runtime.append(
             self.states, layer_index,
             self._flatten(key, self.runtime.num_kv_heads),
             self._flatten(value, self.runtime.num_kv_heads),
             self.query_lengths,
         )
 
+        self._appended_layer = layer_index
+        return result
+
     def attend(self, layer_index, query, kv_groups=1, position_ids=None,
                query_ready=None):
+        if not self._legacy_shape_phase:
+            if (self.work_item_meta is None or self.work_item_meta is not self._bound_item
+                    or self._phase != self.work_item_meta.phase or layer_index != self._appended_layer):
+                raise ValueError("missing or inconsistent scheduled work item before ragged attention")
+            self.work_item_meta.check_owners(self.states)
         if query_ready is not None and query.device.type == "cuda":
             from .ready import order_query_readiness
             order_query_readiness(

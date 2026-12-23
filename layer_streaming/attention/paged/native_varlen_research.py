@@ -13,8 +13,8 @@ from ...kv.errors import KVUnsupportedError
 from ...kv_policy import KVAccuracy, KVDataType, KVReusePolicy, KVSelectionPolicy, KVStoragePolicy
 from .abi import PagedAttentionInput, PagedAttentionOutput
 from .native_flash_sdpa import NativeFlashSDPAProfile, NativeFlashSDPADecodeBackend, PREFILL
-from . import native_flash_sdpa_b2 as abi
-from .native_flash_sdpa_b2_pack import (IDX64, SEQ32, pack_torch_operands, prepare_lookup_torch,
+from . import native_varlen_abi as abi
+from .native_varlen_pack import (IDX64, SEQ32, pack_torch_operands, prepare_lookup_torch,
     validate_packing_shape, workspace_requirement, _check_buffers)
 from .reference import GatherSDPAPrefillBackend
 from .workspace import PagedWorkspaceShape

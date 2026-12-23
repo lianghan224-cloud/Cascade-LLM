@@ -111,11 +111,11 @@ def run(args, facts, n, rid):
             def submit_group(payload):
                 ids=tuple(payload)
                 facts["work_item_widths"].append(len(ids))
-                ex.kv_cache=RaggedBatchKVCache(kv,[owners[i] for i in ids])
+                ex.kv_cache=RaggedBatchKVCache.legacy(kv,[owners[i] for i in ids])
                 pos=[list(range(len(hist[i]),len(hist[i])+len(payload[i]))) for i in ids]
                 scores=rt.run_batch_work_item(ex,ids,list(payload.values()),pos)
                 lengths=tuple(len(payload[i]) for i in ids)
-                serial_ex.kv_cache=RaggedBatchKVCache(serial,[shadow[i] for i in ids]).set_work_item(lengths)
+                serial_ex.kv_cache=RaggedBatchKVCache.legacy(serial,[shadow[i] for i in ids]).set_work_item(lengths)
                 packed=torch.tensor([[t for i in ids for t in payload[i]]],dtype=torch.long)
                 offsets=torch.tensor([sum(lengths[:j+1])-1 for j in range(len(ids))],dtype=torch.long)
                 local=run_rank_cpu_stage(sole,plan,serial_ex,full,input_ids=packed,

@@ -147,7 +147,7 @@ class OlmoePublicBatchTest(unittest.TestCase):
                 ) as manager:
                     states = [manager.create_request(16, request_id=index + 1)
                               for index in range(len(prompts))]
-                    cache = (RaggedBatchKVCache(manager, states) if ragged else
+                    cache = (RaggedBatchKVCache.legacy(manager, states) if ragged else
                              FixedBatchKVCache(manager, states))
                     transfer = CPUExpertTransfer(
                         sidecar.execution_plan, weights,

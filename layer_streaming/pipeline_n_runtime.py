@@ -255,7 +255,7 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                         states[owner].sequence_length + count, device=pos.device))
                        for owner, pos, count in zip(ids, visible, lengths)):
                     raise ValueError("PP packed positions differ from rank-local KV")
-                cache = RaggedBatchKVCache(kv_runtime, [states[item] for item in ids])
+                cache = RaggedBatchKVCache.legacy(kv_runtime, [states[item] for item in ids])
                 executor.kv_cache = LocalLayerKVCache(cache, rank)
                 executor.kv_cache.set_work_item(lengths)
                 state = run_rank_cpu_stage(

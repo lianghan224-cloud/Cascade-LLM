@@ -30,7 +30,7 @@ def compare(name):
         def run(ids,states,tokens):
             old=[hist.get(i,[]) for i in ids]
             pos=[list(range(len(x),len(x)+len(row))) for x,row in zip(old,tokens)]
-            e.kv_cache=RaggedBatchKVCache(r,states)
+            e.kv_cache=RaggedBatchKVCache.legacy(r,states)
             out=run_batch_work_item(e,engine,ids,tokens,pos)
             for i,row,x in zip(ids,tokens,old):
                 hist[i]=x+row

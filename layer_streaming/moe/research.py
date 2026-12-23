@@ -232,7 +232,7 @@ class TinyQwen3MoeReference:
             for k in rows:
                 if k not in self.states:
                     self.states[k] = self.manager.create_request(self.context, request_id=k)
-            cache = RaggedBatchKVCache(self.manager, tuple(self.states[k] for k in rows)).set_work_item(lengths)
+            cache = RaggedBatchKVCache.legacy(self.manager, tuple(self.states[k] for k in rows)).set_work_item(lengths)
             tokens = torch.tensor([[t for ids in rows.values() for t in ids]], dtype=torch.long)
             positions = torch.tensor([[p for s,n in zip(starts,lengths) for p in range(s,s+n)]], dtype=torch.long)
             with Qwen3MoeAttentionExecutor(self.config, self.weights, kv_cache=cache,

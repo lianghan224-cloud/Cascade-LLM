@@ -44,7 +44,7 @@ class BatchWorkItemCPUTest(unittest.TestCase):
         ) as manager:
             ids = tuple(range(16))
             states = [manager.create_request(2, request_id=item) for item in ids]
-            cache = RaggedBatchKVCache(manager, states)
+            cache = RaggedBatchKVCache.legacy(manager, states)
             with Llama31DecodeExecutor(config, weights, kv_cache=cache, top_k=3) as executor:
                 with torch.inference_mode():
                     output = run_batch_work_item(

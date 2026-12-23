@@ -456,8 +456,11 @@ class ContinuousBatchScheduler:
             old_cache = self.executor.kv_cache if self._hybrid is None else None
             try:
                 if self._hybrid is None:
-                    cache = RaggedBatchKVCache(self.kv_runtime, [item.state for item in chosen])
-                    if self._linear_plan is not None or self._schedule.capability.phase_separated:
+                    separated = self._linear_plan is not None or self._schedule.capability.phase_separated
+                    # Only the historical unseparated scheduler may mix row phases in one item.
+                    factory = RaggedBatchKVCache if separated else RaggedBatchKVCache.legacy
+                    cache = factory(self.kv_runtime, [item.state for item in chosen])
+                    if separated:
                         intents = {needs_prefill[index] for index in chosen_indices}
                         if len(intents) != 1:
                             raise ValueError("mixed phase selected for separated execution")

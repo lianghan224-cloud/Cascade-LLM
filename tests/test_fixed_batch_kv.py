@@ -22,7 +22,7 @@ class FixedBatchKVTest(unittest.TestCase):
         for batch_size in (2, 4, 8):
             with self.subTest(batch_size=batch_size), runtime(batch_size) as batched:
                 states = [batched.create_request(16) for _ in range(batch_size)]
-                cache = RaggedBatchKVCache(batched, states)
+                cache = RaggedBatchKVCache.legacy(batched, states)
                 serial = []
                 for _ in range(batch_size):
                     owner = runtime(1)

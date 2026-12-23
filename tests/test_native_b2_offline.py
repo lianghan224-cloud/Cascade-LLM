@@ -58,6 +58,8 @@ class BaseLlama:
 
 
 class MockRaggedCache:
+    @classmethod
+    def legacy(cls, runtime, states): return cls(runtime, states)
     def __init__(self,runtime,states): self.states=states
 
 
@@ -142,7 +144,10 @@ class ScheduleTests(unittest.TestCase):
         compat.__package__="offline_b2_probe"
         patch.dict(sys.modules,{**probe_modules(),module.__name__:module,
                                 schedule.__name__:schedule,compat.__name__:compat}).start()
-        for source,target in ((SCHEDULE,schedule),(COMPAT,compat)):
+        legacy = ModuleType("offline_b2_probe.legacy_schedule_capability")
+        legacy.__package__ = "offline_b2_probe"
+        patch.dict(sys.modules, {legacy.__name__: legacy}).start()
+        for source,target in ((SCHEDULE,schedule),(COMPAT.with_name("legacy_schedule_capability.py"),legacy),(COMPAT,compat)):
             exec(compile(source.read_bytes(),str(source),"exec"),target.__dict__)
         module.WorkItemMeta=schedule.WorkItemMeta
         module.RAGGED_CHUNKS=schedule.RAGGED_CHUNKS

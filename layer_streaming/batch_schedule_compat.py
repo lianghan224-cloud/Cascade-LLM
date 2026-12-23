@@ -48,71 +48,9 @@ def _project_batch_capability(backend, selected, *, prefill_name=_NO_DISPATCHER,
             page_size=profile.page_size, phase_routes=(("prefill" if ragged else "full_prefill", profile.prefill_provider),
                                                       ("decode", selected)),
             aggregate_prefill_tokens=backend.plan.max_prefill_batch_tokens)
-    strict_names = (
-        "native_flash_sdpa_decode_b2", "native_flash_sdpa_decode_b4_short",
-        "native_flash_sdpa_decode_b2_2k", "native_flash_sdpa_decode_b2_2k_serial_attention",
-    )
-    compact = "native_flash_sdpa_decode_mha_serial_rows"
-    registered_strict = (*strict_names, compact)
-    identifies_strict = any(name in registered_strict for name in (
-        selected, backend_name, getattr(type(backend), "name", None),
-        getattr(profile, "decode_provider", None),
-    ))
-    phase_marker = getattr(backend, "phase_separated_native_b2", None)
-    long_marker = getattr(backend, "phase_separated_native_b2_2k", False)
-    four_marker = getattr(backend, "phase_separated_native_b4", False)
-    if not identifies_strict and not (phase_marker or long_marker or four_marker):
-        return None
-    if (selected != backend_name or backend_name not in registered_strict
-            or phase_marker is not True
-            or long_marker is not (backend_name in strict_names[2:])
-            or four_marker is not (backend_name == strict_names[1])):
-        raise ValueError("registered strict batch provider identity and phase markers disagree")
-
-    widths, full, visible, reservation, min_pages = (1, 2), 64, 64, 64, 0
-    prompt_error = None
-    if backend_name in strict_names[2:]:
-        from .attention.paged.native_flash_sdpa_b2_2k import (
-            MIN_USABLE_PAGES, NativeFlashSDPAB2_2KDecodeBackend,
-        )
-        from .attention.paged.native_flash_sdpa_b2_2k_serial import NativeFlashSDPAB2_2KSerialAttentionBackend
-        expected = (NativeFlashSDPAB2_2KDecodeBackend if backend_name == strict_names[2]
-                    else NativeFlashSDPAB2_2KSerialAttentionBackend)
-        if type(backend) is not expected:
-            raise ValueError("Native B2-2K requires the exact registered provider")
-        full, visible, reservation = backend.max_full_prefill, backend.max_visible_length, backend.max_request_length
-        min_pages = MIN_USABLE_PAGES
-        prompt_error = "request exceeds Native B2-2K full Prefill cap 2048"
-    elif backend_name == compact:
-        from .attention.paged.native_flash_sdpa_b2 import NativeFlashSDPAMHASerialRowsBackend
-        if type(backend) is not NativeFlashSDPAMHASerialRowsBackend:
-            raise ValueError("short Native serial rows require the exact registered provider")
-    elif backend_name == strict_names[1]:
-        from .attention.paged.native_flash_sdpa_b4_short import NativeFlashSDPAB4ShortBackend
-        if type(backend) is not NativeFlashSDPAB4ShortBackend:
-            raise ValueError("Native B4 requires the exact registered provider")
-        widths = (1, 2, 4)
-    else:
-        from .attention.paged.native_flash_sdpa_b2 import NativeFlashSDPAB2DecodeBackend
-        if type(backend) is not NativeFlashSDPAB2DecodeBackend:
-            raise ValueError("Native B2 requires the exact registered provider")
-
-    if prefill_name is not _NO_DISPATCHER and (prefill_name != "gather_sdpa_prefill" or allow_reference is not False):
-        raise ValueError("strict batch scheduling requires the real registered Gather/no-reference admission")
-    if (profile is None or profile.prefill_provider != "gather_sdpa_prefill"
-            or profile.prefill_workloads != ("full_prefill",) or profile.failure_fallback is not False
-            or profile.phase_provider("full_prefill") != profile.prefill_provider
-            or profile.phase_provider("decode") != backend.name or profile.prefill_provider == backend.name
-            or any(profile.phase_provider(phase) is not None
-                   for phase in ("chunked_prefill", "short_suffix", "mixed"))
-            or profile.max_visible_length != visible or profile.max_request_length != reservation):
-        raise ValueError("registered provider does not match an exact separated phase contract")
-    return BatchScheduleCapability(
-        prefill_mode=FULL_SINGLETON, decode_widths=widths, full_prefill_tokens=full,
-        visible_tokens=visible, reservation_tokens=reservation, max_consecutive_prefills=2,
-        page_size=profile.page_size, min_usable_pages=min_pages, prompt_limit_error=prompt_error,
-        phase_routes=(("full_prefill", profile.prefill_provider), ("decode", backend.name)),
-    )
+    from .legacy_schedule_capability import project_fixed_recipe
+    return project_fixed_recipe(backend, selected, prefill_name=prefill_name,
+                                no_dispatcher=_NO_DISPATCHER, allow_reference=allow_reference)
 
 
 def registered_batch_capability(kv_runtime):
@@ -233,7 +171,6 @@ def prepare_batch_schedule(kv_runtime, executor, model_runtime, *, max_queued, m
             raise ValueError("registered batch route changed after trusted bootstrap")
 
     if capability is not None:
-        width = capability.decode_widths[-1]
         compatible = binding is not None
         if capability.dynamic_width:
             if (not compatible or binding.research_seal is None or not executor.requestwise_linear
@@ -249,19 +186,9 @@ def prepare_batch_schedule(kv_runtime, executor, model_runtime, *, max_queued, m
             max_context_tokens = min(max_context_tokens or capability.reservation_tokens, capability.reservation_tokens)
             return BatchSchedule(capability, max_queued, max_active, max_batch_size, prefill_chunk_tokens,
                                  max_context_tokens, work_tokens, work_requests)
-        if (not compatible and getattr(kv_runtime.attention_backend, "_research_scope", None) is None
-                and not getattr(kv_runtime.attention_backend, "requires_model_schedule_binding", False)):
-            from .llama31 import Llama31DecodeExecutor
-            compatible = type(executor) is Llama31DecodeExecutor
-        if (max_active != width or max_batch_size != width or prefill_chunk_tokens != capability.full_prefill_tokens
-                or not compatible or not executor.requestwise_linear
-                or (work_tokens is not None and work_tokens < capability.full_prefill_tokens)
-                or (work_requests is not None and work_requests < width)
-                or getattr(model_runtime, "run_batch_work_item", None) is not None):
-            label, rows = ("B2", "two") if width == 2 else ("B4", "four")
-            raise ValueError(f"Native {label} requires single-rank Native/requestwise numerics, "
-                             f"{rows} active requests, {rows} Decode slots and "
-                             f"full Prefill <={capability.full_prefill_tokens}")
+        from .legacy_schedule_capability import check_fixed_executor
+        check_fixed_executor(kv_runtime, executor, model_runtime, capability, compatible,
+                             max_active, max_batch_size, prefill_chunk_tokens, work_tokens, work_requests)
         max_context_tokens = min(max_context_tokens or capability.reservation_tokens,
                                  capability.reservation_tokens)
     return BatchSchedule(

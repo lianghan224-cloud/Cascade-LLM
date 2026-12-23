@@ -187,7 +187,9 @@ class Flash2PagedBF16(PagedAttentionBackend):
         kernel=flash2_kernel()
         output=self._launch_rows(request,rows,kernel)
         return PagedAttentionOutput(output,None,dict(provider=self.name,phase=phase,workspace_bytes=self.plan.workspace_bytes,
-            full_kv_workspace=False,full_score_matrix=False,requestwise_calls=len(rows)))
+            full_kv_workspace=False,full_score_matrix=False,requestwise_calls=len(rows),
+            scheduled_request_count=len(rows),attention_batch_size=1,attention_operator_calls=len(rows),
+            gathers_full_visible_kv=False))
 
     def _launch_rows(self,request,rows,kernel):
         output = torch.empty_like(request.query,memory_format=torch.contiguous_format)
