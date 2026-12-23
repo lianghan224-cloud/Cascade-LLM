@@ -57,7 +57,8 @@ class CutlassW8A16Provider:
     )
 
     def __init__(self, library=None, *, target_sm=None):
-        default = _default_library(LEGACY_BUILD_SM if target_sm is None else target_sm)
+        requested = LEGACY_BUILD_SM if library is None and target_sm is None else target_sm
+        default = _default_library(LEGACY_BUILD_SM if requested is None else requested)
         self.library_path = Path(library or default).resolve()
         if not self.library_path.is_file():
             raise FileNotFoundError(
@@ -68,7 +69,7 @@ class CutlassW8A16Provider:
             )
         self._verified_fd, fd_path, self.artifact = open_verified(self.library_path)
         try:
-            if target_sm is not None and self.artifact.sm != target_sm:
+            if requested is not None and self.artifact.sm != requested:
                 raise ValueError("requested CUTLASS target does not match verified binary")
             check_runtime_abi(self.artifact.cudart_major, torch.version.cuda)
             self._library = ctypes.CDLL(fd_path)

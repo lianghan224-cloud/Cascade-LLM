@@ -19,4 +19,6 @@ class TargetSelection(unittest.TestCase):
         with patch.object(Path,"is_file",return_value=True), patch.object(p,"open_verified",return_value=(fd,"/proc/fd/11",receipt)),patch.object(p.ctypes,"CDLL",side_effect=AssertionError("dlopen before target guard")):
             with self.assertRaisesRegex(ValueError,"does not match verified binary"):
                 p.CutlassW8A16Provider("libcascade_cutlass_sm86.so",target_sm=86)
-        fd.close.assert_called_once()
+            with self.assertRaisesRegex(ValueError,"does not match verified binary"):
+                p.CutlassW8A16Provider()  # default path means the legacy target, not arbitrary ELF.
+        self.assertEqual(fd.close.call_count,2)
