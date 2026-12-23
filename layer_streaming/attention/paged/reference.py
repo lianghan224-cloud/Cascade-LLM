@@ -50,9 +50,17 @@ def _gather_i64_vector(tensor, size, name):
     return tuple(tensor.tolist())
 
 
-def _gather_sdpa_rows(request, *, exact_dense=False):
+def _gather_sdpa_rows(request, *, exact_dense=False, page_local_phase=None):
     """Snapshot the actual positions and selected logical spans once per attention."""
     request.validate()
+    if page_local_phase is not None:
+        # Reject a multi-page request before copying its logical spans to host.
+        counts = request.block_table_indptr[1:] - request.block_table_indptr[:-1]
+        if request.return_logsumexp or bool(torch.any(counts != 1)):
+            raise KVUnsupportedError(
+                "page_local_sdpa rejected {}: multi_page_or_logsumexp requires "
+                "an explicitly authorized reference provider".format(page_local_phase)
+            )
     batch_size = request.batch_view.batch_size
     n_query, n_page = request.query.shape[0], request.flat_block_table.numel()
     offsets = _gather_i64_vector(request.query_indptr, batch_size + 1, "query indptr")
@@ -433,14 +441,7 @@ class PageLocalSDPABackend(ReferencePagedExactBackend):
         )
 
     def _execute(self, request, phase):
-        # Reject a multi-page request before copying its logical spans to host.
-        counts = request.block_table_indptr[1:] - request.block_table_indptr[:-1]
-        if request.return_logsumexp or bool(torch.any(counts != 1)):
-            raise KVUnsupportedError(
-                "page_local_sdpa rejected {}: multi_page_or_logsumexp requires "
-                "an explicitly authorized reference provider".format(phase)
-            )
-        rows = _gather_sdpa_rows(request)
+        rows = _gather_sdpa_rows(request, page_local_phase=phase)
         groups = request.num_query_heads // request.num_kv_heads
         outputs = []
         for row in rows:

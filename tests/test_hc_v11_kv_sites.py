@@ -85,6 +85,9 @@ class KVSiteBoundaries(unittest.TestCase):
                 out=backend.decode(req)
                 self.assertTrue(torch.all(out.output==want),pos)
                 self.assertEqual(op.call_args.kwargs["attn_mask"] is not None,masked)
+        invalid=fixture((19,(18,),(0,1)))
+        with self.assertRaisesRegex(ValueError,"query geometry"):
+            backend.decode(replace(invalid,query=invalid.query[:,:1]))
         with self.assertRaises(KVUnsupportedError):backend.decode(fixture((19,(18,),(0,1))))
         with patch.object(reference.F,"scaled_dot_product_attention", wraps=reference.F.scaled_dot_product_attention) as op:
             for bad in (15,19):
