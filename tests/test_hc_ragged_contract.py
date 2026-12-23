@@ -60,12 +60,85 @@ class HardcodeRaggedTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"scheduled work item"):
             a.attend(0,x,position_ids=torch.tensor([[15]]))
         rt.attend.assert_called_once()
+        from layer_streaming.batch_generation import run_batch_work_item
+        early=RaggedBatchKVCache(rt,(st,))
+        ex=Mock(kv_cache=early)
+        early.work_item_meta=Mock()
+        with self.assertRaisesRegex(ValueError,"requires scheduler WorkItemMeta"):
+            run_batch_work_item(ex,NS(),(st.request_id,),([13],),([15],))
+        ex.begin.assert_not_called()
         legacy=RaggedBatchKVCache.legacy(rt,(st,)).set_work_item((1,))
         legacy.append_only(0,x,x)
         legacy.attend(0,x,position_ids=torch.tensor([[15]]))
         self.assertEqual(rt.attend.call_args.kwargs["phase"],"decode")
 
+    def test_wrong_absolute_position_is_refused_without_forging_completion(self):
+        from layer_streaming.kv import PagedKVRuntime
+        for mutation in ("correct", "stale", "modified", "replaced"):
+            with self.subTest(mutation=mutation), PagedKVRuntime(
+                    layer_count=1,num_query_heads=1,num_kv_heads=1,head_dim=4,
+                    page_count=4,page_size=16,dtype=torch.bfloat16,device="cpu",
+                    allow_reference=True) as kv:
+                st=kv.create_request(12,99)
+                a=RaggedBatchKVCache(kv,[st])
+                for start,n,phase in ((0,3,"prefill"),(3,1,"decode")):
+                    a.work_item_meta=WorkItemMeta.capture(phase,(st,),(n,))
+                    a.set_work_item((n,))
+                    with torch.inference_mode():
+                        pos=(a.create_work_positions("cpu") if mutation!="stale"
+                             else torch.arange(start,start+n).view(1,-1))
+                    q=k=torch.zeros((1,1,n,4),dtype=torch.bfloat16)
+                    v=torch.tensor([1.,2.,4.,8.][start:start+n],
+                                   dtype=torch.bfloat16).view(1,1,n,1).expand_as(q).contiguous()
+                    if mutation=="modified" and start:
+                        pos.fill_(1)
+                        with self.assertRaisesRegex(ValueError,"modified before KV append"):
+                            a.append_only(0,k,v)
+                        self.assertEqual(st.sequence_length,3)
+                        break
+                    a.append_only(0,k,v)
+                    if start and mutation in ("stale","replaced"):
+                        old=kv.profile_stats()["actual_attention_execution_summary"]["total_calls"]
+                        if mutation=="stale":
+                            with torch.inference_mode(): pos.fill_(1)
+                        else:
+                            pos=pos.clone()
+                        with self.assertRaisesRegex(ValueError,"absolute positions|packed positions"):
+                            a.attend(0,q,position_ids=pos)
+                        self.assertEqual(kv.profile_stats()["actual_attention_execution_summary"]["total_calls"],old)
+                    else:
+                        out=a.attend(0,q,position_ids=pos)
+                        if start: self.assertEqual(out.flatten().tolist(),[3.75]*4)
+
+    def test_cpu_manifest_public_service_never_uses_shape_phase(self):
+        import tempfile
+        from pathlib import Path
+        from layer_streaming.entry_manifest import load_manifest,serve_manifest,execute_requests
+        from tools.make_manifest_tiny_checkpoint import fixture,body,hf_ids
+        events=[]
+        original=RaggedBatchKVCache.set_work_item
+        def trace(c,lengths):
+            result=original(c,lengths)
+            self.assertFalse(c._legacy_shape_phase)
+            self.assertIs(type(c.work_item_meta),WorkItemMeta)
+            events.append((c.work_item_meta.phase,tuple(lengths)))
+            return result
+        with tempfile.TemporaryDirectory() as tmp:
+            hf,path=fixture(Path(tmp))
+            prompts=[[1,6],[3,8,7],[9]]
+            gold=[hf_ids(hf,x,3) for x in prompts]
+            def ready(svc,ident):
+                reply=execute_requests(svc,ident,[body(x,3) for x in prompts])
+                self.assertEqual([r["token_ids"] for r in reply["results"]],gold)
+                self.assertEqual(reply["observation"]["peak_batch_width"],3)
+            with patch.object(RaggedBatchKVCache,"set_work_item",trace):
+                serve_manifest(load_manifest(path),on_ready=ready)
+        self.assertEqual(events,[("prefill",(2,3,1)),("decode",(1,1,1)),("decode",(1,1,1))])
+
     def test_new_declarations_do_not_consult_legacy_recipes(self):
+        from layer_streaming.attention.paged.native_flash_sdpa_b2_pack import Lookup
+        replay = Lookup((0,), (0,1), (0,1), 1)
+        self.assertEqual((replay.geometry,replay.page_size), ((32,8,128),16))
         from tests.test_dynamic_varlen_route_independent import plan
         from layer_streaming.batch_schedule_compat import _project_batch_capability
         for n in (6,11,13):

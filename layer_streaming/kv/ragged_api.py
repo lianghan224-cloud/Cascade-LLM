@@ -40,11 +40,47 @@ class RaggedBatchKVCache:
             self.work_item_meta.check_live(self.states)
             if self.work_item_meta.query_lengths != lengths:
                 raise ValueError("packed lengths differ from scheduled work item")
+        self._bound_positions = None
+        self._bound_positions_version = None
         self._bound_item = self.work_item_meta
         self._appended_layer = None
         self._phase = None
         self.query_lengths = lengths
         return self
+
+    def create_work_positions(self, device):
+        """Build from checked scheduler facts; a CUDA layer never reads positions back."""
+        meta = self.work_item_meta
+        if meta is None or meta is not self._bound_item:
+            raise ValueError("scheduled work item is required to build positions")
+        meta.check_live(self.states)
+        device = torch.device(device)
+        if self._bound_positions is None:
+            values = [i for start, length in zip(meta.starts, meta.query_lengths)
+                      for i in range(start, start + length)]
+            # A normal Long tensor keeps its mutation counter even in inference_mode.
+            with torch.inference_mode(False):
+                self._bound_positions = torch.tensor([values], dtype=torch.long, device=device)
+            self._bound_positions_version = self._bound_positions._version
+        elif self._bound_positions.device != device:
+            raise ValueError("scheduled packed positions cannot change device")
+        return self._bound_positions
+
+    def _check_position_tensor(self, position_ids):
+        ref = self._bound_positions
+        meta = self.work_item_meta
+        if ref is not None:
+            if position_ids is not ref or ref._version != self._bound_positions_version:
+                raise ValueError("packed positions replaced or modified after scheduler binding")
+        elif position_ids.device.type == "cpu" and position_ids.dtype == torch.long:
+            # CPU low-level calls may provide an independent host tensor, not GPU data.
+            flat = position_ids.reshape(-1).tolist()
+            ends = [0]
+            for n in meta.query_lengths:
+                ends.append(ends[-1] + n)
+            meta.check_positions(tuple(flat[a:b] for a,b in zip(ends,ends[1:])))
+        else:
+            raise ValueError("unbound device positions are not evidence of scheduler positions")
 
     def sequence_length(self):
         # The executor receives explicit packed positions for every work item.
@@ -61,6 +97,12 @@ class RaggedBatchKVCache:
             raise RuntimeError("set_work_item is required before ragged append")
         if not self._legacy_shape_phase and (self.work_item_meta is None or self.work_item_meta is not self._bound_item):
             raise ValueError("missing or replaced scheduled work item before ragged append")
+        if not self._legacy_shape_phase:
+            ref = self._bound_positions
+            if key.device.type != "cpu" and ref is None:
+                raise ValueError("bind canonical work positions before device append")
+            if ref is not None and ref._version != self._bound_positions_version:
+                raise ValueError("packed positions modified before KV append")
         self._appended_layer = None
         starts = tuple(
             state.pending_append.start
@@ -107,6 +149,10 @@ class RaggedBatchKVCache:
             raise ValueError("executor KV group count does not match runtime")
         if position_ids is None or tuple(position_ids.shape) != (1, sum(self.query_lengths)):
             raise ValueError("ragged attention requires explicit packed positions")
+        if not self._legacy_shape_phase:
+            if position_ids.device != query.device:
+                raise ValueError("packed positions and query devices differ")
+            self._check_position_tensor(position_ids)
         positions = position_ids.reshape(-1).split(self.query_lengths)
         result = self.runtime.attend(
             self.states, layer_index,

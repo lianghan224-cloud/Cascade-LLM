@@ -793,6 +793,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                             max_active=args.max_active,
                             prefill_chunk_tokens=args.prefill_chunk_tokens,
                             max_batch_size=args.max_batch_size,
+                            require_explicit_phase=_manifest is not None,
                             **({"schedule_binding": native_model.bind(manager, executor, runtime)}
                                if native_batch else {}),
                         )

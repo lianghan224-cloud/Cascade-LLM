@@ -43,7 +43,7 @@ class ContinuousBatchScheduler:
 
     def __init__(self, kv_runtime, executor, model_runtime, *, max_queued=32,
                  max_active=8, prefill_chunk_tokens=128, max_batch_size=8, max_context_tokens=None,
-                 schedule_binding=None, hybrid_binding=None, hybrid_mode="production"):
+                 schedule_binding=None, hybrid_binding=None, hybrid_mode="production", require_explicit_phase=False):
         self._hybrid = hybrid_binding
         self._hybrid_permit = None
         self.kv_runtime = kv_runtime
@@ -87,7 +87,9 @@ class ContinuousBatchScheduler:
                 raise ValueError("qualified Linear packing does not match executor")
         # A distributed executor can require homogeneous, authoritative metadata
         # without inheriting any local Linear sidecar or fixed Decode profile.
-        self._explicit_work_phase = (self._linear_plan is not None or
+        if type(require_explicit_phase) is not bool:
+            raise ValueError("explicit work phase contract must be a bool")
+        self._explicit_work_phase = (require_explicit_phase or self._linear_plan is not None or
                                      getattr(type(model_runtime), "requires_explicit_phase", False) is True)
         self._prefill_streak = 0
         self.queued = deque()

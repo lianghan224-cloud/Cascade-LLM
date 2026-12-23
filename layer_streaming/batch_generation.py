@@ -20,6 +20,10 @@ def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
     if len(token_ids) != len(request_ids) or len(positions) != len(request_ids):
         raise ValueError("work item needs tokens and positions for each request")
     meta = getattr(base_cache, "work_item_meta", None)
+    if isinstance(base_cache, RaggedBatchKVCache) and not getattr(base_cache, "_legacy_shape_phase", False):
+        from .batch_schedule import WorkItemMeta
+        if type(meta) is not WorkItemMeta:
+            raise ValueError("strict ragged submission requires scheduler WorkItemMeta")
     if meta is not None:
         meta.check_live(base_cache.states)
         meta.check_positions(positions)
@@ -37,12 +41,13 @@ def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
         torch.as_tensor(item, dtype=torch.long, device=runtime.device)
         for item in token_ids
     )
-    position_tensors = tuple(
+    strict_positions = isinstance(base_cache, RaggedBatchKVCache) and not base_cache._legacy_shape_phase
+    position_tensors = () if strict_positions else tuple(
         torch.as_tensor(item, dtype=torch.long, device=runtime.device)
         for item in positions
     )
     lengths = tuple(int(item.numel()) for item in tokens)
-    if any(length < 1 for length in lengths) or any(
+    if any(t.ndim != 1 for t in tokens) or any(length < 1 for length in lengths) or any(
         item.ndim != 1 or position.ndim != 1 or item.shape != position.shape
         for item, position in zip(tokens, position_tensors)
     ):
@@ -56,7 +61,8 @@ def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
     else:
         cache.set_work_item(lengths)
         input_ids = torch.cat(tokens).unsqueeze(0)
-        position_ids = torch.cat(position_tensors).unsqueeze(0)
+        position_ids = (base_cache.create_work_positions(runtime.device) if strict_positions else
+                        torch.cat(position_tensors).unsqueeze(0))
         output_positions = tuple(
             sum(lengths[:index + 1]) - 1 for index in range(len(lengths))
         )
