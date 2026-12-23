@@ -123,7 +123,31 @@ def frozen_inventory(ident,manifest):
                 inv[parts[1]]=value
     demand(inv and inv==ident["checkpoint"],"raw weights/config differ from independently supplied frozen inventory")
 
-def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None):
+def reference_calibration(dirs,target,manifest):
+    """Same-family resident-fit checkpoint, same card/ABI, independent separate arms."""
+    from .d2_reference_execution import RESIDENT,OFFLOAD,verify_reference,compare_reference_rows
+    demand(dirs and len(dirs)==2,"offload requires paired resident/offload calibration directories")
+    (r,a),(s,b)=[load_arm(d) for d in dirs]
+    ident=r["identity"]
+    demand(r["arm"]==s["arm"]=="hf" and ident==s["identity"] and r["run_id"]!=s["run_id"]
+           and r["pid"]!=s["pid"] and r["started_ns"]<r["ended_ns"] and s["started_ns"]<s["ended_ns"]
+           and (r["ended_ns"]<=s["started_ns"] or s["ended_ns"]<=r["started_ns"]),"non-independent calibration")
+    validate_identity(ident,[r,s]);frozen_inventory(ident,manifest)
+    fields=("device","source","wheel","abi","dtype","transformers","python")
+    demand(all(ident[k]==target[k] for k in fields),"calibration target environment differs")
+    cfg,tgt=[json.loads(x["checkpoint_config_utf8"]) for x in (ident,target)]
+    demand(cfg.get("model_type") and cfg["model_type"]==tgt["model_type"] and cfg.get("architectures")
+           and cfg["architectures"]==tgt["architectures"],"foreign calibration model family")
+    demand(ident["case"]["panel"]=="primary","need full primary calibration")
+    layers,vocab=actual_geometry(ident)
+    for run,cap,mode in ((r,a,RESIDENT),(s,b,OFFLOAD)):
+        demand("tools/d2_reference_execution.py" in run["runtime_sources"],"missing reference runtime source")
+        verify_reference(cap["reference_execution"],expected_mode=mode,ident=ident)
+    counts=compare_reference_rows(ident["case"],a,b,layers=layers,vocab=vocab,require_cuda=True)
+    return {"case_sha256":ident["case_sha256"],"raw_sha256":[r["raw_sha256"],s["raw_sha256"]],"rows":counts,
+            "checkpoint":ident["checkpoint_name"],"accelerate":b["reference_execution"]["accelerate"]}
+
+def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,reference_mode="resident",calibration_dirs=None):
     reports=[];data=[]
     for path in dirs:
         a,b=load_arm(path);reports.append(a);data.append(b)
@@ -135,6 +159,15 @@ def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None):
     demand(reports[2]["pid"]!=reports[3]["pid"] and (reports[2]["ended_ns"]<=reports[3]["started_ns"] or reports[3]["ended_ns"]<=reports[2]["started_ns"]),
            "singleton reruns must run separately")
     validate_identity(ident,reports)
+    from .d2_reference_execution import verify_reference
+    reference=verify_reference(data[1].get("reference_execution"),expected_mode=reference_mode,ident=ident)
+    demand("tools/d2_reference_execution.py" in reports[1]["runtime_sources"],"missing HF placement source")
+    calibration=None
+    if reference_mode=="cpu_weight_offload":
+        calibration=reference_calibration(calibration_dirs,ident,manifest)
+        demand(reference["accelerate"]==calibration["accelerate"],"different Accelerate version from calibration")
+    else:
+        demand(not calibration_dirs,"unrequested reference calibration")
     frozen_inventory(ident,manifest)
     if entry_sha256 is not None:demand(ident.get("entry_manifest_sha256")==entry_sha256,"different frozen entry manifest")
     layers,vocab=actual_geometry(ident)
@@ -163,7 +196,7 @@ def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None):
                assembled[0]["checkpoint_sha256"]==ident["entry_checkpoint_sha256"],"unified entry mismatch")
     result=grade_numbers(case,*data)
     result.update(entry_scope="unified_manifest_observed" if assembled else "private_launcher_only_not_unified",
-        identity=ident,entry_identity=assembled[0] if assembled else None,
+        identity=ident,reference_execution=reference,reference_calibration=calibration,entry_identity=assembled[0] if assembled else None,
         practical_status="PRACTICAL_PASS" if result["practical"] else "PRACTICAL_FAIL",
         strict_status="STRICT_PASS_THIS_PANEL" if result["strict"] else "STRICT_FAIL")
     result["runs"]=[{"arm":a["arm"],"raw_sha256":a["raw_sha256"],"run_id":a["run_id"]} for a in reports]
@@ -175,12 +208,17 @@ def main(argv=None):
     p.add_argument("--case",required=True,type=Path);p.add_argument("--output",required=True,type=Path)
     p.add_argument("--checkpoint",type=Path);p.add_argument("--manifest",type=Path,default=MANIFEST);p.add_argument("--wheel",type=Path)
     p.add_argument("--entry-manifest",type=Path,help="explicit validated unified Native service; must match this case")
+    from .d2_reference_execution import MODES,RESIDENT,OFFLOAD,prepare,observe,fingerprint
+    p.add_argument("--reference-mode",choices=MODES,default=RESIDENT,help="HF producer or expected grade placement; no automatic fallback")
+    p.add_argument("--reference-calibration",nargs=2,type=Path,metavar=("FIT_HF_RESIDENT","FIT_HF_OFFLOAD"))
     p.add_argument("--sm");p.add_argument("--workspace-mib",type=int,default=128);p.add_argument("--gpu-weight-mib",type=int,default=4096)
     p.add_argument("--timeout",type=float,default=300);p.add_argument("--inputs",nargs=5,type=Path,metavar=("TEACHER","HF","SERIAL_1","SERIAL_2","HTTP_FREE"))
     a=p.parse_args(argv); case=json.loads(a.case.read_text());case_check(case);out=a.output;out.mkdir(parents=True,exist_ok=False)
+    if a.reference_mode!=RESIDENT and a.arm not in ("hf","grade"):
+        p.error("--reference-mode is only for hf/grade")
     if a.arm=="grade":
         if not a.inputs:p.error("--inputs TEACHER HF SERIAL_1 SERIAL_2 HTTP_FREE")
-        report=grade_directories(case,a.inputs,case_sha256=digest(a.case),manifest=a.manifest,
+        report=grade_directories(case,a.inputs,case_sha256=digest(a.case),manifest=a.manifest,reference_mode=a.reference_mode,calibration_dirs=a.reference_calibration,
             entry_sha256=digest(a.entry_manifest) if a.entry_manifest else None);write_json(out/"report.json",report)
         return 0 if report["strict"] and report["practical"] else 1
     if not a.checkpoint or not a.sm or a.timeout<=0:p.error("explicit --checkpoint and --sm are required")
@@ -213,9 +251,16 @@ def main(argv=None):
     if a.arm=="hf":
         from .release_d2_capture import hf_capture
         hf=transformers.AutoModelForCausalLM.from_pretrained(ckpt,local_files_only=True,trust_remote_code=False,
-            torch_dtype=torch.bfloat16,attn_implementation="sdpa",device_map="cuda:0").eval()
+            torch_dtype=torch.bfloat16,attn_implementation="sdpa",device_map=("cpu" if a.reference_mode==OFFLOAD else "cuda:0")).eval()
         demand(hf.config._attn_implementation=="sdpa" and next(hf.parameters()).dtype==torch.bfloat16,"wrong HF precision/implementation")
-        data=hf_capture(hf,case,"cuda:0",cuda=True)
+        prepare(hf,a.reference_mode,"cuda:0")
+        with observe(hf,a.reference_mode,"cuda:0") as ref:
+            data=hf_capture(hf,case,"cuda:0",cuda=True,offloaded=a.reference_mode==OFFLOAD)
+        import importlib.metadata as metadata
+        ref.update(card=research_hw(torch,AttentionTarget(a.sm)),checkpoint_fingerprint=fingerprint(weight),
+                   transformers=str(transformers.__version__),torch=str(torch.__version__),
+                   accelerate=metadata.version("accelerate") if a.reference_mode==OFFLOAD else None)
+        data["reference_execution"]=ref
     else:
         from .release_d2_http import service_capture
         data=service_capture(serve,argv,case,a.arm,a.timeout)

@@ -20,14 +20,14 @@ def hf_layer_stack(stack,hf,cache):
             return result
         stack.enter_context(patch.object(att,"forward",new=traced))
 
-def hf_capture(hf, case, device, *, cuda=False):
+def hf_capture(hf, case, device, *, cuda=False, offloaded=False):
     """Official Transformers separately executes both trajectories and its own KV cache."""
     import inspect
     from pathlib import Path
     import torch
     from .qualify_generic_decode import digest
     rs=case_check(case,hf.config.vocab_size)
-    demand(next(hf.parameters()).device==torch.device(device) and not hf.training,"HF device/eval")
+    demand(next(hf.parameters()).device==torch.device("meta" if offloaded else device) and not hf.training,"HF device/eval")
     ans={"producer":"transformers.independent.cache","class":type(hf).__qualname__,
          "hf_source":digest(Path(inspect.getfile(type(hf)))),"teacher":{},"free":{}}
     recorded=[]
@@ -45,6 +45,7 @@ def hf_capture(hf, case, device, *, cuda=False):
                         demand([r["layer"] for r in recorded]==list(range(hf.config.num_hidden_layers)),"HF layer order/missing")
                         ops.append(list(recorded))
                     past=o.past_key_values;demand(past is not None,"HF cache missing")
+                    demand(o.logits.device==torch.device(device),"HF logits on wrong device")
                     logits=o.logits[0].detach().float().cpu().clone()
                     demand(tuple(logits.shape)==(len(seq),hf.config.vocab_size),"HF truncated logits")
                     raw.append(logits);inputs.extend(ids[0].tolist());positions.extend(pp[0].tolist());generated.append(int(logits[-1].argmax()))
