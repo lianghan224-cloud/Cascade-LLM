@@ -75,13 +75,49 @@ def fingerprint(inventory):
     import hashlib,json
     return hashlib.sha256(json.dumps(inventory,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
-def compare_reference_rows(case, left, right, *, layers, vocab, require_cuda):
+def verify_hf_implementation(cap, config_utf8, transformers_version):
+    """Trusted installed HF mapping and wheel RECORD, not matching self-reported names."""
+    import base64,hashlib,inspect,json
+    from importlib.metadata import distribution
+    from pathlib import Path
+    from transformers import AutoConfig,AutoModelForCausalLM
+    demand(type(config_utf8) is str,"independent checkpoint config required for HF provenance")
+    raw=json.loads(config_utf8)
+    demand(isinstance(raw,dict) and isinstance(raw.get("model_type"),str) and
+           isinstance(raw.get("architectures"),list) and len(raw["architectures"])==1,
+           "missing exact official HF target architecture")
+    model_type=raw.pop("model_type")
+    config=AutoConfig.for_model(model_type,**raw)
+    candidates=AutoModelForCausalLM._model_mapping[type(config)]
+    if not isinstance(candidates,(tuple,list)):candidates=(candidates,)
+    classes=[cls for cls in candidates if cls.__name__==raw["architectures"][0]
+             and cls.__module__.startswith("transformers.models.")]
+    demand(len(classes)==1,"unknown or ambiguous official HF implementation")
+    cls=classes[0];dist=distribution("transformers")
+    demand(transformers_version==dist.version,"official Transformers version differs from capture")
+    source=Path(inspect.getfile(cls)).resolve()
+    location=Path(dist.locate_file("")).resolve()
+    demand(source.is_relative_to(location),"official HF code outside installed distribution")
+    relative=source.relative_to(location).as_posix()
+    records=[f for f in dist.files or () if str(f)==relative]
+    demand(len(records)==1 and records[0].hash and records[0].hash.mode=="sha256",
+           "missing installed Transformers wheel source digest")
+    digest=hashlib.sha256(source.read_bytes())
+    demand(base64.urlsafe_b64encode(digest.digest()).decode().rstrip("=")==records[0].hash.value and
+           cap.get("class")==cls.__qualname__ and cap.get("hf_source")==digest.hexdigest()
+           and cap.get("producer")=="transformers.independent.cache",
+           "HF class or source differs from registered independent implementation")
+    return dict(module=cls.__module__,architecture=cls.__name__,source_sha256=digest.hexdigest(),
+                transformers=dist.version,wheel_record=relative)
+
+def compare_reference_rows(case, left, right, *, layers, vocab, require_cuda, config_utf8=None, transformers_version=None):
     """Compare independent official HF forward outputs, not aggregate summaries."""
     import torch
     from .release_d2_evidence import case_check
     requests=case_check(case,vocab)
     demand(left["producer"]==right["producer"]=="transformers.independent.cache" and
            left["hf_source"]==right["hf_source"] and left["class"]==right["class"],"different HF model code")
+    for cap in (left,right):verify_hf_implementation(cap,config_utf8,transformers_version)
     counts={}
     for arm in ("teacher","free"):
         counts[arm]=0

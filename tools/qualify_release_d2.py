@@ -145,7 +145,8 @@ def reference_calibration(dirs,target,manifest):
         verify_reference(cap["reference_execution"],expected_mode=mode,ident=ident)
     demand(a["reference_execution"]["owners"]==b["reference_execution"]["owners"] and
            a["reference_execution"]["calls"]==b["reference_execution"]["calls"],"placement changed actual model execution")
-    counts=compare_reference_rows(ident["case"],a,b,layers=layers,vocab=vocab,require_cuda=True)
+    counts=compare_reference_rows(ident["case"],a,b,layers=layers,vocab=vocab,require_cuda=True,
+                                  config_utf8=ident["checkpoint_config_utf8"],transformers_version=ident["transformers"])
     return {"case_sha256":ident["case_sha256"],"raw_sha256":[r["raw_sha256"],s["raw_sha256"]],"rows":counts,
             "checkpoint":ident["checkpoint_name"],"hf_class":b["class"],"hf_source":b["hf_source"],"accelerate":b["reference_execution"]["accelerate"]}
 
@@ -161,7 +162,8 @@ def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,referen
     demand(reports[2]["pid"]!=reports[3]["pid"] and (reports[2]["ended_ns"]<=reports[3]["started_ns"] or reports[3]["ended_ns"]<=reports[2]["started_ns"]),
            "singleton reruns must run separately")
     validate_identity(ident,reports)
-    from .d2_reference_execution import verify_reference
+    from .d2_reference_execution import verify_reference,verify_hf_implementation
+    hf_provenance=verify_hf_implementation(data[1],ident["checkpoint_config_utf8"],ident["transformers"])
     reference=verify_reference(data[1].get("reference_execution"),expected_mode=reference_mode,ident=ident)
     demand("tools/d2_reference_execution.py" in reports[1]["runtime_sources"],"missing HF placement source")
     calibration=None
@@ -199,7 +201,7 @@ def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,referen
                assembled[0]["checkpoint_sha256"]==ident["entry_checkpoint_sha256"],"unified entry mismatch")
     result=grade_numbers(case,*data)
     result.update(entry_scope="unified_manifest_observed" if assembled else "private_launcher_only_not_unified",
-        identity=ident,reference_execution=reference,reference_calibration=calibration,entry_identity=assembled[0] if assembled else None,
+        identity=ident,verified_hf_implementation=hf_provenance,reference_execution=reference,reference_calibration=calibration,entry_identity=assembled[0] if assembled else None,
         practical_status="PRACTICAL_PASS" if result["practical"] else "PRACTICAL_FAIL",
         strict_status="STRICT_PASS_THIS_PANEL" if result["strict"] else "STRICT_FAIL")
     result["runs"]=[{"arm":a["arm"],"raw_sha256":a["raw_sha256"],"run_id":a["run_id"]} for a in reports]

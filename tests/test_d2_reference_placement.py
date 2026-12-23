@@ -10,7 +10,9 @@ class ReferencePlacement(unittest.TestCase):
     def test_real_hf_offload_cycle_cpu_all_rows(self):
         from tools.make_manifest_tiny_checkpoint import fixture
         with tempfile.TemporaryDirectory() as d:
-            hf,_=fixture(d)
+            hf,manifest=fixture(d)
+            import transformers
+            extra=dict(config_utf8=(manifest.parent/"tiny"/"config.json").read_text(),transformers_version=transformers.__version__)
             panel=case("offload-test","boundary",requests(83,[4,5],[3,3],1),limits(2,2,8,16,16,32),{})
             def run(model,mode):
                 prepare(model,mode,"cpu")
@@ -20,12 +22,16 @@ class ReferencePlacement(unittest.TestCase):
                 self.assertEqual(set(ref["calls"].values()),{16})
                 return raw
             a,b=run(copy.deepcopy(hf),RESIDENT),run(copy.deepcopy(hf),OFFLOAD)
-            self.assertEqual(compare_reference_rows(panel,a,b,layers=2,vocab=83,require_cuda=False),{"teacher":15,"free":15})
+            self.assertEqual(compare_reference_rows(panel,a,b,layers=2,vocab=83,require_cuda=False,**extra),{"teacher":15,"free":15})
             with self.assertRaisesRegex(ValueError,"CUDA"):
-                compare_reference_rows(panel,a,b,layers=2,vocab=83,require_cuda=True)
+                compare_reference_rows(panel,a,b,layers=2,vocab=83,require_cuda=True,**extra)
+            for key,bad in (("class","WrongReference"),("hf_source","NOT_A_HASH"),("hf_source","0"*64)):
+                aa,bb=dict(a),dict(b);aa[key]=bb[key]=bad
+                with self.assertRaisesRegex(ValueError,"HF class or source"):
+                    compare_reference_rows(panel,aa,bb,layers=2,vocab=83,require_cuda=False,**extra)
             b["free"]["s1"]["logits"]=b["free"]["s1"]["logits"][:-1]
             with self.assertRaisesRegex(ValueError,"full-vocabulary"):
-                compare_reference_rows(panel,a,b,layers=2,vocab=83,require_cuda=False)
+                compare_reference_rows(panel,a,b,layers=2,vocab=83,require_cuda=False,**extra)
 
     def test_calibration_rejects_reused_arms_before_scoring(self):
         from tools.qualify_release_d2 import reference_calibration
