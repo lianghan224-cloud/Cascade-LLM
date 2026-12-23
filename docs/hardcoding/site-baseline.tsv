@@ -869,3 +869,60 @@ tools/validate_tiered_long_decode.py	run_session	route-table	167b4801d1774d70561
 tools/validate_tiered_long_decode.py	run_session	token-page-bound	f4da206f5d5d8c205feb6353	1	19	residency policy; owner/page lifecycle is not qualification
 layer_streaming/device_domains.py	<module>	device-declaration	6bf1d8feea4d2101c31d52b0	1	03	The central implementation/entry domain table, consumed by AttentionTarget and Dense manifest; does not grant qualification; tests/test_hardcode_hardware_domains.py.
 layer_streaming/providers/generic_cuda/nvrtc.py	CUDAKernelModule._check_owner	token-page-bound	5a901519b43cc3bd13a98379	1	06	Context-owner identity check before module use or release; tuple index 1 selects the owner device, not token range; tests/test_hardcode_hardware_domains.py.
+layer_streaming/attention/paged/abi.py	DevicePagedAttentionInput.validate_device_decode	indirect-batch-bound	b8f39eafa6b45cf2b9aac39e	1	10	each tensor in one plan has one device identity
+layer_streaming/attention/paged/abi.py	PagedAttentionInput.validate	indirect-token-bound	f1196a96cdd27ba7453de78d	1	10	each tensor in one plan has one device identity
+layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	28c55baec83f3ddda881231c	1	11	shape/stride/page extent and int32 ABI checks
+layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	3f135bd34aed826e4400a3e4	1	11	shape/stride/page extent and int32 ABI checks
+layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	7c9fc74e3536dc3ea9af1d46	1	11	shape/stride/page extent and int32 ABI checks
+layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	f223083793d75cbb4fa7821d	1	11	shape/stride/page extent and int32 ABI checks
+layer_streaming/attention/paged/native_flash_sdpa.py	validate_native_flash_profile	indirect-provider	c0244ad5a6683d89f6d0fec8	1	07	explicit older Native provider profile
+layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend._b2_batch	indirect-batch-bound	86da83161700e82437c3e12c	1	07	two rows only in explicit historical B2 recipe
+layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.admit_append	indirect-token-bound	f6bbc4982ae2420d79fb1f95	1	07	2K recipe cap, not generic context
+layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py	build_lookup	indirect-token-bound	db96984a4299b684669cab39	1	10	flat pool index range and zero slot shape
+layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py	snapshot_from_protected_request	indirect-batch-bound	a75bbec932e1034751e41266	1	10	flat pool index range and zero slot shape
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	indirect-batch-bound	1e4046e152b5fd9ca7edbcb8	1	07	fixed row count 4 is explicit old recipe; isolate callers
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	indirect-batch-bound	32b99e1593f8fb96bf9f92cb	1	07	fixed row count 4 is explicit old recipe; isolate callers
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	indirect-batch-bound	4aac9a944ff39a37da6bcf88	1	07	fixed row count 4 is explicit old recipe; isolate callers
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend.admit_append	indirect-batch-bound	39d5f0fc8e4dcdf3166241c4	1	07	fixed row count 4 is explicit old recipe; isolate callers
+layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchBackend.validate_profile	indirect-provider	59833ee33b2472c752176632	1	07	registry and route object identity in new explicit research entry
+layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchPlan.verify_registry	indirect-device-domain	e27e38e26fe8e383ed8c1254	1	07	registry and route object identity in new explicit research entry
+layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchPlan.verify_registry	indirect-provider	7fa8a30901b6d40300cdad65	1	07	registry and route object identity in new explicit research entry
+layer_streaming/attention/paged/native_varlen_research.py	_Scope.checked	indirect-provider	1c6332b58f2c5a86c3d3bc29	1	07	registry and route object identity in new explicit research entry
+layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	indirect-batch-bound	94a4bbb811c7341022024032	1	10	host view length and gathered page cursor endpoints
+layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	indirect-token-bound	42eeadbf9aa07053187835b6	1	10	host view length and gathered page cursor endpoints
+layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	indirect-token-bound	cc524e3229e46a86259af384	1	10	host view length and gathered page cursor endpoints
+layer_streaming/attention/paged/routing.py	classify_paged_workload	indirect-batch-bound	bd9d68412cbaf51f1cb3c303	1	09	1-D device length arrays
+layer_streaming/attention/paged/routing.py	classify_paged_workload	indirect-batch-bound	eccbcc129fa6e0b983bc534e	1	09	1-D device length arrays
+layer_streaming/attention_target.py	AttentionTarget.__post_init__	indirect-device-domain	4974034624e9f41f2a993690	1	03	physical paged scope and replay default only
+layer_streaming/attention_target.py	AttentionTarget.check_capture	indirect-device-domain	ae29d507a56cbbb09e31aedb	1	03	physical paged scope and replay default only
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	01a484e54dec175e1a5c6daa	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	0b6c4087149a12d006a8c6e1	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	55c259d3dc8e1ca6b8585529	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	5ee65ce9ad2ea86c167e2b66	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	6832ec6cdd7807a3f823ab35	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	a6beca33cd2f35734b0fe997	2	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	a79e846d03777ed02b0c136e	2	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	e31cdf54f79b6aa6e890448b	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
+layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.__init__	indirect-batch-bound	4813bd75887801e4cc4bd1f2	1	08	start=step=1 means contiguous dynamic decode width domain
+layer_streaming/batch_service_plan.py	resolve_phased_batch_service	indirect-device-domain	ddaeb3dadca4e188c42a1c3d	1	03	expected SM and explicit legacy fallback profile; witness tied to target
+layer_streaming/benchmarking.py	compare_benchmark_reports	indirect-token-bound	7e07d5464bbf32e35eddaf48	1	24	metric name/quantity selection, not model support
+layer_streaming/kv/device_metadata.py	DeviceKVPageMetadata.__post_init__	indirect-token-bound	9f97683e51e88e9732bf4064	1	10	one device per group of view arrays
+layer_streaming/kv/page_view.py	SelectedPageView.__post_init__	indirect-token-bound	1217ec9a9318f181f12135d4	1	10	device identity of page views
+layer_streaming/model_config.py	load_local_model_config	indirect-model-routing	a5f9489e2cb7c27669d76c01	1	12	loader labels are selected from resolved family contract
+layer_streaming/model_config.py	load_local_model_config	indirect-model-routing	e3f9bad23b199a90ab414751	1	12	loader labels are selected from resolved family contract
+layer_streaming/providers/cutlass/artifact.py	verify	indirect-device-domain	ccece910bef600452fde3223	1	15	binary compile targets, not runtime release qualification
+tools/accept_checkpoint.py	default_ids	indirect-token-bound	ba996d894c13b98dc2025ebf	1	13	valid BOS inside vocabulary range
+tools/benchmark_kv_real8b_modes.py	make_prompt	indirect-token-bound	7b18225fefa716f4c8fbf0d6	1	24	benchmark-specific BOS default
+tools/qualify_gather_sdpa_prefill.py	run_cuda_case	indirect-provider	62f7e6fa13032fc653c15035	1	23	fixed Gather operator probe and selected route identities
+tools/qualify_gather_sdpa_prefill.py	run_cuda_case	indirect-provider	6a75ff44aaa1664ca55870e2	1	23	fixed Gather operator probe and selected route identities
+tools/qualify_gather_sdpa_prefill.py	run_logic_case	indirect-provider	8cd2d195033d95cd6227635d	1	23	fixed Gather operator probe and selected route identities
+tools/qualify_generic_decode.py	checked_sources	indirect-provider	70a7b0c305d930e7b86703e7	1	26	frozen sources and exact Generic operator requested
+tools/qualify_generic_decode.py	compare	indirect-provider	03c0b8c66c365262e00847cb	1	26	frozen sources and exact Generic operator requested
+tools/qualify_native_varlen.py	main	indirect-model-routing	a10f4dc5fde56969b1e93021	1	12	qualification tool dispatches on resolved assembly, not model name
+tools/qualify_native_varlen.py	main	indirect-model-routing	f79d8a4fee4dc3c68b5b66c8	1	12	qualification tool dispatches on resolved assembly, not model name
+tools/qualify_release_d2.py	grade_directories	indirect-device-domain	466ba8e16cd73b0b4c7d5604	1	23	D2 exact research profile, not release label
+tools/qwen_single_cuda_service.py	validate_qwen_service_args	indirect-provider	efcc2a7d698d81f70988a8e6	1	12	explicit legacy Qwen entry requires fixed prefill and page profile
+tools/qwen_single_cuda_service.py	validate_qwen_service_args	indirect-token-bound	a2d19a58271ff94bd2152a64	1	12	explicit legacy Qwen entry requires fixed prefill and page profile
+tools/research_old_model_replay.py	verify_route_ledger	indirect-provider	50c904f9246109cd162f1f7a	1	07	frozen historical replay route selection
+tools/soak_kv_lifecycle_v1.py	main	indirect-token-bound	3f6ea5d1f845ff8e8f20c234	1	17	page-aligned matched-token equation
+tools/validate_active_tier.py	run_case	indirect-token-bound	23d41a0b7e3627c35bb77f59	2	19	loop cursor bounded by actual context

@@ -60,6 +60,62 @@ class Visitor(ast.NodeVisitor):
         self.stack.append(node.name); self.generic_visit(node); self.stack.pop()
     visit_ClassDef = visit_FunctionDef = visit_AsyncFunctionDef = block
 
+    def seed(self,tree):
+        # Local, non-executing dependency summary. Include *all* eligible
+        # writes (branches can rebind a name); never evaluate user code.
+        self.bindings={}
+        def walk(node,scope):
+            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+                scope=scope+(node.name,)
+            if isinstance(node,(ast.Assign,ast.AnnAssign)) and node.value is not None:
+                targets=node.targets if isinstance(node,ast.Assign) else [node.target]
+                v=node.value
+                # Only scalar/tuple literals, simple aliases, and simple
+                # constructed strings. No call, import or dynamic evaluation.
+                allowed=(ast.Name,ast.Load,ast.Attribute,ast.Constant,ast.Tuple,ast.Set,ast.List,
+                         ast.BinOp,ast.Add,ast.JoinedStr,ast.FormattedValue)
+                if all(isinstance(x,allowed) for x in ast.walk(v)):
+                    for t in targets:
+                        if isinstance(t,ast.Name):self.bindings.setdefault((scope,t.id),[]).append(v)
+            for child in ast.iter_child_nodes(node):walk(child,scope)
+        walk(tree,())
+    def indirect(self,node):
+        # A changing dependency must change the fingerprint even where
+        # the comparison syntax and variable name stay identical.
+        out={}
+        def build(sym,depth):
+            if depth==0:return
+            for j in range(len(self.stack),-1,-1):
+                vals=self.bindings.get((tuple(self.stack[:j]),sym),[])
+                if vals:
+                    for v in vals:
+                        k=ast.dump(v,include_attributes=False)
+                        if k in out:continue
+                        out[k]=v
+                        for a in ast.walk(v):
+                            if isinstance(a,ast.Name):build(a.id,depth-1)
+                    break
+        for n in ast.walk(node):
+            if isinstance(n,ast.Name):build(n.id,3)
+        return [out[k] for k in sorted(out)]
+    def alias_rule(self,node):
+        source=ast.unparse(node)
+        deps=self.indirect(node)
+        if not deps:return
+        ext=ast.Tuple(elts=[node]+deps,ctx=ast.Load())
+        context=source+' '+' '.join(ast.unparse(v) for v in deps)
+        literals=[s.value for s in ast.walk(ext) if isinstance(s,ast.Constant)]
+        strs=[x for x in literals if type(x) is str]
+        nums=[x for x in literals if type(x) is int]
+        if HARDWARE.search(context) and (nums or any(SM.search(x) for x in strs)): rule='indirect-device-domain'
+        elif re.search(r'\b(model_type|model_name|family|architecture)\b',context) and strs:rule='indirect-model-routing'
+        elif WIDTH.search(context) and nums:rule='indirect-batch-bound'
+        elif LENGTH.search(context) and nums:rule='indirect-token-bound'
+        elif any(PROVIDER.search(x) for x in strs):rule='indirect-provider'
+        else:return
+        self.emit(rule,node,ext)
+
+
     def visit_Compare(self,node):
         expr = ast.unparse(node)
         items = [i.value for i in ast.walk(node) if isinstance(i,ast.Constant)]
@@ -74,7 +130,8 @@ class Visitor(ast.NodeVisitor):
         elif nums and (WIDTH.search(identifiers) or WIDTH.search(expr) or any(isinstance(x,ast.Name) and x.id in ('n','b','N','B') for x in ast.walk(node))): rule = 'batch-bound'
         elif nums and LENGTH.search(expr): rule = 'token-page-bound'
         else: rule = None
-        self.emit(rule,node,node); self.generic_visit(node)
+        self.emit(rule,node,node) if rule else self.alias_rule(node)
+        self.generic_visit(node)
 
     def visit_Match(self,node):
         for case in node.cases:
@@ -144,7 +201,7 @@ def findings(path, src):
     if tag in ('data','control','integrity-manifest'): return []
     if path.endswith('.py'):
         tree = ast.parse(src,filename=path)
-        v=Visitor(); v.visit(tree)
+        v=Visitor(); v.seed(tree); v.visit(tree)
         return sorted(v.out)
     rows = []
     for n,line in enumerate(src.splitlines(),1):

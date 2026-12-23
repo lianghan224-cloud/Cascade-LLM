@@ -65,3 +65,13 @@ class TestHardcodingGate(unittest.TestCase):
         self.assertTrue(baseline.is_file())
         self.assertFalse(hc.findings("layer_streaming/budget.py","def admits(need,budget): return need <= budget"))
         self.assertEqual(hc.kind("deployment/docker/target_preflight.py"),"python")
+
+    def test_alias_and_constructed_family_depend_on_definition(self):
+        prefix="NAME='un'+'seen'\nWIDTH_LIMIT=7\n"
+        route="def pick(cfg,width):\n wrapper=cfg.model_type\n return wrapper == NAME or width == WIDTH_LIMIT\n"
+        _,err=self.run_case(prefix+route)
+        self.assertEqual({x['rule'] for x in err},{'indirect-model-routing','indirect-batch-bound'})
+        allow=["\t".join((*hc.key(x),"1","sample","unit fixture")) for x in err]
+        self.assertEqual(self.run_case(prefix+route,allow=allow)[1],[])
+        changed=self.run_case(prefix.replace('LIMIT=7','LIMIT=9')+route,allow=allow)[1]
+        self.assertEqual([x['rule'] for x in changed],['indirect-batch-bound'])
