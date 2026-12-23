@@ -40,7 +40,13 @@
       "test_hardcoding_audit",
       "test_hc_ragged_contract",
       "test_hc_entry_rejection",
-      "test_cutlass_artifact_selection"
+      "test_cutlass_artifact_selection",
+      "test_hc_hybrid_budget",
+      "test_hc_pp_descriptor",
+      "test_hc_transfer_ownership",
+      "test_hc_tier_generation",
+      "test_hc_cross_state",
+      "test_hc_expert_ticket"
     ],
     "dense_fake": [
       "test_dense_decode_execution",

@@ -867,6 +867,9 @@
     "layer_streaming/transfer_compare.py": {
       "executable": false
     },
+    "layer_streaming/transfer_owner.py": {
+      "executable": false
+    },
     "layer_streaming/validation_data.py": {
       "executable": false
     },
@@ -1290,13 +1293,31 @@
     "tests/test_hardware_provider_registry.py": {
       "executable": false
     },
+    "tests/test_hc_cross_state.py": {
+      "executable": false
+    },
     "tests/test_hc_entry_rejection.py": {
+      "executable": false
+    },
+    "tests/test_hc_expert_ticket.py": {
+      "executable": false
+    },
+    "tests/test_hc_hybrid_budget.py": {
+      "executable": false
+    },
+    "tests/test_hc_pp_descriptor.py": {
       "executable": false
     },
     "tests/test_hc_public_entry_loopback.py": {
       "executable": false
     },
     "tests/test_hc_ragged_contract.py": {
+      "executable": false
+    },
+    "tests/test_hc_tier_generation.py": {
+      "executable": false
+    },
+    "tests/test_hc_transfer_ownership.py": {
       "executable": false
     },
     "tests/test_humaneval_isolation.py": {
