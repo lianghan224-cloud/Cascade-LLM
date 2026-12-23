@@ -47,6 +47,20 @@ def kind(path):
         return 'deployment'
     return 'data'
 
+# Narrow domains: a request count is not len(tokens)/len(arbitrary tensors).
+COUNT_SYMBOLS = frozenset('batch_size batch_width width n_req n_reqs n_requests num_req num_requests request_count row_count n_rows active_width'.split())
+OWNER_SEQUENCES = frozenset('rows requests request_ids owners work_items seqs sequence_ids'.split())
+MODEL_SYMBOLS = frozenset('model_type model_name family architecture'.split())
+
+
+def symbol(node):
+    return node.id if isinstance(node,ast.Name) else node.attr if isinstance(node,ast.Attribute) else None
+
+
+def row_count(node):
+    return (isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='len'
+            and len(node.args)==1 and not node.keywords and symbol(node.args[0]) in OWNER_SEQUENCES)
+
 class Visitor(ast.NodeVisitor):
     def __init__(self):
         self.stack = []; self.out = []
@@ -69,13 +83,21 @@ class Visitor(ast.NodeVisitor):
     def seed(self,tree):
         # Local, non-executing dependency summary. Include *all* eligible
         # writes (branches can rebind a name); never evaluate user code.
-        self.bindings={}
+        self.bindings={}; self.route_defs={}; self.parameters={}
         def walk(node,scope):
             if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
                 scope=scope+(node.name,)
+                if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                    args=node.args
+                    self.parameters[scope]={p.arg for p in [*args.posonlyargs,*args.args,*args.kwonlyargs,
+                        *([args.vararg] if args.vararg else []),*([args.kwarg] if args.kwarg else [])]}
             if isinstance(node,(ast.Assign,ast.AnnAssign)) and node.value is not None:
                 targets=node.targets if isinstance(node,ast.Assign) else [node.target]
                 v=node.value
+                # Keep lexical definitions for lookup/selector analysis separate from
+                # the older literal comparison rules. Dict values are never executed.
+                for t in targets:
+                    if isinstance(t,ast.Name): self.route_defs.setdefault((scope,t.id),[]).append(v)
                 # Only scalar/tuple literals, simple aliases, and simple
                 # constructed strings. No call, import or dynamic evaluation.
                 allowed=(ast.Name,ast.Load,ast.Attribute,ast.Constant,ast.Tuple,ast.Set,ast.List,
@@ -122,6 +144,46 @@ class Visitor(ast.NodeVisitor):
         self.emit(rule,node,ext)
 
 
+    def lookup_defs(self,expr,depth=3):
+        """Direct syntax + at most three static name bindings, never evaluating calls.
+        Follow the *definition* scope and stop at parameter shadowing. Union of
+        possible local writes (conservative), not a CFG or interprocedural solver.
+        """
+        seen=set(); out=[]
+        def walk(e,sc,remaining):
+            stamp=(sc,ast.dump(e,include_attributes=False))
+            if stamp in seen: return
+            seen.add(stamp); out.append(e)
+            if not remaining or not isinstance(e,ast.Name): return
+            for i in range(len(sc),-1,-1):
+                at=sc[:i]; values=self.route_defs.get((at,e.id),[])
+                if values:
+                    for v in values: walk(v,at,remaining-1)
+                    return
+                if e.id in self.parameters.get(at,()): return
+        walk(expr,tuple(self.stack),depth)
+        return out
+
+    def dispatch_lookup(self,node,table,selector):
+        tables=[d for d in self.lookup_defs(table) if isinstance(d,ast.Dict)]
+        if not tables: return  # dynamic capability registration is not a literal dispatch table
+        selectors=self.lookup_defs(selector)
+        for d in tables:
+            keys={type(k.value) for k in d.keys if isinstance(k,ast.Constant)}
+            if int in keys and any(symbol(x) in COUNT_SYMBOLS or row_count(x) for x in selectors):
+                rule='batch-dispatch-map'
+            elif str in keys and any(symbol(x) in MODEL_SYMBOLS for x in selectors):
+                rule='model-dispatch-map'
+            else: continue
+            # The lookup expression, source keys/values and bounded selector
+            # provenance all contribute to the occurrence fingerprint.
+            extra=([d] if d is not table else [])+selectors[1:]
+            self.emit(rule,node,ast.Tuple(elts=[node,*extra],ctx=ast.Load()) if extra else node)
+
+    def visit_Subscript(self,node):
+        if isinstance(node.ctx,ast.Load): self.dispatch_lookup(node,node.value,node.slice)
+        self.generic_visit(node)
+
     def visit_Compare(self,node):
         expr = ast.unparse(node)
         items = [i.value for i in ast.walk(node) if isinstance(i,ast.Constant)]
@@ -136,7 +198,20 @@ class Visitor(ast.NodeVisitor):
         elif nums and (WIDTH.search(identifiers) or WIDTH.search(expr) or any(isinstance(x,ast.Name) and x.id in ('n','b','N','B') for x in ast.walk(node))): rule = 'batch-bound'
         elif nums and LENGTH.search(expr): rule = 'token-page-bound'
         else: rule = None
-        self.emit(rule,node,node) if rule else self.alias_rule(node)
+        if rule:
+            self.emit(rule,node,node)
+        else:
+            # Preserve previously reviewed comparisons and their dependency
+            # fingerprints. Broaden only the previously missed operand source.
+            before=len(self.out); self.alias_rule(node)
+            if len(self.out)==before:
+                operands=[node.left,*node.comparators]
+                sources=[self.lookup_defs(op) for op in operands]
+                counts=[x for options in sources for x in options if row_count(x)]
+                limits=[x for options in sources for x in options if isinstance(x,ast.Constant) and type(x.value) is int]
+                if counts and limits:
+                    extra=[x for options in sources for x in options[1:]]
+                    self.emit('indirect-row-count',node,ast.Tuple(elts=[node,*extra],ctx=ast.Load()) if extra else node)
         self.generic_visit(node)
 
     def visit_For(self,node):
@@ -173,6 +248,8 @@ class Visitor(ast.NodeVisitor):
 
     def visit_Call(self,node):
         name = ast.unparse(node.func)
+        if isinstance(node.func,ast.Attribute) and node.func.attr=='get' and node.args:
+            self.dispatch_lookup(node,node.func.value,node.args[0])
         if name.endswith(('startswith','endswith','fullmatch','match','isinstance')) and (
             MODEL.search(ast.unparse(node)) or PROVIDER.search(ast.unparse(node)) or SM.search(ast.unparse(node))):
             self.emit('dispatch-identity',node,node)

@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -97,3 +98,37 @@ class TestHardcodingGate(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(hc.main(['--root',str(root)]),0)
                 self.assertEqual(hc.main(['--root',str(root),'--strict-inventory']),1)
+
+    def test_consumed_literal_dispatch_sources_in_strict_cli(self):
+        # One real index and process per control. Assert the use site, not a
+        # declaration elsewhere that could mask an undetected dispatch.
+        controls = [
+            ('def select_by_size(batch_size,single,shared):\n return {7: single}.get(batch_size,shared)',2,'batch-dispatch-map'),
+            ('def select_by_arch(model_type,special,shared):\n return {"llama": special}.get(model_type,shared)',2,'model-dispatch-map'),
+            ('def choose(rows,fixed,dynamic):\n size=len(rows)\n if size==7: return fixed(rows)\n return dynamic(rows)',3,'indirect-row-count'),
+            ('def choose(batch_size,single):\n return {7: single}[batch_size]',2,'batch-dispatch-map'),
+            ('def choose(model_type,special):\n return {"llama": special}[model_type]',2,'model-dispatch-map'),
+            ('def choose(rows,single,shared):\n impl={7: single}\n size=len(rows)\n return impl.get(size,shared)',4,'batch-dispatch-map'),
+            ('def choose(cfg,special):\n impl={"llama":special}\n tag=cfg.model_type\n return impl[tag]',4,'model-dispatch-map'),
+            ('def choose(requests):\n n0=len(requests)\n size=n0\n return size==7',4,'indirect-row-count'),
+            ('def choose(registry,model_type):\n return registry[model_type]',2,None),
+            ('def read(version,a,b):\n return {1:a,2:b}[version]',2,None),
+            ('def abi(loaded):\n return loaded.abi_version==2',2,None),
+            ('def length(rows,tensor):\n return tensor.numel()==len(rows)',2,None),
+            ('def outer(rows):\n size=len(rows)\n def inner(size): return size==7',3,None),
+        ]
+        for code,line,rule in controls:
+            with self.subTest(code=code),tempfile.TemporaryDirectory() as folder:
+                repo=Path(folder); path='layer_streaming/probe.py'
+                target=repo/path; target.parent.mkdir(); target.write_text(code+'\n')
+                manifest=repo/hc.BASELINE; manifest.parent.mkdir(parents=True);manifest.write_text('')
+                subprocess.run(['git','init','-q'],cwd=repo,check=True)
+                subprocess.run(['git','add','--',path,hc.BASELINE],cwd=repo,check=True)
+                proc=subprocess.run([sys.executable,'-I',str(ROOT/hc.SCANNER),'--root',str(repo),
+                                     '--strict-inventory'],capture_output=True,text=True)
+                self.assertEqual(proc.returncode,int(rule is not None),proc.stderr)
+                if rule:
+                    self.assertTrue(any(x.startswith(f'{path}:{line} ') and f' {rule} ' in x
+                                        for x in proc.stderr.splitlines()),proc.stderr)
+                else:
+                    self.assertFalse(proc.stderr)
