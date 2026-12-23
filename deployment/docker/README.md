@@ -81,3 +81,30 @@ smoke with NVIDIA target, numerical, service or performance qualification.
 Historical evidence remains outside the image; see docs/HISTORY_ARCHIVE_INDEX.md.
 
 Root aliases remain for compatibility. compose.dev.yaml is an explicit development override, not a second default. Optional provider bundle helpers do not grant qualification to R6.8 Dense.
+
+### Explicit checkpoint-bound preflight
+
+The built-in one-shot smoke remains an explicit legacy recipe; only its launcher
+passes `--legacy-smoke` to the hardware preflight. Its historical Llama checksum
+file is not a generic model allowlist.
+
+For supported Native research manifests, use the same execution manifest as
+`cascade run`, `cascade benchmark` or `cascade serve`. Put the manifest and
+request files in the read-only config mount, and the checkpoint in the model
+mount. The manifest's checkpoint path must resolve inside that mount. For example
+(on a later authorized GPU host, NOT_RUN here):
+
+```bash
+docker compose run --rm cascade run --execution-manifest /config/entry.json \
+  --requests /config/requests.json --output /results/research.json
+```
+
+The preflight verifies that exact checkpoint identity before initializing CUDA,
+requires an exact authorized GPU UUID and matching target SM, derives minimum
+GPU and pinned reservations from the manifest, and leaves complete runtime
+admission to the runtime itself. It does not qualify the model. Duplicate/missing
+manifest arguments, incorrect digest, unsupported target or escaped model mount
+are refused; no fallback to the legacy model occurs. A legacy invocation without
+an explicit smoke recipe or bound manifest cannot be treated as verified.
+The current image remains network-isolated; a port supplied to `serve` is a
+container-local port, not an external listener.

@@ -1,0 +1,42 @@
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from deployment.docker.preflight_manifest import (
+    verify_deployment_input, entry_manifest_arg, expected_uuid, preflight_reserves)
+from layer_streaming.entry_manifest import NATIVE
+from tools.make_manifest_tiny_checkpoint import fixture
+
+class DeploymentManifest(unittest.TestCase):
+    def test_real_artifact_and_relocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); _, path=fixture(root/"weights")
+            data=json.loads(path.read_text()); data["profile"]=NATIVE
+            data["native"]={"sm":"sm89","max_context":128,"workspace_mib":31}
+            data["limits"].update(gpu_weight_budget_mib=123,pinned_budget_mib=17,safety_margin_mib=11)
+            path.write_text(json.dumps(data))
+            args=["--execution-manifest",str(path)]
+            result=verify_deployment_input(args,model_root=root,source_root=root)
+            self.assertEqual(result["target"],"sm89")
+            self.assertEqual(preflight_reserves(result),tuple(x*1024**2 for x in (165,17,17)))
+            copied=root/"other";shutil.copytree(path.parent,copied)
+            moved=verify_deployment_input(["--execution-manifest",str(copied/path.name)],model_root=root,source_root=root)
+            self.assertEqual(result["checkpoint_sha256"],moved["checkpoint_sha256"])
+            self.assertNotEqual(result["checkpoint"],moved["checkpoint"])
+            config=copied/"tiny"/"config.json"
+            config.write_text(config.read_text()+" ")
+            with self.assertRaises(ValueError):
+                verify_deployment_input(["--execution-manifest",str(copied/path.name)],model_root=root,source_root=root)
+            with self.assertRaisesRegex(ValueError,"outside"):
+                verify_deployment_input(args,model_root=copied,source_root=root)
+    def test_arg_boundaries(self):
+        self.assertEqual(entry_manifest_arg(["serve","--port","8123","--execution-manifest=x"]),"x")
+        self.assertEqual(entry_manifest_arg(["run","--execution-manifest","x"]),"x")
+        for a in ([],["--execution-manifest"],["--execution-manifest="],["--execution-manifest=x","--execution-manifest","y"]):
+            with self.assertRaises(ValueError):
+                entry_manifest_arg(a)
+        self.assertEqual(expected_uuid("GPU-12345678-AAAA-bbbb-1234-123456789abc"),"GPU-12345678-aaaa-bbbb-1234-123456789abc")
+        for value in ("GPU-REPLACE","GPU-1","MIG-12345678-aaaa-bbbb-1234-123456789abc"):
+            with self.assertRaises(ValueError):expected_uuid(value)

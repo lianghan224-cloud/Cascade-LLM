@@ -2,7 +2,7 @@ import os,sys,json,subprocess,time,hashlib,traceback
 from pathlib import Path
 from smoke_contract import validate_smoke_report
 out=Path(os.environ['SMOKE_OUTPUT_DIR']); records=[]; error=None; code=1
-commands=[['/opt/cascade/deployment/docker/preflight.sh'],
+commands=[['/opt/cascade/deployment/docker/preflight.sh','--legacy-smoke'],
           [sys.executable,'-m','layer_streaming.cli','run','--config',
            '/opt/cascade/configs/llama8b-smoke.json','--output',str(out/'run_report.json')]]
 try:
