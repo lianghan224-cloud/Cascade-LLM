@@ -1,24 +1,32 @@
 """Historical fixed batch recipe boundary. Dynamic declarations never enter this module."""
 from .batch_schedule import FULL_SINGLETON, BatchScheduleCapability
 
+_STRICT_NAMES = (
+    "native_flash_sdpa_decode_b2", "native_flash_sdpa_decode_b4_short",
+    "native_flash_sdpa_decode_b2_2k", "native_flash_sdpa_decode_b2_2k_serial_attention",
+)
+_COMPACT = "native_flash_sdpa_decode_mha_serial_rows"
+_REGISTERED_STRICT = (*_STRICT_NAMES, _COMPACT)
+
+def uses_fixed_recipe(backend, selected):
+    """Recognize explicit legacy identities and suspicious markers for fail-closed checks."""
+    profile = getattr(backend, "admission_profile", None)
+    return (any(name in _REGISTERED_STRICT for name in (
+        selected, getattr(backend, "name", None), getattr(type(backend), "name", None),
+        getattr(profile, "decode_provider", None),
+    )) or any(getattr(backend, marker, False) for marker in (
+        "phase_separated_native_b2", "phase_separated_native_b2_2k", "phase_separated_native_b4",
+    )))
+
 def project_fixed_recipe(backend, selected, *, prefill_name, no_dispatcher, allow_reference):
+    if not uses_fixed_recipe(backend, selected):
+        return None
     backend_name = getattr(backend, "name", None)
     profile = getattr(backend, "admission_profile", None)
-    strict_names = (
-        "native_flash_sdpa_decode_b2", "native_flash_sdpa_decode_b4_short",
-        "native_flash_sdpa_decode_b2_2k", "native_flash_sdpa_decode_b2_2k_serial_attention",
-    )
-    compact = "native_flash_sdpa_decode_mha_serial_rows"
-    registered_strict = (*strict_names, compact)
-    identifies_strict = any(name in registered_strict for name in (
-        selected, backend_name, getattr(type(backend), "name", None),
-        getattr(profile, "decode_provider", None),
-    ))
+    strict_names, compact, registered_strict = _STRICT_NAMES, _COMPACT, _REGISTERED_STRICT
     phase_marker = getattr(backend, "phase_separated_native_b2", None)
     long_marker = getattr(backend, "phase_separated_native_b2_2k", False)
     four_marker = getattr(backend, "phase_separated_native_b4", False)
-    if not identifies_strict and not (phase_marker or long_marker or four_marker):
-        return None
     if (selected != backend_name or backend_name not in registered_strict
             or phase_marker is not True
             or long_marker is not (backend_name in strict_names[2:])

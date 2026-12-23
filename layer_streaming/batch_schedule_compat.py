@@ -48,7 +48,9 @@ def _project_batch_capability(backend, selected, *, prefill_name=_NO_DISPATCHER,
             page_size=profile.page_size, phase_routes=(("prefill" if ragged else "full_prefill", profile.prefill_provider),
                                                       ("decode", selected)),
             aggregate_prefill_tokens=backend.plan.max_prefill_batch_tokens)
-    from .legacy_schedule_capability import project_fixed_recipe
+    from .legacy_schedule_capability import project_fixed_recipe, uses_fixed_recipe
+    if not uses_fixed_recipe(backend, selected):
+        return None
     return project_fixed_recipe(backend, selected, prefill_name=prefill_name,
                                 no_dispatcher=_NO_DISPATCHER, allow_reference=allow_reference)
 
