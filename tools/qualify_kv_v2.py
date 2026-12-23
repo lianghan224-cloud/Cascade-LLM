@@ -75,7 +75,9 @@ def main():
     quality = None if args.quality is None else read(args.quality)
 
     provider_item = hardware.get("providers", {}).get(contract.provider_name, {})
-    cases = provider_item.get("cases", ())
+    from tools.qualification_targets import matrix_status, observed_execution, targets
+    observed = observed_execution(hardware, contract.architecture, contract.provider_name)
+    cases = provider_item.get("cases", ()) if observed else ()
     l0 = {
         "level": "L0",
         "passed": bool(cases)
@@ -150,7 +152,7 @@ def main():
     elif l0["passed"] and l1["passed"]:
         final_status = "smoke_passed"
     else:
-        final_status = "compiled"
+        final_status = "compiled" if observed else "declared"
 
     common = {
         "provider": contract.provider_name,
@@ -220,29 +222,31 @@ def main():
         write_report(args.output_dir / filename, report)
 
     matrix_rows = []
-    for architecture in ("sm80", "sm86", "sm89", "sm90"):
+    for architecture in targets(hardware.get("providers", {}), contract.architecture, hardware.get("hardware", {}).get("architecture")):
         item = hardware.get("providers", {}).get(architecture, {})
-        status = final_status if architecture == contract.architecture else item.get("status", "declared")
+        examined, status = matrix_status(hardware, architecture, contract, final_status)
         matrix_rows.append(
             {
                 "architecture": architecture,
                 "physical_hardware": bool(item.get("physical_hardware_available", False)),
                 "provider_loaded": bool(item.get("bundle_load_path_present", False)),
                 "status": status,
+                "reported_input_status": item.get("status"),
                 "numerical": (
-                    "passed" if architecture == contract.architecture and numerical_passed else "not_run"
+                    "passed" if examined and numerical_passed else "not_run"
                 ),
                 "performance": (
-                    "passed" if architecture == contract.architecture and performance_passed else "not_run"
+                    "passed" if examined and performance_passed else "not_run"
                 ),
                 "production": (
-                    "passed" if architecture == contract.architecture and production_passed else "not_passed"
+                    "passed" if examined and production_passed else "not_passed"
                 ),
             }
         )
     matrix = {
         "schema_version": 1,
         "contract_version": contract.schema_version,
+        "scope": "offline legacy KV evidence aggregation, not release authority",
         "rows": matrix_rows,
     }
     (args.output_dir / "compatibility_matrix.json").write_text(
@@ -279,6 +283,7 @@ def main():
         inputs.append(args.quality)
     manifest = {
         "schema_version": 1,
+        "scope": "offline legacy KV evidence aggregation, not release authority",
         "qualification_status": final_status,
         "production_passed": production_passed,
         "inputs": [

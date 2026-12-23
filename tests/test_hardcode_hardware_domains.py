@@ -201,3 +201,46 @@ class HardwareDomains(unittest.TestCase):
             self.assertEqual(new.as_dict()["qualification_status"],"declared")
             self.assertEqual(new.as_dict()["historical_qualification_status"],label)
         with self.assertRaises(ValueError):replace(cap,qualification_status="production")
+
+    def test_report_targets_follow_actual_registry_and_offline_evidence(self):
+        from types import SimpleNamespace
+        from tools.qualification_targets import targets, observed_execution, matrix_status
+        from tools import qualify_kv_v2,qualify_paged_hardware
+        import inspect
+        # Actual harnesses both call the common enumerator. An architecture key
+        # newly present in the input is accounted for, not silently absent.
+        for mod in (qualify_kv_v2,qualify_paged_hardware):self.assertIn('in targets(',inspect.getsource(mod.main))
+        c=SimpleNamespace(architecture='sm86',provider_name='sm86')
+        row=dict(provider='sm86',physical_hardware_available=True,bundle_load_path_present=True,executed=True)
+        h=dict(hardware=dict(architecture='sm86'),providers={'sm86':row,'sm100':dict(status='production')})
+        self.assertIn('sm100',targets(h['providers']))
+        self.assertIn('sm108',targets({},'sm108'))
+        self.assertNotIn('generic_cuda',targets({'generic_cuda':{}}))
+        self.assertTrue(observed_execution(h,'sm86','sm86'))
+        self.assertEqual(matrix_status(h,'sm86',c,'smoke_passed'),(True,'smoke_passed'))
+        self.assertEqual(matrix_status(h,'sm100',c,'smoke_passed'),(False,'declared'))
+        row['executed']=False
+        self.assertEqual(matrix_status(h,'sm86',c,'smoke_passed'),(False,'declared'))
+
+    def test_hardware_report_actual_main_simulated_new_device_no_implicit_run(self):
+        from tools import qualify_paged_hardware as op
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from contextlib import ExitStack, redirect_stdout
+        from tempfile import TemporaryDirectory
+        import json,io,sys
+        from pathlib import Path
+        with TemporaryDirectory() as d, ExitStack() as stack:
+            output=Path(d)/"report.json"
+            for name,val in (("is_available",True),("set_device",None),("get_device_capability",(10,0)),
+                             ("get_device_name","simulation"),("get_device_properties",SimpleNamespace(total_memory=2000))):
+                stack.enter_context(patch.object(op.torch.cuda,name,return_value=val))
+            stack.enter_context(patch.object(sys,"argv",["qualify","--output",str(output)]))
+            no=stack.enter_context(patch.object(op,"run_case",side_effect=AssertionError("undeclared execution")))
+            with redirect_stdout(io.StringIO()):op.main()
+            no.assert_not_called()
+            rows=json.loads(output.read_text())["providers"]
+            self.assertEqual(rows["sm100"]["status"],"unsupported")
+            self.assertTrue(rows["sm100"]["physical_hardware_available"])
+            self.assertFalse(rows["sm100"]["bundle_load_path_present"] or rows["sm100"]["executed"])
+            self.assertFalse(any(x["executed"] for x in rows.values()))

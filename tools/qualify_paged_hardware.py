@@ -193,7 +193,8 @@ def main():
     registry = default_paged_registry()
     capabilities = registry.capabilities()
     providers = {}
-    for target in ("sm80", "sm86", "sm89", "sm90"):
+    from tools.qualification_targets import targets
+    for target in targets(capabilities, detected):
         capability = capabilities.get(target)
         item = {
             "provider": target,
@@ -256,6 +257,7 @@ def main():
         providers[target] = item
     report = {
         "schema_version": 1,
+        "scope": "SM-named paged-provider operator smoke; not model or release qualification",
         "hardware": {
             "device": torch.cuda.get_device_name(device),
             "architecture": detected,
