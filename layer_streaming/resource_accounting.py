@@ -156,6 +156,14 @@ def require_empty(s, *, gpu):
         if not str(s["device"]).startswith("cuda") or not s["estimate"] or not s["card"] or not s["allocator"]:
             raise ValueError("missing actual CUDA resource evidence")
         a=s["allocator"]
+        c=s["card"]
+        hw=s["run_identity"]["hardware"]
+        for k in ("active","reserved","peak_active","peak_reserved"):nonnegative(a[k],k)
+        if not (0<nonnegative(c["device_total"],"device_total")<=hw["physical_vram_bytes"]
+                and 0<=nonnegative(c["device_used"],"device_used")<=c["device_total"]
+                and c["device_total"]==hw["cuda_visible_bytes"] and a["peak_reserved"]<=c["device_total"]
+                and s["estimate"]["gpu_total_bytes"]<=c["device_total"]):
+            raise ValueError("sample exceeds physical device or budget identity")
         if not 0<nonnegative(a["active"],"active")<=a["reserved"] or a["active"]>a["peak_active"] or a["reserved"]>a["peak_reserved"]:
             raise ValueError("inconsistent CUDA allocator readings")
         p=s["persistent_allocations"]
@@ -167,9 +175,14 @@ def require_empty(s, *, gpu):
         raise ValueError("invalid CPU evidence identity")
 
 
-def validate_soak(samples, counters, *, gpu):
+def validate_soak(samples, counters, *, gpu, live_run=None):
     if type(gpu) is not bool or len(samples)<2:
         raise ValueError("missing distinct drains")
+    if gpu:
+        if type(live_run) is not _LiveGPURun:raise ValueError("GPU pass requires current non-serialized live receipts")
+        live_run.verify(samples)
+        if getattr(live_run,"_counts",None)!=counters:raise ValueError("unbound request/receipt counts")
+    elif live_run is not None:raise ValueError("CPU cannot borrow GPU provenance")
     for s in samples:
         require_empty(s,gpu=gpu)
     times=[s["time"] for s in samples]
@@ -190,3 +203,97 @@ def validate_soak(samples, counters, *, gpu):
            or len(values)>=4 and all(b>a for a,b in zip(values,values[1:]))):
             raise ValueError(k+" grows across comparable post-warmup drains")
     return "GPU_SOAK_PASS" if gpu else "CPU_LIFECYCLE_ONLY"
+
+# Only the qualification driver can obtain a non-serialized, process-bound
+# receipt. This is evidence provenance for trusted project code, not an auth API.
+class _LiveGPURun:
+    def __init__(self, scheduler, entry, source, reviewer, hardware):
+        import os
+        import re
+        import torch
+        self.s = scheduler
+        self.device = torch.device(scheduler.kv_runtime.device)
+        if self.device.type!="cuda" or torch.device(scheduler.model_runtime.device)!=self.device:
+            raise ValueError("CPU or mixed device cannot bind a CUDA acceptance")
+        from .mixed_runtime import MixedDtypeRuntime
+        rt=scheduler.model_runtime
+        if (type(rt) is not MixedDtypeRuntime or not rt.transfer_slots or
+            not all(torch.is_tensor(t) and t.is_cuda and t.device==self.device for t in
+                    (scheduler.kv_runtime.store.keys,scheduler.kv_runtime.store.values,*rt.transfer_slots)) or
+            not isinstance(rt.resource_envelope,RankEnvelope)):
+            raise ValueError("GPU qualification requires actual rank tensors and device-local streamed slots")
+        self.pid=os.getpid()
+        self.reviewer,self.hardware=reviewer,hardware
+        current=reviewer()
+        if current!=source or type(source)!=dict or len(source.get("git",()))!=2:
+            raise ValueError("source tree not frozen")
+        fields=("weights_sha256","model_config_sha256","tokenizer_sha256","checkpoint_sha256","plan_sha256")
+        def digest(x,n):return isinstance(x,str) and re.fullmatch(r"[0-9a-f]{"+str(n)+r"}",x)
+        if (not all(digest(x,40) for x in source["git"]) or not all(digest(source.get(k),64) for k in ("source_sha256","driver_sha256"))
+            or not isinstance(entry,dict) or entry.get("profile")!="native_varlen_research"
+            or not all(digest(entry.get(k),64) for k in fields) or entry.get("device")!=str(self.device)):
+            raise ValueError("incomplete manifest/checkout/plan evidence")
+        actual=hardware(self.device)
+        if (not isinstance(actual,dict) or not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}",actual.get("uuid",""))
+            or type(actual.get("sm")) is not list or len(actual["sm"])!=2 or
+            any(type(x)!=int or x<0 for x in actual["sm"]) or actual["sm"][0]<1
+            or type(actual.get("physical_vram_bytes"))!=int or type(actual.get("cuda_visible_bytes"))!=int
+            or not 0<actual["cuda_visible_bytes"]<=actual["physical_vram_bytes"] or not actual.get("driver")
+            or entry.get("native",{}).get("sm")!="sm%d%d"%tuple(actual["sm"])):
+            raise ValueError("driver identity, manifest target or whole-card capacity mismatch")
+        self.id={"source":source,"entry":entry,"hardware":actual,"device":str(self.device),
+                 "torch":str(torch.__version__),"cuda_build":torch.version.cuda}
+        self._observed={}
+    def capture(self):
+        from copy import deepcopy
+        s=capture_dense_resources(self.s,sample_card=True)
+        if self.hardware(self.device)!=self.id["hardware"]:
+            raise ValueError("device identity changed")
+        s["run_identity"]=deepcopy(self.id)
+        self._observed[s["time"]]=self._digest(s)
+        return s
+    @staticmethod
+    def _digest(s):
+        import hashlib,json
+        return hashlib.sha256(json.dumps(s,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).digest()
+    def verify(self,samples):
+        import os
+        if (os.getpid()!=self.pid or self.reviewer()!=self.id["source"] or self.hardware(self.device)!=self.id["hardware"]):
+            raise ValueError("run provenance changed")
+        for s in samples:
+            held=self._observed.get(s["time"])
+            if not held or held!=self._digest(s):
+                raise ValueError("unobserved or modified CUDA drain")
+    def discard(self,s):
+        self._observed.pop(s["time"],None)
+    def begin_waves(self,expected,order,first_request_id):
+        if hasattr(self,"_isolation") or not expected or set(expected)!=set(order) or not first_request_id:
+            raise ValueError("missing independent serial reference or repeated session")
+        self._isolation={k:tuple(v) for k,v in expected.items()}
+        self._order=tuple(order);self._last_request=first_request_id
+        self._counts={k:0 for k in ("submitted","finished","cancelled","failed","replacements","cross_page","mixed_lengths")}
+
+    def observe_step(self):
+        if not hasattr(self,"_counts"):return
+        with self.s._lock:
+            rows=tuple(self.s.active)
+            self._counts["mixed_lengths"]|=int(len({len(r.prompt) for r in rows})>1)
+            self._counts["cross_page"]|=int(any(len(r.state.block_table.handles)>1 for r in rows))
+
+    def accept_wave(self,output,cut):
+        if not hasattr(self,"_counts"):raise ValueError("missing live serial reference")
+        order=self._order+(self._order[:1] if cut else ())
+        ids={r["request_id"] for r in output}
+        if (tuple(r["sample_id"] for r in output)!=order or len(ids)!=len(order)
+                or ids!=set(range(self._last_request+1,self._last_request+1+len(order)))):
+            raise ValueError("wave lost or reused a live request identity")
+        with self.s._lock:actual=dict(self.s.recent)
+        for i,row in enumerate(output):
+            cancelled=cut and i==0;status="cancelled" if cancelled else "finished"
+            tokens=tuple(row["token_ids"]);gold=self._isolation[row["sample_id"]]
+            if (row.get("error") or row["status"]!=status or actual[row["request_id"]]!=status or
+                not tokens or tokens!=gold[:len(tokens)] or cancelled!=(len(tokens)<len(gold))):
+                raise ValueError("terminal/serial evidence mismatch")
+        self._last_request+=len(order)
+        self._counts["submitted"]+=len(order);self._counts["finished"]+=len(order)-int(cut)
+        self._counts["cancelled"]+=int(cut);self._counts["replacements"]+=int(cut)

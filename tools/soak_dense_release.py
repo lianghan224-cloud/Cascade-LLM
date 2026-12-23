@@ -1,21 +1,22 @@
 """D1 fail-closed manifest soak. No CUDA path without --allow-cuda; CPU is diagnostic only."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import hashlib
 import subprocess
 from pathlib import Path
 import threading
+import tempfile
 import time
 from unittest.mock import patch
 
 from layer_streaming.resource_accounting import capture_dense_resources, require_empty, validate_soak
-from .d3_capture import workload, post
+from .d3_capture import workload
+from .d1_http_clients import clients
 from .d3_observe import runtime_id
 from .d3_benchmark import source_hash
 
 
-def exercise(server,svc,spec,*,gpu,cycles,timeout,record):
+def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
     from time import monotonic
     requests = workload(spec)
     if (len(requests)<2 or len({len(r["input_ids"]) for r in requests})<2
@@ -31,16 +32,21 @@ def exercise(server,svc,spec,*,gpu,cycles,timeout,record):
     if gpu and not getattr(svc,"entry_identity",None):raise ValueError("missing bound release identity")
     identity=runtime_id(svc)
     root=Path(__file__).resolve().parents[1]
-    try:
-        git=subprocess.check_output(["git","rev-parse","HEAD","HEAD^{tree}"],cwd=root,text=True).splitlines()
-        dirty=subprocess.check_output(["git","status","--porcelain"],cwd=root,text=True).splitlines()
-    except (subprocess.CalledProcessError,OSError):
-        git,dirty=None,None
-    if gpu and (not git or dirty or identity["device_type"]!="cuda" or not identity["card"]):
-        raise ValueError("real CUDA qualification requires a clean frozen checkout and device identity")
-    record({"event":"identity","git":git,"dirty":dirty,
-            "soak_driver_sha256":hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),"runtime":identity,"entry":getattr(svc,"entry_identity",None),"source_sha256":source_hash(),"workload":spec})
-    url=f"http://127.0.0.1:{server.server_port}/v1/generate"
+    def source_identity():
+        try:
+            ids=subprocess.check_output(["git","rev-parse","HEAD","HEAD^{tree}"],cwd=root,text=True).splitlines()
+            dirty=subprocess.check_output(["git","status","--porcelain"],cwd=root,text=True).splitlines()
+        except (subprocess.CalledProcessError,OSError):ids=dirty=None
+        if gpu and (not ids or dirty):raise ValueError("real-card soak requires a clean frozen checkout")
+        return {"git":ids,"dirty":dirty,"source_sha256":source_hash(),
+                "driver_sha256":hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    source=source_identity();entry=getattr(svc,"entry_identity",None)
+    live=None
+    if gpu:
+        from layer_streaming.resource_accounting import _LiveGPURun
+        from .d3_observe import card_identity
+        live=_LiveGPURun(sched,entry,source,source_identity,card_identity)
+    record({"event":"identity",**source,"runtime":identity,"entry":entry,"workload":spec})
     if sum(r["input_ids"]==requests[0]["input_ids"] for r in requests)!=1:
         raise ValueError("cancel victim needs a distinct prompt")
     cancel_armed=threading.Event()
@@ -54,16 +60,16 @@ def exercise(server,svc,spec,*,gpu,cycles,timeout,record):
             if req is not None and req.status=="active" and tuple(req.prompt)==tuple(requests[0]["input_ids"]):
                 cancel_armed.clear()
                 svc.cancel(rid)
-    def send(r,barrier=None):
-        return post(url,r,barrier or threading.Barrier(1),timeout)
+    def send(r):return send_many([r])[0]
     def drain():
         deadline=monotonic()+timeout
         while True:
             with svc.lock:
                 if not svc.is_ready() or svc.cleanup_errors:
                     raise RuntimeError("unhealthy service or cleanup failure")
-                s=capture_dense_resources(sched,sample_card=gpu)
+                s=live.capture() if gpu else capture_dense_resources(sched)
             if not any(s["ownership"].values()):break
+            if gpu:live.discard(s)
             if monotonic()>deadline:raise TimeoutError("drain did not release resources: "+str(s["ownership"]))
             time.sleep(.01)
         require_empty(s,gpu=gpu);record({"event":"drain","snapshot":s});return s
@@ -82,13 +88,12 @@ def exercise(server,svc,spec,*,gpu,cycles,timeout,record):
             active=tuple(sched.active)
             if len(set(len(r.prompt) for r in active))>=2:proven["mixed_lengths"]=True
             if any(len(r.state.block_table.handles)>1 for r in active):proven["cross_page"]=True
+            if live:live.observe_step()
         return result
-    def wave(pool,cut):
+    def wave(cut):
         with svc.lock:first=svc.last_request_id
-        barrier=threading.Barrier(len(requests))
         if cut:cancel_armed.set()
-        futures=[pool.submit(send,r,barrier) for r in requests]
-        output=[f.result(timeout*2) for f in futures]
+        output=send_many(requests)
         if cut:
             # A new request through the actual endpoint after the cancellation,
             # not a synthetic release or direct page allocation.
@@ -108,23 +113,44 @@ def exercise(server,svc,spec,*,gpu,cycles,timeout,record):
             if (terminal[v["request_id"]]!=want or v["status"]!=want or not tokens or
                     (tokens!=target if want=="finished" else len(tokens)>=len(target) or tokens!=target[:len(tokens)])):
                 raise ValueError("output owner, reference or terminal mismatch: "+str((i,v["status"],terminal[v["request_id"]],len(tokens))))
+        if live and hasattr(live,"_counts"):live.accept_wave(output,cut)
         record({"event":"wave","cut":cut,"requests":[(v["sample_id"],v["request_id"],v["status"],v["token_ids"]) for v in output]})
         return len(output)
-    with patch.object(sched,"step",new=observed_step), patch.object(svc,"_enqueue",new=enqueue_and_cancel), ThreadPoolExecutor(max_workers=len(requests)) as pool:
-        wave(pool,True);wave(pool,False)
-        proven.update(cross_page=False,mixed_lengths=False)
-        samples=[drain()];origin=samples[0]["time"];i=0
-        while True:
-            cut=i%2==0
-            n=wave(pool,cut)
-            c["submitted"]+=n;c["finished"]+=n-int(cut);c["cancelled"]+=int(cut)
-            c["replacements"]+=int(cut);i+=1
-            for k in proven:c[k]=int(proven[k])
-            done=(monotonic()-origin>=8*3600 and c["finished"]>=1000) if gpu else i>=cycles
-            if done or (gpu and monotonic()-samples[-1]["time"]>=3600) or (not gpu and i%100==0):
-                samples.append(drain())
-            if done:break
-    return {"status":validate_soak(samples,c,gpu=gpu),"counters":c,"drains":samples}
+    # Keep the sampling history off the measured process heap. Reconstruct it
+    # only AFTER the final RSS sample, including on real multi-hour runs.
+    with tempfile.TemporaryFile(mode="w+",encoding="utf-8") as f:
+        with patch.object(sched,"step",new=observed_step), patch.object(svc,"_enqueue",new=enqueue_and_cancel):
+            # Warm both arms, and fill the fixed-size retirement/timing rings before
+            # the first comparable drain. This depends only on declared capacities,
+            # not on observed RSS or whether a run would pass the trend gate.
+            history=max(sched.recent.maxlen,svc.completed_timings.maxlen)
+            warm_count=0;warm_wave=0
+            while warm_count<history or warm_wave<2:
+                warm_count+=wave(warm_wave%2==0);warm_wave+=1
+            record({"event":"warmup_complete","requests":warm_count,"waves":warm_wave,"history_capacity":history})
+            if live:live.begin_waves(expected,[r["id"] for r in requests],svc.last_request_id)
+            proven.update(cross_page=False,mixed_lengths=False)
+            first=drain();origin=last=first["time"];i=0
+            def archive(s):
+                f.write(json.dumps(s,allow_nan=False)+"\n")
+            archive(first);del first
+            while True:
+                cut=i%2==0
+                n=wave(cut)
+                c["submitted"]+=n;c["finished"]+=n-int(cut);c["cancelled"]+=int(cut)
+                c["replacements"]+=int(cut);i+=1
+                for k in proven:c[k]=int(proven[k])
+                done=(monotonic()-origin>=8*3600 and c["finished"]>=1000) if gpu else i>=cycles
+                if done or (gpu and monotonic()-last>=3600) or (not gpu and i%100==0):
+                    snap=drain();last=snap["time"];archive(snap);del snap
+                if done:break
+        f.seek(0);samples=[json.loads(line) for line in f]
+    return {"status":validate_soak(samples,c,gpu=gpu,live_run=live),"counters":c,"drains":samples}
+
+
+def exercise(server,svc,spec,*,gpu,cycles,timeout,record):
+    with clients(server.server_port,timeout) as send:
+        return _exercise(server,svc,spec,gpu=gpu,cycles=cycles,timeout=timeout,record=record,send_many=send)
 
 
 def drive(start_service,spec,*,gpu=False,cycles=2,timeout=120,record=lambda x:None):

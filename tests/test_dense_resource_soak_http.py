@@ -19,4 +19,6 @@ class D1HTTP(unittest.TestCase):
                           failed=0,replacements=1,cross_page=1,mixed_lengths=1))
         self.assertTrue(all(not any(s["ownership"].values()) and s["allocator"] is None for s in out["drains"]))
         self.assertGreater(out["drains"][-1]["kv"]["peak_bytes"],0)
-        self.assertEqual(sum(e["event"]=="wave" for e in events),4)
+        w=[e for e in events if e["event"]=="warmup_complete"][0]
+        self.assertGreaterEqual(w["requests"],w["history_capacity"])
+        self.assertEqual(sum(e["event"]=="wave" for e in events),w["waves"]+2)

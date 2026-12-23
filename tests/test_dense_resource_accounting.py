@@ -71,3 +71,31 @@ class D1ResourceAccounting(unittest.TestCase):
         growing=[{**one,"rss":one["rss"]+i,"time":one["time"]+i} for i in range(4)]
         with self.assertRaisesRegex(ValueError,"grows"):validate_soak(growing,c,gpu=False)
         with self.assertRaises(ValueError):validate_soak([one,second],c,gpu=True)
+
+    def test_unbound_cuda_label_and_unbound_wave_counts_never_issue_qualification(self):
+        from layer_streaming.resource_accounting import _LiveGPURun
+        from types import SimpleNamespace
+        with ExitStack() as st:
+            s=setup(st);a=capture_dense_resources(s)
+            with self.assertRaisesRegex(ValueError,"CPU"):
+                _LiveGPURun(s,{}, {}, lambda: {}, lambda dev: {})
+        c=dict(submitted=1010,finished=1000,cancelled=10,failed=0,replacements=10,cross_page=1,mixed_lengths=1)
+        forged=[{**a,"device":"cuda:0","time":3600.0*i,"card":{"anything":True},
+                   "allocator":{"active":1,"reserved":2,"peak_active":1,"peak_reserved":2}} for i in range(9)]
+        with self.assertRaisesRegex(ValueError,"live receipts"):validate_soak(forged,c,gpu=True)
+        with self.assertRaisesRegex(ValueError,"live receipts"):validate_soak(forged,c,gpu=True,live_run=SimpleNamespace())
+
+    def test_wave_checker_requires_matching_scheduler_and_serial_tokens(self):
+        from layer_streaming.resource_accounting import _LiveGPURun
+        import threading
+        from types import SimpleNamespace as S
+        # Isolated event validator only; never construct a GPU qualification.
+        check=object.__new__(_LiveGPURun); check.s=S(_lock=threading.RLock(),recent=[(2,"cancelled"),(3,"finished"),(4,"finished")])
+        check.begin_waves({"a":[3,5],"b":[2,4]},("a","b"),1)
+        def row(id,k,status,ts):return {"request_id":id,"sample_id":k,"status":status,"token_ids":ts}
+        rows=[row(2,"a","cancelled",[3]),row(3,"b","finished",[2,4]),row(4,"a","finished",[3,5])]
+        for bad in ([*rows[:2]], [rows[0],rows[1],dict(rows[2],request_id=3)],
+                    [dict(rows[0],token_ids=[3,5]),*rows[1:]], [rows[0],dict(rows[1],token_ids=[1,4]),rows[2]]):
+            with self.assertRaises(ValueError):check.accept_wave(bad,True)
+        check.accept_wave(rows,True);self.assertEqual(check._counts["finished"],2)
+        with self.assertRaises(ValueError):check.accept_wave(rows,True)
