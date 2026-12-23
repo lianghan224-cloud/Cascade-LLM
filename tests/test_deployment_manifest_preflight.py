@@ -1,4 +1,5 @@
 import json
+import os
 import hashlib
 import subprocess
 import shutil
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from deployment.docker.preflight_manifest import (
-    verify_deployment_input, entry_manifest_arg, expected_uuid, preflight_reserves)
+    verify_deployment_input, entry_manifest_arg, expected_uuid, preflight_reserves, preflight_entry)
 from layer_streaming.entry_manifest import NATIVE
 from tools.make_manifest_tiny_checkpoint import fixture
 
@@ -61,3 +62,49 @@ class DeploymentManifest(unittest.TestCase):
                 verify_deployment_input(["--legacy-smoke"],model_root=root,source_root=source)
             with self.assertRaises(SystemExit):
                 verify_deployment_input([],model_root=root,source_root=source)
+
+    def test_actual_legacy_command_bindings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); _,manifest=fixture(root/"fixture")
+            data=json.loads(manifest.read_text())
+            ckpt=manifest.parent/"tiny"; policy=root/"legacy.json"
+            policy.write_text(json.dumps({"schema":"cascade.legacy.preflight.v1","checkpoints":{str(ckpt):data["checkpoint_sha256"]}}))
+            opts={"model_root":root,"source_root":root,"legacy_policy":policy}
+            for command in ("chat","validate","run","benchmark","serve"):
+                receipt=preflight_entry([command,"--checkpoint",str(ckpt)],**opts)
+                self.assertEqual(receipt["qualification"],"environment_only")
+            receipt=preflight_entry(["quantize","--input",str(ckpt)],**opts)
+            self.assertEqual(receipt["checkpoints"],{str(ckpt):data["checkpoint_sha256"]})
+            with self.assertRaises(ValueError):
+                preflight_entry(["chat","--execution-manifest",str(manifest)],**opts)
+            with self.assertRaises(ValueError):
+                preflight_entry(["chat","--checkpoint",str(ckpt)],model_root=root,source_root=root)
+            with self.assertRaises(ValueError):
+                preflight_entry(["qualify"],**opts)
+            policy.write_text(json.dumps({"schema":"cascade.legacy.preflight.v1","checkpoints":{}}))
+            self.assertEqual(preflight_entry(["qualify"],**opts)["kind"],"explicit_legacy_hardware_only")
+            with self.assertRaises(ValueError):
+                preflight_entry(["validate","--checkpoint",str(ckpt)],**opts)
+
+    def test_entrypoint_shell_forwards_same_actual_command(self):
+        root=Path(__file__).resolve().parents[1]
+        script=(root/"deployment/docker/entrypoint.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp); app=p/"app"; tools=p/"bin"; tools.mkdir()
+            shell=app/"deployment"/"docker";shell.mkdir(parents=True)
+            log=p/"events"
+            # Replace only absolute container paths; never run NVIDIA tools.
+            for old,new in (("/opt/cascade",str(app)),("/cache/",str(p/"cache")+"/"),("/results",str(p/"results"))):
+                script=script.replace(old,new)
+            launcher=p/"entrypoint.sh"; launcher.write_text(script)
+            for name,target in (("python3",tools/"python3"),("cascade",tools/"cascade"),("preflight",shell/"preflight.sh")):
+                target.write_text("#!/bin/bash\nprintf '%s:' "+name+" >> \"$TRACE\"\nprintf '%s|' \"$@\" >> \"$TRACE\"\nprintf '\\n' >> \"$TRACE\"\n")
+                target.chmod(0o755)
+            env=dict(os.environ,PATH=str(tools)+os.pathsep+os.environ["PATH"],TRACE=str(log),CASCADE_RUN_PREFLIGHT="1")
+            for args in (["chat","--checkpoint","a"],["serve","--execution-manifest","b","--port","8123"]):
+                log.write_text("")
+                subprocess.run(["bash",str(launcher),*args],check=True,env=env)
+                observed=log.read_text()
+                self.assertTrue(observed.startswith("python3:"))
+                self.assertIn("preflight:--entry|"+"|".join(args)+"|",observed)
+                self.assertIn("cascade:"+"|".join(args)+"|",observed)

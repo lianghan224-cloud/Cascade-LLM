@@ -9,13 +9,14 @@ subprocess.run([
     "--stamp", "/usr/local/share/cascade/source-attestation.json",
 ], check=True)
 sys.path.insert(0, "/opt/cascade")
-from preflight_manifest import verify_deployment_input, entry_manifest_arg, expected_uuid, preflight_reserves
+from preflight_manifest import verify_deployment_input, expected_uuid, preflight_reserves, preflight_entry
 expected=expected_uuid(os.environ["AUTHORIZED_GPU_UUID"])
 assert os.environ.get("CUDA_VISIBLE_DEVICES")=="0"
 args=sys.argv[1:]
 if args[:1]==["--entry"]:
-    args=["--execution-manifest", entry_manifest_arg(args[1:])]
-deployment=verify_deployment_input(args, model_root=os.environ.get("CASCADE_MODEL_ROOT","/models"), source_root=Path("/opt/cascade"))
+    deployment=preflight_entry(args[1:], model_root=os.environ.get("CASCADE_MODEL_ROOT","/models"), source_root=Path("/opt/cascade"), legacy_policy=os.environ.get("CASCADE_LEGACY_PREFLIGHT_MANIFEST"))
+else:
+    deployment=verify_deployment_input(args, model_root=os.environ.get("CASCADE_MODEL_ROOT","/models"), source_root=Path("/opt/cascade"))
 inventory=subprocess.run(['nvidia-smi','-i',expected,'--query-gpu=uuid,name,memory.free,driver_version','--format=csv,noheader,nounits'],capture_output=True,text=True,check=True)
 apps=subprocess.run(['nvidia-smi','-i',expected,'--query-compute-apps=pid,process_name,used_gpu_memory','--format=csv,noheader,nounits'],capture_output=True,text=True,check=True)
 assert not apps.stdout.strip(),'Foreign GPU process: '+apps.stdout
@@ -37,7 +38,7 @@ actual='GPU-'+str(uuid.UUID(bytes=bytes(raw)))
 assert actual.lower()==expected.lower(),(actual,expected)
 cap=torch.cuda.get_device_capability(0)
 from layer_streaming.attention_target import AttentionTarget
-target=deployment["target"] or ("sm%d%d" % cap)
+target=deployment.get("target") or ("sm%d%d" % cap)
 assert AttentionTarget(target).matches(cap), (target,cap)
 assert torch.cuda.current_stream(0)==torch.cuda.default_stream(0)
 assert not torch.cuda.is_current_stream_capturing()

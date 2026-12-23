@@ -108,3 +108,21 @@ are refused; no fallback to the legacy model occurs. A legacy invocation without
 an explicit smoke recipe or bound manifest cannot be treated as verified.
 The current image remains network-isolated; a port supplied to `serve` is a
 container-local port, not an external listener.
+
+For compatibility commands that do not consume the execution manifest (chat,
+validate, quantize, qualify, and historical run/serve/benchmark), explicitly
+set `CASCADE_LEGACY_PREFLIGHT_MANIFEST=/config/legacy.json` on the container.
+The legacy identity envelope is **not** a release profile:
+
+```json
+{"schema":"cascade.legacy.preflight.v1","checkpoints":{"/models/your-model":"<64-hex checkpoint digest>"}}
+```
+
+Compute the digest with `python -m layer_streaming.entry_manifest digest PATH`
+from the exact transferred checkpoint. Supply the corresponding explicit
+`--checkpoint` (built-in quantize uses `--input`); for run/benchmark a single
+config with its checkpoint field is also allowed. An ambiguous config plus
+checkpoint, a mismatched set or an unsupported custom quantizer is rejected.
+Hardware-only `qualify` uses an explicitly empty checkpoint map. Its receipt
+never claims model validation. The legacy command and its arguments are forwarded
+unchanged after preflight; the checks do not certify numerical or GPU execution.
