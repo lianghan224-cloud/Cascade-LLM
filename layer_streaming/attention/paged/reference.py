@@ -5,6 +5,7 @@ gathers complete KV or constructs a complete score matrix.  The legacy gather
 provider remains available only by its explicit diagnostic name.
 """
 
+from ...device_domains import TORCH_LEGACY_SMS
 from dataclasses import dataclass
 from functools import partial
 import math
@@ -246,7 +247,7 @@ class ReferencePagedExactBackend(PagedAttentionBackend):
             provider_name=self.name,
             provider_version="1",
             provider_abi=1,
-            architectures=("cpu", "sm75", "sm80", "sm86", "sm89", "sm90"),
+            architectures=("cpu", *TORCH_LEGACY_SMS),
             dtypes=("bf16", "fp16"),
             page_sizes=self._PAGE_SIZES,
             head_dims=(),

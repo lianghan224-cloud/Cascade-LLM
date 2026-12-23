@@ -11,6 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from layer_streaming.device_domains import KNOWN_SMS
 from layer_streaming.hardware import default_provider_registry  # noqa: E402
 
 
@@ -19,7 +20,7 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     registry = default_provider_registry()
-    architectures = ("sm75", "sm80", "sm86", "sm89", "sm90")
+    architectures = KNOWN_SMS
     payload = {
         "schema_version": 1,
         "warning": "declared or compiled is not numerical/performance qualification",

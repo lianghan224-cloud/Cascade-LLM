@@ -9,6 +9,7 @@ from pathlib import Path
 from time import perf_counter
 
 from .benchmarking import BenchmarkCheckpointIdentity, comparison_fingerprint, _stream_sha256
+from .device_domains import device_decision
 from .qualification import VerifiedCheckpointFrontend
 
 CPU, NATIVE, SCHEMA = "cpu_dense_reference", "native_varlen_research", "cascade.entry.v1"
@@ -68,13 +69,19 @@ class Manifest:
            "kv":{"page_size":kv.page_size,"page_count":dict(self.limits)["page_count"]},
            "configured_limits":dict(self.limits),"effective_limits":{k:getattr(scheduler,k) for k in
            ("max_active","max_batch_size","max_queued","prefill_chunk_tokens","max_context_tokens","max_work_item_tokens","max_work_item_requests")},
-           "native":dict(self.native),"qualification":"cpu_reference_only" if self.profile==CPU else "research_not_gpu_qualified"}
+           "native":dict(self.native),"production_admitted":False,"qualification":"cpu_reference_only" if self.profile==CPU else "research_not_gpu_qualified"}
         return {**d,"plan_sha256":comparison_fingerprint(d)}
 
 def load_manifest(path):
     path=Path(path).resolve();d=_json(path)
-    if type(d) is not dict or d.keys()-{"schema","checkpoint","checkpoint_sha256","profile","limits","native"} or d.get("schema")!=SCHEMA:
+    if type(d) is not dict or d.keys()-{"schema","checkpoint","checkpoint_sha256","profile","limits","native","intent"} or d.get("schema")!=SCHEMA:
         raise ValueError("unsupported execution manifest schema/fields")
+    intent=d.get("intent","explicit_profile")
+    if intent == "production":
+        # There are no approved release profiles for this Dense entry. Do not
+        # trust capability/status fields or a checkpoint-supplied proof.
+        raise ValueError("no approved production execution identity; no fallback")
+    if intent != "explicit_profile": raise ValueError("unknown manifest intent")
     profile=d.get("profile")
     if profile not in (CPU,NATIVE): raise ValueError("unsupported execution profile; no fallback")
     base=dict(BASE)
@@ -89,8 +96,10 @@ def load_manifest(path):
     if not isinstance(native,dict) or (profile==CPU and native):raise ValueError("unexpected native target")
     if profile==NATIVE:
         req={"sm","max_context","workspace_mib"}
-        if not req<=native.keys()<=req|{"prefill_batch_tokens"} or native["sm"] not in ("sm86","sm89"):
+        if not req<=native.keys()<=req|{"prefill_batch_tokens"}:
             raise ValueError("unknown native target or bounds")
+        decision=device_decision(native["sm"], "dense_research")
+        if not decision.allowed: raise ValueError("unknown native target or bounds: "+decision.reason)
         if any(type(v) is not int or v<1 for k,v in native.items() if k!="sm"):raise ValueError("invalid Native budget")
     if not isinstance(d.get("checkpoint"),str) or not d["checkpoint"].strip():raise ValueError("missing checkpoint path")
     if not isinstance(d.get("checkpoint_sha256"),str) or not re.fullmatch("[a-f0-9]{64}",d["checkpoint_sha256"]):

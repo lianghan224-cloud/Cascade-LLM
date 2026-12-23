@@ -1,5 +1,6 @@
 """Hardware-aware provider descriptor registry."""
 
+from ..device_domains import TORCH_LEGACY_SMS
 from .capability import ProviderCapability
 
 
@@ -82,7 +83,7 @@ def _torch_capability(
         provider_name=provider_name,
         provider_version=str(__import__("torch").__version__),
         provider_abi=0,
-        supported_architectures=("sm75", "sm80", "sm86", "sm89", "sm90"),
+        supported_architectures=TORCH_LEGACY_SMS,
         supported_weight_formats=tuple(weight_formats),
         supported_activation_dtypes=tuple(activation_dtypes),
         supported_scale_dtypes=tuple(scale_dtypes),

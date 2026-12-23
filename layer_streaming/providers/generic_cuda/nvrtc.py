@@ -3,10 +3,8 @@
 import ctypes
 from pathlib import Path
 import threading
+from .module_cache import NVRTCError, context_identity, ContextModules
 
-
-class NVRTCError(RuntimeError):
-    pass
 
 
 def _load_nvrtc():
@@ -55,7 +53,9 @@ def _check_nvrtc(library, status, operation, program=None):
 class CUDAKernelModule:
     """Compile CUDA C to PTX with NVRTC and launch through libcuda."""
 
-    def __init__(self, source, architecture, functions):
+    def __init__(self, source, architecture, functions, owner):
+        self._owner = owner
+        self._check_owner()
         self.source = str(source)
         self.architecture = str(architecture)
         self.function_names = tuple(functions)
@@ -66,7 +66,16 @@ class CUDAKernelModule:
         self._functions = {}
         self._configure_apis()
         ptx = self._compile()
-        self._load(ptx)
+        try:
+            self._load(ptx)
+        except BaseException:
+            if self._module:
+                self.close()
+            raise
+
+    def _check_owner(self):
+        if context_identity(self._owner[1]) != self._owner:
+            raise NVRTCError("CUDA module context is stale or belongs to another device")
 
     def _configure_apis(self):
         nvrtc = self._nvrtc
@@ -127,6 +136,8 @@ class CUDAKernelModule:
             ctypes.c_void_p,
         ]
         cuda.cuLaunchKernel.restype = ctypes.c_int
+        cuda.cuCtxSynchronize.argtypes = []
+        cuda.cuCtxSynchronize.restype = ctypes.c_int
         cuda.cuModuleUnload.argtypes = [ctypes.c_void_p]
         cuda.cuModuleUnload.restype = ctypes.c_int
         cuda.cuGetErrorName.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]
@@ -235,6 +246,9 @@ class CUDAKernelModule:
             *argument_pointers
         )
         with self._lock:
+            self._check_owner()
+            if not self._module:
+                raise NVRTCError("CUDA kernel module is already closed")
             self._check_cuda(
                 self._cuda.cuLaunchKernel(
                     function,
@@ -255,6 +269,8 @@ class CUDAKernelModule:
     def close(self):
         with self._lock:
             if self._module:
+                self._check_owner()
+                self._check_cuda(self._cuda.cuCtxSynchronize(), "quiesce before module unload")
                 self._check_cuda(self._cuda.cuModuleUnload(self._module), "cuModuleUnload")
                 self._module = ctypes.c_void_p()
                 self._functions.clear()

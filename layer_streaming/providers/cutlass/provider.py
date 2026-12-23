@@ -70,6 +70,10 @@ class CutlassW8A16Provider:
             check_runtime_abi(self.artifact.cudart_major, torch.version.cuda)
             self._library = ctypes.CDLL(fd_path)
             self._bind_loaded_symbols()
+            # Bind actual objects retained through dlopen, not mutable display
+            # fields or filenames. Recheck cheaply at each actual submission.
+            self._loaded = (self._library, self._run, self._verified_fd, self.artifact,
+                            self.provider_version, self.name)
         except AttributeError as exc:
             self._verified_fd.close()
             raise RuntimeError("old or incomplete CUTLASS library: rebuild with cutlass.build") from exc
@@ -116,12 +120,21 @@ class CutlassW8A16Provider:
                 )
             )
 
+    def _check_loaded(self):
+        lib, fn, fd, receipt, abi, backend = self._loaded
+        if (lib is not self._library or fn is not self._run or fd is not self._verified_fd
+                or fd.closed or self.artifact is not receipt or self.name != backend
+                or abi != receipt.abi or type(self.provider_version) is not int
+                or self.provider_version != abi):
+            raise RuntimeError("stale CUTLASS binary, operator or ABI binding")
+        return receipt
+
     def loaded_provider_bindings(self):
         """Loaded wrapper ABI and its declared executable architecture.
 
         This proves registration and ABI identity, not successful GPU execution.
         """
-        sm = self.artifact.sm
+        sm = self._check_loaded().sm
         return (("cutlass_w8a16_sm{}_abi2".format(sm), self.name,
                  self.provider_version, "sm{}".format(sm)),)
 
@@ -185,6 +198,7 @@ class CutlassW8A16Provider:
     def execute(self, x, weight_view, quant_views, workspace):
         if not x.is_cuda or not weight_view.is_cuda:
             raise ValueError("{} requires CUDA tensors".format(self.name))
+        self._check_loaded()
         major, minor = torch.cuda.get_device_capability(x.device)
         if major * 10 + minor != self.artifact.sm:
             raise ValueError(

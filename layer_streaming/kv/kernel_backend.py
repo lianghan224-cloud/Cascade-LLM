@@ -1,5 +1,6 @@
 """Paged KV payload-kernel ABI, separate from page lifecycle ownership."""
 
+from ..device_domains import TORCH_LEGACY_SMS
 from dataclasses import dataclass
 
 from ..qualification_status import qualification_status
@@ -68,7 +69,7 @@ class TorchPagedKVKernelBackend(PagedKVKernelBackend):
             backend_name=self.name,
             backend_version="1",
             backend_abi=PAGED_KV_KERNEL_ABI_VERSION,
-            architectures=("cpu", "sm75", "sm80", "sm86", "sm89", "sm90"),
+            architectures=("cpu", *TORCH_LEGACY_SMS),
             dtypes=("bf16", "fp16"),
             page_sizes=(16, 32),
             head_dims=(),

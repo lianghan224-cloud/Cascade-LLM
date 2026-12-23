@@ -1,7 +1,6 @@
 """Generic NVRTC CUDA provider for KV Framework V1."""
 
 import ctypes
-import threading
 import time
 
 import torch
@@ -21,7 +20,7 @@ from ...kv.kernel_backend import (
     PagedKVKernelCapability,
 )
 from .cuda_source import PAGED_ATTENTION_CUDA_SOURCE
-from .nvrtc import CUDAKernelModule
+from .nvrtc import CUDAKernelModule, ContextModules
 
 
 class _GenericCUDAKernelSupport:
@@ -33,8 +32,7 @@ class _GenericCUDAKernelSupport:
     # ABI/launch bound, not model numerical qualification.
     MAX_HEAD_DIM = 256
     supported_head_dims = tuple(range(1, MAX_HEAD_DIM + 1))
-    _modules = {}
-    _module_lock = threading.RLock()
+    _modules = ContextModules()
 
     @staticmethod
     def _architecture(device):
@@ -60,21 +58,15 @@ class _GenericCUDAKernelSupport:
             raise KVProviderError(
                 "{} does not support {}".format(self.name, architecture)
             )
-        key = (architecture, PAGED_ATTENTION_ABI_VERSION)
-        with self._module_lock:
-            module = self._modules.get(key)
-            if module is None:
-                module = CUDAKernelModule(
-                    PAGED_ATTENTION_CUDA_SOURCE,
-                    architecture,
-                    (
-                        "append_kv_u16",
-                        "paged_attention_bf16",
-                        "paged_attention_fp16",
-                    ),
-                )
-                self._modules[key] = module
-            return module
+        index = torch.device(device).index
+        return self._modules.get(index, (architecture, PAGED_ATTENTION_ABI_VERSION), lambda owner:
+            CUDAKernelModule(PAGED_ATTENTION_CUDA_SOURCE, architecture,
+                             ("append_kv_u16", "paged_attention_bf16", "paged_attention_fp16"), owner))
+
+    @classmethod
+    def close_current_modules(cls, device):
+        cls._modules.close_current(torch.device(device).index)
+
 
 
 class GenericCUDAPagedKVKernelBackend(

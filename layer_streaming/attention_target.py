@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 # The same NVRTC implementation writes KV for both Native and Generic.
-PAGED_SMS = ("sm80", "sm86", "sm89", "sm90")
+from .device_domains import PAGED_SMS
 LEGACY_SM = "sm86"
 
 

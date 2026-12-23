@@ -9,6 +9,7 @@ import uuid
 from contextlib import redirect_stdout
 from pathlib import Path
 from .release_d2_evidence import case_check,demand,grade_numbers,validate_runs,check_ordinary_projection
+from layer_streaming.device_domains import device_decision
 from .release_d2_routes import validate_routes
 from .qualify_generic_decode import digest,source_id,checked_sources,observed_sources,MANIFEST
 from .qualify_native_varlen import freeze_checkpoint
@@ -84,7 +85,7 @@ def validate_identity(ident,runs):
            type(h.get("driver_version")) is int and h["driver_version"]>0 and
            re.fullmatch("[0-9a-fA-F]+:[0-9a-fA-F]+:[0-9a-fA-F]+[.][0-9a-fA-F]+",str(h.get("pci",""))) and
            h.get("device_name") and h.get("torch")=="2.4.1+cu121" and h.get("cuda_build")=="12.1" and
-           h.get("sm") in ("sm80","sm86","sm89","sm90") and ident.get("abi")==VARLEN_SCHEMA and
+           device_decision(h.get("sm"), "d2_probe").allowed and ident.get("abi")==VARLEN_SCHEMA and
            ident.get("dtype")=="bf16","missing physical card/software ABI identity")
     demand(sha(ident.get("wheel",{}).get("sha256")) and ident["wheel"].get("checked_python_files",0)>0 and
            {"config.json","model.safetensors.index.json"}<=set(ident.get("checkpoint",{})) and

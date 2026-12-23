@@ -4,6 +4,7 @@ from functools import lru_cache
 from dataclasses import replace
 from pathlib import Path
 import platform
+from ..device_domains import device_decision
 
 import torch
 
@@ -12,7 +13,7 @@ from .profile import HardwareProfile, RuntimeFeatureProfile
 
 def architecture_for_compute_capability(major, minor):
     value = "sm{}{}".format(int(major), int(minor))
-    if value in {"sm75", "sm80", "sm86", "sm89", "sm90"}:
+    if device_decision(value, "detect").allowed:
         return value
     return "unknown"
 
@@ -65,7 +66,7 @@ def _registered_provider_runtime():
                             and abi == version and isinstance(name, str)
                             and name and isinstance(arch, str)):
                         bindings.add((name, backend_name, abi, arch))
-                        loaded = loaded or name == "cutlass_w8a16_sm86_abi2"
+                        loaded = loaded or backend_name == "fused_w8a16"  # display only
             info = getattr(backend, "info", None)
             architectures.update(
                 str(item)

@@ -1,13 +1,12 @@
 """Deterministic BF16/FP16 LM Head used by resident and streamed paths."""
 
 import ctypes
-import threading
 
 import torch
 
 from ...kv.errors import KVProviderError
 from .lm_head_source import LM_HEAD_CUDA_SOURCE
-from .nvrtc import CUDAKernelModule
+from .nvrtc import CUDAKernelModule, ContextModules
 
 
 class DeterministicCUDALMHead:
@@ -19,8 +18,7 @@ class DeterministicCUDALMHead:
     """
 
     name = "deterministic_cuda_fp32_accum_native_output"
-    _modules = {}
-    _module_lock = threading.RLock()
+    _modules = ContextModules()
 
     @staticmethod
     def _architecture(device):
@@ -30,24 +28,21 @@ class DeterministicCUDALMHead:
     @classmethod
     def _module(cls, device):
         architecture = cls._architecture(device)
-        key = (architecture, 1)
-        with cls._module_lock:
-            module = cls._modules.get(key)
-            if module is None:
-                module = CUDAKernelModule(
-                    LM_HEAD_CUDA_SOURCE,
-                    architecture,
-                    (
-                        "deterministic_lm_head_bf16",
-                        "deterministic_lm_head_fp16",
-                    ),
-                )
-                cls._modules[key] = module
-            return module
+        index = torch.device(device).index
+        return cls._modules.get(index, (architecture, 1), lambda owner:
+            CUDAKernelModule(LM_HEAD_CUDA_SOURCE, architecture,
+                             ("deterministic_lm_head_bf16", "deterministic_lm_head_fp16"), owner))
+
+    @classmethod
+    def close_current_modules(cls, device):
+        cls._modules.close_current(torch.device(device).index)
+
 
     def execute(self, hidden_states, weight):
         if not hidden_states.is_cuda or not weight.is_cuda:
             raise KVProviderError("deterministic LM Head requires CUDA tensors")
+        if hidden_states.device != weight.device:
+            raise KVProviderError("LM Head inputs must belong to the same physical device")
         if hidden_states.dtype != weight.dtype:
             hidden_states = hidden_states.to(weight.dtype)
         if weight.dtype not in {torch.bfloat16, torch.float16}:
