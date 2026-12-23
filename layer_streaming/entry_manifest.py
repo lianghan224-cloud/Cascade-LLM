@@ -16,6 +16,19 @@ CPU, NATIVE, SCHEMA = "cpu_dense_reference", "native_varlen_research", "cascade.
 BASE = {"page_count":32,"page_size":16,"max_active":2,"max_batch_size":2,"max_queued":8,"prefill_chunk_tokens":16}
 GPU = {"gpu_weight_budget_mib":3072,"pinned_budget_mib":512,"host_budget_mib":1048576,
        "safety_margin_mib":1024,"slots":2,"prefetch_depth":2,"vocab_chunk_mib":4}
+def logical_weight_plan(decl):
+    """Compare logical placement only; never use this to admit checkpoints.
+
+    Per-role dtype/shape/slices, computed placements, offsets, aliases and units
+    remain observable. File provenance and model labels belong to the separate
+    content-bound identity. This does not assert model-logit equivalence.
+    """
+    result = {key: val for key, val in decl.items()
+              if key not in ("model_id", "schema_version", "source_names", "source_policy")}
+    result["geometry"] = {key: val for key, val in decl["geometry"].items()
+                          if key not in ("model_id", "model_type")}
+    return result
+
 def _pairs(pairs):
     out={}
     for k,v in pairs:
@@ -64,7 +77,8 @@ class Manifest:
            "weights_sha256":self.weights.weights_sha256,"model_config_sha256":self.weights.model_config_sha256,
            "tokenizer_sha256":self.tok,"model_type":spec.model_type,"adapter_origin":spec.origin,
            "executor":typ(scheduler.executor),"runtime":typ(scheduler.model_runtime),"device":str(kv.device),
-           "weight_plan_sha256":comparison_fingerprint(decl),"dtype":str(kv.dtype),
+           "weight_plan_sha256":comparison_fingerprint(decl),
+           "logical_weight_layout_sha256":comparison_fingerprint(logical_weight_plan(decl)),"dtype":str(kv.dtype),
            "phase_providers":{"prefill":kv.dispatcher.prefill_provider_name,"decode":kv.dispatcher.provider_name},
            "kv":{"page_size":kv.page_size,"page_count":dict(self.limits)["page_count"]},
            "configured_limits":dict(self.limits),"effective_limits":{k:getattr(scheduler,k) for k in

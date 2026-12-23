@@ -201,10 +201,10 @@ class OlmoeServiceBatchTest(unittest.TestCase):
                     raise KeyboardInterrupt
 
             test_case = self
-            with (patch("tools.serve_gloo_pp_cpu.PagedKVRuntime", return_value=manager),
-                  patch("tools.serve_gloo_pp_cpu.OlmoeStreamingEngine",
+            with (patch("tools.olmoe_single_cuda_service.PagedKVRuntime", return_value=manager),
+                  patch("tools.olmoe_single_cuda_service.OlmoeStreamingEngine",
                         side_effect=construct),
-                  patch("tools.serve_gloo_pp_cpu.make_http_server",
+                  patch("tools.olmoe_single_cuda_service.make_http_server",
                         side_effect=lambda service, **_: FakeServer(service)),
                   patch("tools.serve_gloo_pp_cpu.AutoTokenizer.from_pretrained",
                         return_value=SimpleNamespace(decode=lambda *_args, **_kwargs: "x")),

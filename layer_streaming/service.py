@@ -642,11 +642,16 @@ class StreamingBatchService:
         finally:
             events.close()
 
-    def collect(self, request_id):
+    def collect(self, request_id, *, disconnected=None, _borrowed_queue=None):
         """Collect one submitted request through the same scheduler as SSE."""
         tokens = []
         text = None
-        with closing(self.events(request_id)) as events:
+        kwargs = {}
+        if disconnected is not None:
+            kwargs["disconnected"] = disconnected
+        if _borrowed_queue is not None:
+            kwargs["_borrowed_queue"] = _borrowed_queue
+        with closing(self.events(request_id, **kwargs)) as events:
             for event, value in events:
                 if event == "error":
                     raise RuntimeError(value["error"])
@@ -712,11 +717,32 @@ def make_http_server(service, host="127.0.0.1", port=0, *, readiness=None):
                 poller.register(self.connection, select.POLLERR | select.POLLHUP | select.POLLNVAL)
                 def disconnected():
                     return bool(poller.poll(0))
-            stream = service.stream(request_id, disconnected=disconnected, **(
-                {"_borrowed_queue": borrowed_queue} if borrowed_queue is not None else {}))
+            delivery = {"disconnected": disconnected}
+            if borrowed_queue is not None:
+                delivery["_borrowed_queue"] = borrowed_queue
+            stream = None
             try:
                 if service.batch_demand_policy is not None:
                     self.connection.settimeout(service.batch_demand_policy.write_timeout_seconds)
+                if (hasattr(service, "entry_identity") and
+                        self.headers.get("Accept", "").strip().lower() == "application/json"):
+                    # Same already-submitted ID and borrowed queue; never replay a model step.
+                    try:
+                        result = service.collect(request_id, **delivery)
+                        status = 200
+                    except RuntimeError as error:
+                        from .entry_errors import rejection
+                        result = {"error": str(error), "code": rejection(error)}
+                        status = 500
+                    payload = json.dumps(result).encode("utf-8")
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                stream = service.stream(request_id, **delivery)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
@@ -731,7 +757,8 @@ def make_http_server(service, host="127.0.0.1", port=0, *, readiness=None):
                 if service.batch_demand_policy is None:
                     raise
             finally:
-                stream.close()
+                if stream is not None:
+                    stream.close()
                 # A disconnect during headers leaves an unstarted generator,
                 # whose close() cannot enter events()'s finally clause.
                 service.release_stream(request_id)

@@ -13,6 +13,15 @@ import subprocess
 from ...hardware import ProviderBuildMetadata
 
 TARGETS = (80, 86, 89, 90)
+
+# Explicit compatibility default only. Never evidence of the loaded binary.
+LEGACY_BUILD_SM = 86
+
+def target_library(root, target_sm):
+    if type(target_sm) is not int or target_sm not in TARGETS:
+        raise ValueError("unsupported CUTLASS build target: {!r}".format(target_sm))
+    return Path(root) / ("libcascade_cutlass_sm%d.so" % target_sm)
+
 FORMATS = ("int8_symmetric_per_channel", "int8_symmetric_per_group")
 
 

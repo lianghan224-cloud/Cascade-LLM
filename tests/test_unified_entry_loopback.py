@@ -26,9 +26,9 @@ class ManifestHTTP(unittest.TestCase):
         if "error" in state:raise state["error"]
         http,svc=state["http"],state["svc"];base=f"http://127.0.0.1:{http.server_port}"
         opener=build_opener(ProxyHandler({}))  # local traffic must never follow environment proxies
-        def read(url,req=None):
+        def read(url,req=None,accept="*/*"):
             with opener.open(Request(base+url,data=None if req is None else json.dumps(req).encode(),
-                                 headers={"Content-Type":"application/json"}),timeout=15) as response:return response.read().decode()
+                                 headers={"Content-Type":"application/json","Accept":accept}),timeout=15) as response:return response.read().decode()
         def stream(b):
             raw=read("/v1/generate",b);events=[]
             for chunk in raw.strip().split("\n\n"):
@@ -44,8 +44,19 @@ class ManifestHTTP(unittest.TestCase):
                 self.assertEqual(ev[-1][0],"done");self.assertEqual(ev[-1][1]["status"],"finished")
                 self.assertEqual(vals[-1]["text"],svc.tokenizer.decode(ids[-1],skip_special_tokens=True))
             self.assertEqual(ids,[r["token_ids"] for r in offline["results"]])
+            collected = [json.loads(read("/v1/generate", b, "application/json")) for b in inputs]
+            self.assertEqual([r["token_ids"] for r in collected], ids)
+            self.assertEqual([r["status"] for r in collected], ["finished"] * len(inputs))
             after=json.loads(read("/healthz"))
             self.assertGreater(after["observation"]["dispatch"]["total_calls"],0)
+            def leaves(observation):
+                obs=observation["actual_attention"]
+                self.assertGreater(obs["total_calls"],0)
+                self.assertEqual(obs["failed_calls"],0)
+                return {tuple((k, json.dumps(r.get(k),sort_keys=True)) for k in
+                       ("workload","engine","execution_path","status","actual_attention_provider","native_op","completion_source","fallback_reason"))
+                       for r in obs["executions"]}
+            self.assertEqual(leaves(offline["observation"]),leaves(after["observation"]))
             self.assertGreaterEqual(after["observation"]["peak_batch_width"],2)
             with self.assertRaises(HTTPError) as reject:read("/v1/generate",body([1]*130))
             self.assertEqual(reject.exception.code,400)

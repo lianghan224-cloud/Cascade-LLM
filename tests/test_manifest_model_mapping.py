@@ -107,3 +107,27 @@ class UnlistedDense(unittest.TestCase):
         register_model_adapter(NAME, MapOnly, architectures=("UnlistedDenseForCausalLM",),
                                layer_semantics=StandardAttentionLayer("dense","per_head"))
         self.remap();self.reject()
+
+    def test_renamed_reordered_resharded_relocated_same_logical_plan_and_tokens(self):
+        bodies=[body([3,9,4]), body([10,5])]
+        def run():return serve_manifest(load_manifest(self.mpath),on_ready=lambda s,i:execute_requests(s,i,bodies))
+        original=run()
+        self.remap()
+        cp=self.cp.rename(self.root/"arbitrary-dir"); weights=load_file(cp/"model.safetensors")
+        (cp/"model.safetensors").unlink()
+        items=tuple(reversed(sorted(weights)))
+        index={}
+        for fname,names in (("z.safetensors",items[::2]),("a.safetensors",items[1::2])):
+            save_file({n:weights[n] for n in names}, cp/fname)
+            index.update({n:fname for n in names})
+        (cp/"model.safetensors.index.json").write_text(json.dumps({"metadata":{},"weight_map":index}))
+        self.data.update(checkpoint=cp.name,checkpoint_sha256=checkpoint_digest(cp))
+        self.mpath.write_text(json.dumps(self.data))
+        changed=run()
+        for field in ("logical_weight_layout_sha256","phase_providers","executor","runtime","kv","configured_limits"):
+            self.assertEqual(original["identity"][field],changed["identity"][field], field)
+        self.assertNotEqual(original["identity"]["checkpoint_sha256"], changed["identity"]["checkpoint_sha256"])
+        expected=[hf_ids(self.model,b["prompt_tokens"],3) for b in bodies]
+        for result in (original,changed):
+            self.assertEqual([r["token_ids"] for r in result["results"]],expected)
+            self.assertGreater(result["observation"]["dispatch"]["total_calls"],0)

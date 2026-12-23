@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from ...hardware import ProviderBuildMetadata
-from .artifact import FORMATS, TARGETS, inspect_sass
+from .artifact import FORMATS, TARGETS, LEGACY_BUILD_SM, target_library, inspect_sass
 
 
 HERE = Path(__file__).resolve().parent
@@ -51,7 +51,7 @@ def parser():
         default=os.environ.get("CUTLASS_ROOT"),
         help="CUTLASS 3.5.1 source root (or set CUTLASS_ROOT).",
     )
-    result.add_argument("--sm", choices=TARGETS, type=int, default=86)
+    result.add_argument("--sm", choices=TARGETS, type=int, default=LEGACY_BUILD_SM)
     result.add_argument("--cuobjdump")
     result.add_argument("--nvcc")
     result.add_argument("--cuda-runtime-root")
@@ -85,7 +85,7 @@ def main():
         )
     if errors:
         raise SystemExit("\n".join(errors))
-    output = Path(args.output or HERE / "_build" / ("libcascade_cutlass_sm%d.so" % args.sm)).resolve()
+    output = Path(args.output or target_library(HERE / "_build", args.sm)).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     libs = [p for d in (runtime_root / "lib", runtime_root / "lib64")
             for p in sorted(d.glob("libcudart.so*")) if p.is_file()]

@@ -109,6 +109,15 @@ class Family:
     # Research declaration only. Never inferred from tensor shape/name/checkpoint.
     dense_research_providers: tuple[str, ...] = ()
 
+    # A trusted assembly descriptor, never read from checkpoint metadata.
+    specialized_service_factory: tuple | None = None
+
+    def specialized_service(self, assembly):
+        if assembly != self.serve_assembly or not self.specialized_service_factory:
+            raise ValueError("no registered specialized service for requested assembly")
+        module, name = self.specialized_service_factory
+        return getattr(import_module(module), name)
+
     @property
     def inspection(self):
         if self.inspection_target is None:

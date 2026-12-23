@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified, versioned benchmark entry point for Cascade-LLM."""
+"""Legacy single-request CUDA benchmark; use cascade benchmark --execution-manifest for shared-service workload comparisons."""
 
 import argparse
 from contextlib import ExitStack
@@ -103,6 +103,7 @@ def parse_byte_size(value):
 
 def parse_args():
     parser = argparse.ArgumentParser(
+        epilog="Legacy, offline, single-request only. For concurrent serving use cascade benchmark --execution-manifest.",
         description=(
             "Benchmark local Llama-family checkpoints. Synthetic results are "
             "regression evidence, not real-model performance claims."
@@ -620,6 +621,8 @@ def benchmark_case(case, config, adapter, args):
                         profile.get("fallback_backends", ())
                     )
             comparisons = {
+                "execution_scope": "legacy_offline_single_request",
+                "service_comparable": False,
                 "kv_block_size": manager.page_size,
                 "vocab_chunk_bytes": policy.vocab_chunk_bytes,
                 "policy": effective_policy_report(policy, {})["values"],

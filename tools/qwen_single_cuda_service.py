@@ -211,3 +211,9 @@ def serve_qwen3(args, parser, *, safety_margin_mib, on_listening=None):
                           process_cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
                           process_cuda_peak_reserved_bytes=torch.cuda.max_memory_reserved(device))),
           flush=True)
+
+
+def from_service_entry(args, parser, config, margin, *, native_batch, explicit_phased, on_listening):
+    if explicit_phased:
+        parser.error("legacy single dense service does not implement phased batching")
+    return serve_qwen3(args, parser, safety_margin_mib=margin, on_listening=on_listening)
