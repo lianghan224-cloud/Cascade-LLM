@@ -134,6 +134,14 @@ def inspect_diag(t,device,arm,nlayers,providers):
             if x["phase"]=="decode":
                 require(b[2]=="native_decode" and not b[3] and b[10] and type(b[11])==int and b[11]>0 and b[12]>0,"invalid physical decode width")
                 marks["physical_decode_widths"].append(b[11])
+        if x["phase"]=="prefill":
+            from tools.release_d2_routes import LEAVES
+            from tools.native_varlen_evidence import VARLEN_OP
+            counts=Counter()
+            for a in x["aten"]:
+                if a["op"] in LEAVES|{VARLEN_OP}:counts[a["op"]]+=a["calls"]
+            require(sum(counts[n] for n in LEAVES)==x["selected_width"]*nlayers and
+                    counts[VARLEN_OP]<=counts["aten::_scaled_dot_product_flash_attention"],"missing actual per-row Gather SDPA")
         if physical:
             aten={a["op"]:a["calls"] for a in x["aten"]}
             require(all(aten.get(name)==count for name,count in physical.items()),"ATen/operator receipt mismatch")
@@ -147,6 +155,7 @@ def score(records):
     providers=(ident.get("entry_identity") or {}).get("phase_providers",{})
     if device=="cuda":
         card_source_identity(ident)
+        require(re.fullmatch("[0-9a-f]{64}",str(first.get("workload_file_sha256",""))),"missing frozen workload bytes")
         require(bool(ident["weights"].get("unique_weight_bytes")) and bool(ident["weights"].get("logical_content_sha256"))
                 and bool(providers.get("prefill")) and bool(providers.get("decode")),"unverified actual weights or service")
     ref=None;arms={"sequential":{},"batch":{}};d={};seen=set()

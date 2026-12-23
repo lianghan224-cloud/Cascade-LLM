@@ -88,6 +88,9 @@ def main(argv=None):
             d["card"]=card_identity(torch.device("cuda:0"))
         from .d3_external_http import run_http
         d["warmups"],d["trials"]=run_http(model,"cuda:0" if a.mode=="cuda" else "cpu",rows,a.warmups,1,a.timeout)
+        for group in ("warmups","trials"):
+            for j,t in enumerate(d[group]):
+                t.update(process_run_id=d["pid_identity"],measurement_kind=group,measurement_index=j)
         failed=[r for t in (d["warmups"]+d["trials"]) for r in t["requests"] if r["status"]!="finished"]
         if failed:raise ValueError("HTTP comparison failed: "+str(failed[0]["error"]))
         if len(d["trials"])!=1:raise ValueError("incomplete external repeats")

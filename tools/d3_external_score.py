@@ -2,6 +2,18 @@
 from .d3_capture import workload
 from .d3_score import score,summarize,validate_trial,output
 
+def independent_rounds(e):
+    ids=e.get("independent_process_ids");warm=e.get("warmups");trials=e.get("trials")
+    if not all(isinstance(x,list) for x in (ids,warm,trials)):return False
+    if len(ids)!=len(trials) or len(ids)<3 or any(type(x) is not str or not x for x in ids) or len(set(ids))!=len(ids):return False
+    def key(t):return (t.get("process_run_id"),t.get("measurement_index"))
+    if any(t.get("measurement_kind")!="trials" for t in trials) or {key(t) for t in trials}!={(i,0) for i in ids}:return False
+    if any(t.get("measurement_kind")!="warmups" or t.get("process_run_id") not in ids or type(t.get("measurement_index")) is not int for t in warm):return False
+    for i in ids:
+        seq=[t["measurement_index"] for t in warm if t["process_run_id"]==i]
+        if len(seq)<2 or sorted(seq)!=list(range(len(seq))):return False
+    return True
+
 def compare(receipts,external):
     s=score(receipts); ident=s["identity"]; e=external; reasons=[]
     if e.get("status")!="executed":reasons.append("external failed/OOM; inspect raw error")
@@ -12,7 +24,7 @@ def compare(receipts,external):
     if not ident["weights"].get("logical_content_sha256") or e.get("logical_content_sha256")!=ident["weights"].get("logical_content_sha256"):
         reasons.append("actual tensor/dtype binding is unverified or unequal")
     if not ident.get("torch") or e.get("torch")!=ident["torch"]:reasons.append("Torch versions differ")
-    if len(set(e.get("independent_process_ids",[])))<3 or len(e.get("trials",[]))<3:reasons.append("independent repeats insufficient")
+    if not independent_rounds(e):reasons.append("unbound/insufficient independent repeats or per-process warmups")
     if ident["device_type"]=="cuda":
         declared=(ident.get("entry_identity") or {}).get("configured_limits",{})
         if declared.get("gpu_weight_budget_mib")!=e.get("gpu_budget_mib") or declared.get("host_budget_mib")!=e.get("host_budget_mib"):

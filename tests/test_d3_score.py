@@ -120,3 +120,28 @@ class D3Contracts(unittest.TestCase):
         bad=copy.deepcopy(t);bad["route_counter"]["phase_widths"]=[["decode",2,3]]
         with self.assertRaisesRegex(ValueError,"phase, width"):bind_work(bad,req,"batch",1,routes)
         with self.assertRaisesRegex(ValueError,"width"):bind_work(t,req,"sequential",1,routes)
+
+    def test_diagnostic_prefill_requires_per_row_sdpa_operators(self):
+        from tools.d3_score import inspect_diag
+        from tools.native_varlen_evidence import NAME,PREFILL
+        providers={"decode":NAME,"prefill":PREFILL}
+        binding=[NAME,PREFILL,"configured_prefill",False,"cuda_event",PREFILL,PREFILL,"prefill",2,None,None,None,None]
+        diag={"ticks":[{"phase":"prefill","selected_width":2,"request_ids":[7,3],"aten":[{"op":"aten::mm","lhs":[2,8],"calls":1}]}],
+              "routes":[{"tick":0,"layer":0,"request_ids":[7,3],"path":"paged_dispatcher","engine_invoked":True,
+                         "status":"submitted","fallback":None,"binding":binding}],"cuda_events_completed":1}
+        with self.assertRaisesRegex(ValueError,"Gather SDPA"):inspect_diag(diag,"cuda","batch",1,providers)
+        diag["ticks"][0]["aten"].append({"op":"aten::_scaled_dot_product_attention_math","lhs":[],"calls":2})
+        self.assertFalse(inspect_diag(diag,"cuda","batch",1,providers)["physical_decode_widths"])
+        diag["ticks"][0]["aten"][-1]["calls"]=1
+        with self.assertRaisesRegex(ValueError,"Gather SDPA"):inspect_diag(diag,"cuda","batch",1,providers)
+
+    def test_external_each_trial_has_its_own_two_warmups(self):
+        from tools.d3_external_score import independent_rounds
+        ids=["p1","p2","p3"]
+        def row(p,k,n):return dict(process_run_id=p,measurement_kind=k,measurement_index=n)
+        e={"independent_process_ids":ids,"warmups":[row(i,"warmups",j) for i in ids for j in range(2)],
+           "trials":[row(i,"trials",0) for i in ids]}
+        self.assertTrue(independent_rounds(e))
+        for k,v in (("warmups",[]),("warmups",e["warmups"][1:]+[e["warmups"][-1]]),
+                    ("trials",e["trials"][:-1]+[e["trials"][0]]),("independent_process_ids",["p1","p2","p2"])):
+            self.assertFalse(independent_rounds(dict(e,**{k:v})))

@@ -165,6 +165,6 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
       "work_owners":[dict(request_id=k,**v) for k,v in owner_work.items()],
       "route_counter":{"work_items":work_count[0],"phase_widths":[[*k,n] for k,n in work_widths.items()],"invalid":bad_count[0],"rows":[[*k,v] for k,v in tally.items()]},
       "cuda_events_completed":len(fences) if fences and all(isinstance(getattr(f,"cuda_event",None),torch.cuda.Event) and
-            f.cuda_event.device==torch.device(rt.device) and f.cuda_event.query() for f in fences) else 0,
+            f.cuda_event.device==torch.device(identity["entry_identity"]["device"]) and f.cuda_event.query() for f in fences) else 0,
       "resources":peaks.result,"ledger":h2d(before,after,vocab,counts),"service_cleanup_errors":list(svc.cleanup_errors)}
 
