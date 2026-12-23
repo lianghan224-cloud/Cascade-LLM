@@ -27,6 +27,34 @@ def freeze(svc,entry):
     require(set(expected(frozen))=={u.unit_id for u in rt.streamed_units} and rt.slot_count==plan["slot_count"],"placement disagrees with loaded plan")
     return frozen
 
+def verify_source_rows(mode,rows,expected_rows):
+    """(destination offset, live ptr, nbytes, pinned, source device) from actual tensors; never export raw addresses."""
+    require(mode in ("full_pinned","pinned_staging") and len(rows)==len(expected_rows)>0 and
+            all(device=="cpu" and pinned is True and pp==ep and pp>0 and n==en and off==eo
+                for (off,pp,n,pinned,device),(eo,ep,en) in zip(rows,expected_rows)),
+            "actual transfer source not the expected pinned CPU backing")
+    return {"kind":mode,"source_device":"cpu","source_pinned":True,"storage_identity_matched":True,"piece_count":len(rows)}
+
+def source_proof(rt,u,lease,src):
+    import torch
+    slot=rt.transfer_slots[lease.slot_index];mode=rt.store.mode.value
+    require(slot.device==rt.device and slot.dtype==torch.uint8 and slot.is_contiguous() and
+            slot.numel()>=u.transfer_bytes and slot.is_cuda,"transfer target not actual bound CUDA slot")
+    def desc(off,t):
+        require(torch.is_tensor(t) and t.device.type=="cpu" and t.dtype==torch.uint8 and
+                t.ndim==1 and t.is_contiguous(),"unexpected transfer source tensor")
+        return (off,t.data_ptr(),t.numel(),t.is_pinned(),t.device.type)
+    if mode=="full_pinned":
+        require(not torch.is_tensor(src),"direct transfer unexpectedly staged")
+        rows=[desc(off,t) for off,t in src]
+        want=[(t.device_offset,rt.store.view(t.weight_name).data_ptr(),t.storage_bytes) for t in u.tensors]
+    else:
+        rows=[desc(0,src)]
+        slots=[t for t in rt.store.staging_slots if t.data_ptr()==src.data_ptr() and t.numel()>=u.transfer_bytes]
+        require(len(slots)==1,"staging slot backing not identified")
+        want=[(0,slots[0].data_ptr(),u.transfer_bytes)]
+    return dict(verify_source_rows(mode,rows,want),destination_device=str(slot.device))
+
 class Trace:
     def __init__(self,rt):self.rt=rt;self.steps=[];self.active=False
     def note(self,kind,stream,event=None):
@@ -44,6 +72,7 @@ class Trace:
             e["proof"]=d=dict(device=device,copy_record=self.one("record","copy",ready),compute_wait=self.one("wait","compute",ready),
                 compute_record=self.one("record","compute",free),ready_complete=check_event(ready),free_complete=check_event(free),
                 reuse_wait=self.one("wait","copy",previous[x.slot]) if x.slot in previous else None)
+            if hasattr(x,"h2d_source_proof"):e["source"]=x.h2d_source_proof
             previous[x.slot]=free
             if d["compute_record"]>last_i:last,last_i=free,d["compute_record"]
         require(last is not None,"empty work/streamed weights")
@@ -55,7 +84,12 @@ def watched(svc):
     from layer_streaming import batch_scheduler
     from layer_streaming.transfer_accounting import WeightTransferLedger
     rt=svc.scheduler.model_runtime;trace=Trace(rt);log=[];input_ids={}
-    old_finish=WeightTransferLedger.finish;old_work=batch_scheduler.run_batch_work_item
+    old_start=WeightTransferLedger.start;old_finish=WeightTransferLedger.finish;old_work=batch_scheduler.run_batch_work_item
+    def start(ledger,u,lease,src):
+        proof=source_proof(rt,u,lease,src) if trace.active and ledger is rt._transfer_ledger else None
+        entry=old_start(ledger,u,lease,src)
+        if proof is not None:entry.h2d_source_proof=proof
+        return entry
     def finish(ledger):
         result=old_finish(ledger)
         if trace.active and ledger is rt._transfer_ledger:
@@ -97,6 +131,7 @@ def watched(svc):
     with ExitStack() as st:
         for obj,attr,k in ((torch.cuda.Event,"record","record"),(torch.cuda.Stream,"wait_event","wait"),(torch.cuda.Stream,"synchronize","sync")):
             st.enter_context(patch.object(obj,attr,wrapper(k,getattr(obj,attr))))
+        st.enter_context(patch.object(WeightTransferLedger,"start",start))
         st.enter_context(patch.object(WeightTransferLedger,"finish",finish));st.enter_context(patch.object(batch_scheduler,"run_batch_work_item",work))
         rt.enable_transfer_capture(True)
         try:yield log,input_ids

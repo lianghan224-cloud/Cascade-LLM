@@ -87,3 +87,13 @@ class B4FrozenCompare(unittest.TestCase):
                 serve_manifest(m,on_ready=lambda svc,ident:capture(svc,ident,[],root))
             self.assertFalse((root/"frozen-plan.json").exists())
             self.assertFalse((root/"comparison.json").exists())
+
+    def test_no_device_query_source_bindings_refuse_wrong_host_slice(self):
+        from tools.b4_capture import verify_source_rows
+        want=[(0,100,16),(32,200,32)]
+        rows=[(0,100,16,True,"cpu"),(32,200,32,True,"cpu")]
+        good=verify_source_rows("full_pinned",rows,want)
+        self.assertEqual(good["piece_count"],2)
+        for bad in ((32,201,32,True,"cpu"),(31,200,32,True,"cpu"),(32,200,32,False,"cpu"),
+                    (32,200,32,True,"cuda"),(32,200,16,True,"cpu")):
+            with self.assertRaisesRegex(ValueError,"pinned CPU"):verify_source_rows("full_pinned",[rows[0],bad],want)

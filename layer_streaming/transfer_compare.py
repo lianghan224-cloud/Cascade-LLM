@@ -52,6 +52,10 @@ def check_dense_sharing(serial,packed,*,plan=None):
             key=e["unit"];shards,matrices,n,b=units[key]; d=e.get("proof",{})
             require([tuple(x) for x in e["shards"]]==shards and type(e["commands"]) is int and e["commands"]==n and
                     type(e["payload_bytes"]) is int and e["payload_bytes"]==b,"copy count, shards or payload versus frozen plan")
+            if plan["device"]!="cpu":
+                require(e.get("source")==dict(kind=plan["store_mode"],source_device="cpu",source_pinned=True,
+                        storage_identity_matched=True,piece_count=n,destination_device=plan["device"]),
+                        "missing observed host backing or CUDA destination")
             require(set(e["consumers"])==matrices,"missing or unrelated GEMM consumers")
             for launches in e["consumers"].values():
                 require([q for rr,m in launches for q in rr]==logical and
