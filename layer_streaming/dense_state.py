@@ -14,4 +14,3 @@ class DenseExecutionState:
     logits: object = None
     topk_values: object = None
     topk_indices: object = None
-

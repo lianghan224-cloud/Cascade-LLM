@@ -40,4 +40,3 @@ def compare(receipts,external):
       "scope":"same offered concurrent HTTP; external HF model admission serialized; placement reported separately",
       "external":summarize(e["trials"]),"cascade":s["by_arm"],"external_device_map":e["placement"],
       "note":"does not qualify independent full-logit correctness, PCIe or a batch speedup claim"}
-

@@ -229,4 +229,3 @@ def historical(current,previous):
     delta={k:x[k]/y[k]-1 for k in fields}
     passed=delta[fields[0]]>=-.05-1e-12 and all(delta[k]<=.1+1e-12 for k in fields[1:])
     return {"status":"within_bounds" if passed else "regression_reproduce_and_investigate","deltas":delta}
-

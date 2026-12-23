@@ -62,4 +62,3 @@ def run_http(model,device,req,warmups,repeats,timeout):
     finally:
         server.shutdown();server.server_close();thread.join()
     return runs[:warmups],runs[warmups:]
-

@@ -135,4 +135,3 @@ def main(argv=None):
     return main(["score",*paths,"--output",str(a.output/"assessment.json"),*(["--historical",str(a.historical)] if a.historical else [])])
 
 if __name__=="__main__":raise SystemExit(main())
-

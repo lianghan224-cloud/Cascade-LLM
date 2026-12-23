@@ -167,4 +167,3 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
       "cuda_events_completed":len(fences) if fences and all(isinstance(getattr(f,"cuda_event",None),torch.cuda.Event) and
             f.cuda_event.device==torch.device(identity["entry_identity"]["device"]) and f.cuda_event.query() for f in fences) else 0,
       "resources":peaks.result,"ledger":h2d(before,after,vocab,counts),"service_cleanup_errors":list(svc.cleanup_errors)}
-

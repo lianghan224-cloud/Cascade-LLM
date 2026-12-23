@@ -153,4 +153,3 @@ def h2d(start,end,vocab,n):
             "software_weight_h2d_bytes":weight,"software_weight_h2d_bytes_per_output_token":weight/n if n and weight is not None else None,
             "scope":"streamed transformer weight units + observed embedding/head copies only; excludes KV/control/separate experts",
             "physical_pcie_bytes":None}
-
