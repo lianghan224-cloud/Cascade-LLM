@@ -1305,6 +1305,12 @@
     "tests/test_hardware_provider_registry.py": {
       "executable": false
     },
+    "tests/test_hc11_operator_evidence.py": {
+      "executable": false
+    },
+    "tests/test_hc11_real_dynamic_widths.py": {
+      "executable": false
+    },
     "tests/test_hc_cross_state.py": {
       "executable": false
     },
@@ -1330,6 +1336,12 @@
       "executable": false
     },
     "tests/test_hc_transfer_ownership.py": {
+      "executable": false
+    },
+    "tests/test_hc_v11_kv_sites.py": {
+      "executable": false
+    },
+    "tests/test_hc_v11_reference.py": {
       "executable": false
     },
     "tests/test_humaneval_isolation.py": {
@@ -1492,6 +1504,9 @@
       "executable": false
     },
     "tests/test_numerical_contract_registry_hardware.py": {
+      "executable": false
+    },
+    "tests/test_olmoe_dynamic_semantics.py": {
       "executable": false
     },
     "tests/test_olmoe_engine_plan.py": {
@@ -1837,6 +1852,12 @@
       "executable": false
     },
     "tests/test_unified_entry_manifest.py": {
+      "executable": false
+    },
+    "tests/test_v11_runtime_boundaries.py": {
+      "executable": false
+    },
+    "tests/test_v11_runtime_localhost.py": {
       "executable": false
     },
     "tests/test_validation_data.py": {
