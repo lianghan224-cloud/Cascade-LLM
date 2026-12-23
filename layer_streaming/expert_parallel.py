@@ -44,7 +44,7 @@ def dispatch_expert_parallel(routing, hidden_states, owners):
     if not owners or min(owners) < 0 or set(owners) != set(range(max(owners) + 1)):
         raise ValueError("EP owner ranks must be contiguous and nonempty")
     plan = ExpertDispatcher(len(owners))(routing)
-    if hidden_states.ndim != 2 or hidden_states.shape[0] != plan.token_count:
+    if hidden_states.ndim != 2 or hidden_states.shape[0] != plan.token_count or hidden_states.shape[1] < 1:
         raise ValueError("EP hidden_states must be [tokens, hidden]")
     if plan.assignment_count:
         if int(plan.assignment_expert_ids.min()) < 0 or int(plan.assignment_expert_ids.max()) >= len(owners):
@@ -96,6 +96,10 @@ def execute_expert_parallel(work, run_rank, cleanup_rank=None):
         raise
 
 
+def _gloo_shape_ok(count, width):
+    return count >= 0 and width >= 1 and count * width <= 1_000_000
+
+
 def execute_expert_parallel_gloo(work, run_local, *, coordinator=0):
     """CPU Gloo reference for variable-size expert dispatch and combine.
 
@@ -111,13 +115,29 @@ def execute_expert_parallel_gloo(work, run_local, *, coordinator=0):
     dtypes = (torch.float32, torch.float16, torch.bfloat16)
     if coordinator not in range(size):
         raise ValueError("EP coordinator is not a process-group rank")
+    # All participants finish preflight before any peer waits for data.
+    # An empty expert shard has zero rows, but still requires a positive width.
+    reason = None
     if rank == coordinator:
-        if work is None or len(work.split_sizes) != size:
-            raise ValueError("EP work must cover every Gloo rank")
-        if any(hidden.dtype not in dtypes or hidden.ndim != 2
-               or hidden.numel() > 1_000_000
-               for hidden in work.hidden_by_rank):
-            raise ValueError("EP Gloo input dtype or size is unsupported")
+        if (not isinstance(work, ExpertParallelWork) or len(work.split_sizes) != size
+                or len(work.hidden_by_rank) != size or len(work.experts_by_rank) != size):
+            reason = "EP work must cover every Gloo rank"
+        else:
+            for expected, hidden, experts in zip(work.split_sizes, work.hidden_by_rank, work.experts_by_rank):
+                if (not isinstance(hidden, torch.Tensor) or not isinstance(experts, torch.Tensor)
+                        or hidden.device.type != "cpu" or hidden.dtype not in dtypes or hidden.ndim != 2
+                        or not _gloo_shape_ok(*hidden.shape) or hidden.shape[0] != expected
+                        or experts.device.type != "cpu" or experts.dtype != torch.long
+                        or experts.shape != (expected,)):
+                    reason = "EP Gloo input dtype, geometry or size is unsupported"
+                    break
+    elif work is not None:
+        reason = "only the EP coordinator may hold dispatch work"
+    invalid = torch.tensor([int(reason is not None)], dtype=torch.int64)
+    dist.all_reduce(invalid, op=dist.ReduceOp.MAX)
+    if int(invalid[0]):
+        raise ValueError(reason or "a peer rejected the EP Gloo input")
+    if rank == coordinator:
         outputs = [None] * size
         for peer in range(size):
             if peer == coordinator:
@@ -155,12 +175,10 @@ def execute_expert_parallel_gloo(work, run_local, *, coordinator=0):
         if remote_failures:
             raise RuntimeError("EP remote ranks failed: {}".format(remote_failures))
         return work.combine(outputs)
-    if work is not None:
-        raise ValueError("only the EP coordinator may hold dispatch work")
     header = torch.empty(3, dtype=torch.int64)
     dist.recv(header, src=coordinator)
     count, width, dtype_code = (int(item) for item in header)
-    if count < 0 or width < 1 or count * width > 1_000_000 or dtype_code not in range(len(dtypes)):
+    if not _gloo_shape_ok(count, width) or dtype_code not in range(len(dtypes)):
         raise ValueError("invalid EP dispatch header")
     hidden = torch.empty((count, width), dtype=dtypes[dtype_code])
     experts = torch.empty(count, dtype=torch.int64)

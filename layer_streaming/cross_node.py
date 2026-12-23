@@ -63,6 +63,15 @@ class ActivationMessage:
     packed: bool = False
 
 
+def _valid_counters(message):
+    # The Gloo header is signed int64; reject instead of silently truncating
+    # booleans/fractions or failing during tensor construction.
+    from numbers import Integral
+    return all(isinstance(n, Integral) and not isinstance(n, bool)
+               and 0 <= n <= torch.iinfo(torch.int64).max
+               for n in (message.step, message.microbatch, message.sequence))
+
+
 class MockCrossNodeTransport:
     """Bounded CPU transport contract for planned directed PP/EP links."""
 
@@ -90,8 +99,8 @@ class MockCrossNodeTransport:
                 or (message.packed and (edge.kind != "pp" or not message.request_ids))
                 or any(size <= 0 for size in message.payload.shape[1:])):
             raise ValueError("message payload shape or request IDs are invalid")
-        if min(message.step, message.microbatch, message.sequence) < 0:
-            raise ValueError("message counters must be nonnegative")
+        if not _valid_counters(message):
+            raise ValueError("message counters must be nonnegative int64 integers")
         deadline = monotonic() + float(timeout_seconds)
         with self.condition:
             if self.closed:
@@ -221,7 +230,7 @@ class GlooActivationTransport:
                     and payload.numel() > self.max_payload_elements)
                 or len(message.request_ids) > self.max_request_ids
                 or any(size < 1 for size in payload.shape[1:])
-                or min(message.step, message.microbatch, message.sequence) < 0
+                or not _valid_counters(message)
                 or message.sequence != self.next_send[edge]):
             raise ValueError("invalid or out-of-order activation message")
         shape = tuple(payload.shape)

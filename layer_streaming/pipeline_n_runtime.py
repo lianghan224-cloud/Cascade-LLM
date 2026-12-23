@@ -239,6 +239,8 @@ class PipelineBatchRuntime:
             raise error or RuntimeError("PP remote model stage failed")
         indices = self.transport.receive(self.result, step=step, microbatch=0)
         if (values.request_ids != request_ids or indices.request_ids != request_ids
+                or values.payload.ndim != 2 or values.payload.shape[1] < 1
+                or not values.payload.is_floating_point()
                 or values.payload.shape != indices.payload.shape
                 or values.payload.shape[0] != len(request_ids)
                 or indices.payload.dtype != torch.long):

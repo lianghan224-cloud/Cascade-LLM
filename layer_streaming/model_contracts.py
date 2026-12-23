@@ -111,6 +111,8 @@ class Family:
 
     # A trusted assembly descriptor, never read from checkpoint metadata.
     specialized_service_factory: tuple | None = None
+    # Optional pure state-ownership declaration. It is not an execution permit.
+    hybrid_owner_layout: object = None
 
     def specialized_service(self, assembly):
         if assembly != self.serve_assembly or not self.specialized_service_factory:

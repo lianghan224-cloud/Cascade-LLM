@@ -34,6 +34,13 @@ def qwen4_wrapper(config):
     resolve_model(text)
 
 
+def qwen35_owner_layout(config):
+    """Caller has already checked the registered family and its layer semantics."""
+    text = value(config, "text_config") or config
+    kinds = {"linear_attention": "recurrent", "full_attention": "kv"}
+    return tuple(kinds[kind] for kind in value(text, "layer_types"))
+
+
 def family(name, architectures, adapter=None, kind="unsupported", **decl):
     return Family(name, tuple(architectures.split()), adapter, kind, **decl)
 
@@ -70,8 +77,8 @@ BUILTIN_FAMILIES = (
            validate_identity=qwen4_wrapper, private_entry="qwen4_private_b1",
            inspection_target=(".model_inspection_hooks","QWEN4")),
     family("qwen4_moe_text", "Qwen4MoeForCausalLM Qwen4MoeTextForCausalLM", kind="hybrid_cpu_reference", **Q4),
-    family("qwen3_5", "Qwen3_5ForConditionalGeneration", requirements=partial(qwen35_requirements, moe=False)),
-    family("qwen3_5_moe", "Qwen3_5MoeForConditionalGeneration", requirements=partial(qwen35_requirements, moe=True)),
+    family("qwen3_5", "Qwen3_5ForConditionalGeneration", requirements=partial(qwen35_requirements, moe=False), hybrid_owner_layout=qwen35_owner_layout),
+    family("qwen3_5_moe", "Qwen3_5MoeForConditionalGeneration", requirements=partial(qwen35_requirements, moe=True), hybrid_owner_layout=qwen35_owner_layout),
     family("deepseek_v2", "DeepseekV2ForCausalLM", requirements=partial(deepseek_requirements, grouped=False)),
     family("deepseek_v3", "DeepseekV3ForCausalLM", requirements=partial(deepseek_requirements, grouped=True)),
 )
