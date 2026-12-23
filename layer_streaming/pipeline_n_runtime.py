@@ -177,7 +177,6 @@ class PipelineBatchRuntime:
                        for st, pos, size in zip(owners, positions, lengths))):
             raise ValueError("PP request order or absolute positions differ from local KV")
         flat_tokens = [token for item in tokens for token in item]
-        flat_positions = [position for item in positions for position in item]
         endpoints = [sum(lengths[:index + 1]) - 1 for index in range(len(lengths))]
         meta = getattr(executor.kv_cache, "work_item_meta", None)
         if not self.topology:
@@ -199,7 +198,7 @@ class PipelineBatchRuntime:
             state = run_rank_cpu_stage(
                 self.rank, self.plan, executor, self.weights,
                 input_ids=torch.tensor([flat_tokens], dtype=torch.long, device=self.device),
-                position_ids=torch.tensor([flat_positions], dtype=torch.long, device=self.device),
+                position_ids=original.create_work_positions(self.device),
                 output_positions=torch.tensor(endpoints, dtype=torch.long, device=self.device),
                 runtime=self.streaming_runtime,
             )
@@ -324,9 +323,13 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                 cache.work_item_meta = meta
                 executor.kv_cache = LocalLayerKVCache(cache, rank)
                 executor.kv_cache.set_work_item(lengths)
+                local_state = unpack_pipeline_handoff(handoff, ids)
+                # Received positions were validated above; consume only the rank-local
+                # checked object's tensor (also works on CUDA without a per-layer D2H).
+                local_state.position_ids = cache.create_work_positions(transport.device)
                 state = run_rank_cpu_stage(
                     rank, plan, executor, weights,
-                    state=unpack_pipeline_handoff(handoff, ids),
+                    state=local_state,
                     runtime=streaming_runtime,
                 )
                 if rank.rank < len(forwards):

@@ -127,7 +127,7 @@ def run(args, facts, n, rid):
                 packed=torch.tensor([[t for i in ids for t in payload[i]]],dtype=torch.long)
                 offsets=torch.tensor([sum(lengths[:j+1])-1 for j in range(len(ids))],dtype=torch.long)
                 local=run_rank_cpu_stage(sole,plan,serial_ex,full,input_ids=packed,
-                    position_ids=torch.tensor([[z for row in pos for z in row]],dtype=torch.long),output_positions=offsets)
+                    position_ids=serial_ex.kv_cache.create_work_positions(torch.device("cpu")),output_positions=offsets)
                 for j,i in enumerate(ids):
                     if not torch.equal(local.topk_values[0,j],scores[i][0]) or not torch.equal(local.topk_indices[0,j],scores[i][1]):
                         raise AssertionError("PP changed complete ordered logits vs same-runtime single rank")
