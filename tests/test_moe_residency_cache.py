@@ -373,6 +373,9 @@ class ExpertCacheTest(unittest.TestCase):
         engine._compute_timing_pairs = []
         engine.h2d_bytes = 0
         engine.h2d_submissions = 0
+        engine.payload_bytes = 0
+        engine.payload_commands = 0
+        engine._copy_quarantine = {}
         engine.host_stage_wait_ms = 0.0
         unit = SimpleNamespace(transfer_bytes=10, tensors=())
         scheduler = ExpertScheduler(engine, lambda key: unit)
@@ -388,6 +391,8 @@ class ExpertCacheTest(unittest.TestCase):
         self.assertEqual(engine.temporary_cache.used_bytes, 0)
         self.assertEqual(engine.temporary_arena.used_bytes, 0)
         self.assertEqual(engine.h2d_submissions, 2)
+        self.assertEqual((engine.payload_bytes, engine.payload_commands), (20, 2))
+        self.assertFalse(engine._copy_quarantine)
 
     def test_cancel_temporary_ticket_restores_residency_and_slot(self):
         cache = ExpertCache(self.manager, UnifiedResidentWeightBudget(10, 0, 10))
