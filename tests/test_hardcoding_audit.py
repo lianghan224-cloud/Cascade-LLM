@@ -52,7 +52,7 @@ class TestHardcodingGate(unittest.TestCase):
         _,err=self.run_case("def verify(loaded):\n    return loaded.abi == 2\n")
         self.assertEqual([],err)
         rows,err=self.run_case("def test_b7(): return batch_size == 7\n","tests/test_fixture.py")
-        self.assertEqual(1,len(rows));self.assertEqual([],err)
+        self.assertEqual({"named-width-implementation","batch-bound"}, {r["rule"] for r in rows});self.assertEqual([],err)
 
     def test_line_shift_not_duplicate_or_new_consumer(self):
         path="layer_streaming/example.py"
