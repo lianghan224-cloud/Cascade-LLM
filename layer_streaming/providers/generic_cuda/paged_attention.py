@@ -281,9 +281,17 @@ class GenericCUDAPagedAttentionBackend(
         )
 
     def decode(self, request):
-        if request.batch_view.max_query_length != 1:
+        batch = request.batch_view
+        # A maximum of one also accepts [0, 1]. The host-v1 decode kernel
+        # dereferences each owner's indptr, so validate the actual partition.
+        if (not batch.batch_size or batch.total_query_tokens != batch.batch_size
+                or not bool(((batch.query_lengths == 1).all()
+                             & (batch.query_indptr[0] == 0)
+                             & (batch.query_indptr.diff() == 1).all()).item())):
             raise ValueError("decode requires query length one for every request")
-        return self._execute(request, "decode")
+        request.validate()
+        return self._launch_attention(request, "decode", physical_blocks=request.flat_block_table,
+                                      max_query_length=1)
 
     def decode_device(self, request):
         request.validate_device_decode()

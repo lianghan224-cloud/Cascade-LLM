@@ -39,6 +39,17 @@ class DeterministicCUDALMHead:
 
 
     def execute(self, hidden_states, weight):
+        if (weight.ndim != 2 or hidden_states.ndim < 1 or
+                hidden_states.shape[-1] != weight.shape[-1]):
+            raise ValueError("LM Head hidden and weight dimensions do not match")
+        rows, hidden_size = map(int, weight.shape)
+        if not (0 < rows <= (1 << 31) - 1 and 0 < hidden_size <= (1 << 31) - 256):
+            raise KVProviderError("deterministic LM Head grid.x or column indexing exceeds kernel bounds")
+        tokens = hidden_states.numel() // hidden_size
+        # This kernel maps one token to grid.y. Not a context/model limit.
+        # Refuse before dtype conversion, contiguous copies or output allocation.
+        if not 1 <= tokens <= 65535:
+            raise KVProviderError("deterministic LM Head V1 requires 1..65535 tokens per launch")
         if not hidden_states.is_cuda or not weight.is_cuda:
             raise KVProviderError("deterministic LM Head requires CUDA tensors")
         if hidden_states.device != weight.device:
@@ -49,16 +60,8 @@ class DeterministicCUDALMHead:
             raise KVProviderError(
                 "deterministic LM Head supports BF16 and FP16 weights"
             )
-        if weight.ndim != 2 or hidden_states.shape[-1] != weight.shape[-1]:
-            raise ValueError("LM Head hidden and weight dimensions do not match")
         hidden = hidden_states.contiguous()
         matrix = weight.contiguous()
-        tokens = hidden.numel() // hidden.shape[-1]
-        rows, hidden_size = matrix.shape
-        if tokens > 65535:
-            raise KVProviderError(
-                "deterministic LM Head V1 supports at most 65535 tokens per launch"
-            )
         output = torch.empty(
             (tokens, rows), dtype=matrix.dtype, device=hidden.device
         )

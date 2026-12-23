@@ -191,6 +191,8 @@ class DevicePagedAttentionInput(PagedAttentionInput):
             int(self.head_dim),
         ):
             raise ValueError("device Decode requires one query token per request")
+        if not self.batch_view.batch_size:
+            raise ValueError("device Decode requires at least one request")
         count = int(selected.selection_count)
         if count <= 0 or count != int(selected.flat_page_ids.numel()):
             raise ValueError("device selected-page count is invalid")
@@ -207,6 +209,7 @@ class DevicePagedAttentionInput(PagedAttentionInput):
             ("valid tokens", selected.page_valid_tokens),
             ("selected indptr", selected.block_table_indptr),
             ("sequence lengths", self.batch_view.sequence_lengths),
+            ("query lengths", self.batch_view.query_lengths),
             ("query indptr", self.batch_view.query_indptr),
             ("query positions", self.batch_view.query_positions),
         ):
@@ -241,6 +244,7 @@ class DevicePagedAttentionInput(PagedAttentionInput):
             selected.generation_tensor,
             selected.location_state_tensor,
             selected.error_state_tensor,
+            self.batch_view.query_lengths,
             self.batch_view.sequence_lengths,
             self.batch_view.query_indptr,
             self.batch_view.query_positions,
@@ -260,6 +264,13 @@ class DevicePagedAttentionInput(PagedAttentionInput):
             raise ValueError("unsupported query dtype")
         if not math.isfinite(float(self.softmax_scale)) or float(self.softmax_scale) <= 0:
             raise ValueError("softmax_scale must be finite and positive")
+        # Guard actual metadata on the submitting stream, never host-read it.
+        torch._assert_async(
+            (self.batch_view.query_lengths == 1).all()
+            & (self.batch_view.query_indptr[0] == 0)
+            & (self.batch_view.query_indptr.diff() == 1).all(),
+            "device Decode requires one query token per request",
+        )
         torch._assert_async(
             selected.block_table_indptr[-1] == count,
             "device selected indptr does not cover selected pages",

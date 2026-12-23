@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 
 
@@ -167,6 +168,49 @@ def evaluate_logits_generation(contract, comparison_report, long_replay):
     }
 
 
+_REFERENCE = frozenset(("reference_paged_exact", "legacy_gather_sdpa_reference"))
+
+
+def _positive_count(x):
+    return type(x) is int and x > 0
+
+
+def _finite(x):
+    return type(x) in (float, int) and math.isfinite(x)
+
+
+def _exact_zero(x):
+    return type(x) is int and x == 0
+
+
+def _coverage_rows(group, arm, expected):
+    payload = arm.get(group, {})
+    rows = payload.get("examples" if group == "perplexity" else "results")
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        return None
+    ids = [r.get("id") for r in rows]
+    if any(type(i) is not str or not i for i in ids) or len(set(ids)) != len(ids):
+        return None
+    if group == "perplexity":
+        if not all(_positive_count(r.get("token_count")) for r in rows):
+            return None
+        counts = tuple((r["id"], r["token_count"]) for r in rows)
+        return counts if sum(n for _, n in counts) == expected else None
+    return tuple(ids) if len(ids) == expected else None
+
+
+def matching_performance_rows(contract, reports):
+    """Only the observed leaf on the target architecture may supply its metrics."""
+    return [
+        row for report in reports
+        if report.get("hardware", {}).get("architecture") == contract.architecture
+        for row in report.get("results", ())
+        if contract.provider_name not in _REFERENCE and row.get("supported") is True
+        and row.get("provider") == row.get("attention_backend") == contract.provider_name
+        and not row.get("provider_fallback_reason")
+    ]
+
+
 def evaluate_model_quality(contract, quality_report=None):
     rules = contract.quality
     if not quality_report:
@@ -184,25 +228,41 @@ def evaluate_model_quality(contract, quality_report=None):
     values = quality_report.get("metrics", {})
     coverage = quality_report.get("coverage", {})
     checks = {
-        "finite": bool(quality_report.get("all_finite", False)),
-        "perplexity_coverage": int(coverage.get("perplexity_tokens", 0))
-        >= int(rules.get("perplexity_min_tokens", 1)),
-        "short_coverage": int(coverage.get("short_examples", 0))
-        >= int(rules.get("short_min_examples", 1)),
-        "long_context_coverage": int(
-            coverage.get("long_context_examples", 0)
-        ) >= int(rules.get("long_min_examples", 1)),
-        "dialogue_coverage": int(coverage.get("dialogue_examples", 0))
-        >= int(rules.get("dialogue_min_examples", 1)),
-        "perplexity": float(values.get("perplexity_relative_degradation", 1.0))
-        <= float(rules["perplexity_relative_degradation_max"]),
-        "short_text": float(values.get("short_accuracy_drop_pp", 100.0))
-        <= float(rules["short_accuracy_drop_pp_max"]),
-        "long_context": float(values.get("long_hit_rate_drop_pp", 100.0))
-        <= float(rules["long_hit_rate_drop_pp_max"]),
-        "dialogue": float(values.get("dialogue_accuracy_drop_pp", 100.0))
-        <= float(rules["dialogue_accuracy_drop_pp_max"]),
+        "finite": quality_report.get("all_finite") is True,
+        "evidence_class": quality_report.get("evidence_class") == "QUALIFICATION",
+        "identity": (quality_report.get("candidate_provider") == contract.provider_name
+                     and quality_report.get("hardware", {}).get("architecture") == contract.architecture
+                     and quality_report.get("reference_provider") in _REFERENCE
+                     and contract.provider_name not in _REFERENCE),
     }
+    arms = quality_report.get("providers", {})
+    for arm, label in (("candidate", "candidate_provider"), ("reference", "reference_provider")):
+        checks[arm + "_identity"] = (
+            arms.get(arm, {}).get("provider") == quality_report.get(label) and bool(quality_report.get(label)))
+    for group, field, minimum, raw in (
+            ("perplexity", "perplexity_tokens", "perplexity_min_tokens", "tokens"),
+            ("short_text", "short_examples", "short_min_examples", "examples"),
+            ("long_context", "long_context_examples", "long_min_examples", "examples"),
+            ("dialogue", "dialogue_examples", "dialogue_min_examples", "examples")):
+        count = coverage.get(field)
+        floor = rules.get(minimum, 1)
+        checks[group.replace("short_text", "short") + "_coverage"] = (
+            _positive_count(count) and _positive_count(floor) and count >= floor
+            and all(_positive_count(arms.get(a, {}).get(group, {}).get(raw))
+                    and arms[a][group][raw] == count for a in ("candidate", "reference")))
+        evidence = [_coverage_rows(group, arms.get(arm, {}), count) for arm in ("candidate", "reference")]
+        checks[group + "_rows"] = evidence[0] is not None and evidence[0] == evidence[1]
+    policy = quality_report.get("candidate_kv_policy", {})
+    checks["candidate_policy"] = (policy.get("attention_backend") == contract.provider_name
+        and policy.get("dtype") == contract.kv_dtype and policy.get("accuracy") == "exact"
+        and policy.get("selection") == "none")
+    for name, field, ceiling in (
+            ("perplexity", "perplexity_relative_degradation", "perplexity_relative_degradation_max"),
+            ("short_text", "short_accuracy_drop_pp", "short_accuracy_drop_pp_max"),
+            ("long_context", "long_hit_rate_drop_pp", "long_hit_rate_drop_pp_max"),
+            ("dialogue", "dialogue_accuracy_drop_pp", "dialogue_accuracy_drop_pp_max")):
+        value = values.get(field)
+        checks[name] = _finite(value) and 0 <= value <= rules[ceiling]
     return {
         "level": "L4",
         "passed": all(checks.values()),
@@ -223,57 +283,44 @@ def evaluate_production_stability(
     acceptance = soak_report.get("acceptance", {})
     ownership = ownership_report.get("acceptance", {})
     ownership_drift = ownership_report.get("resource_drift", {})
-    performance_results = [
-        item
-        for report in performance_reports
-        for item in report.get("results", ())
-        if item.get("supported", False)
-        and item.get("provider") not in {
-            "reference_paged_exact",
-            "legacy_gather_sdpa_reference",
-        }
-    ]
+    performance_results = matching_performance_rows(contract, performance_reports)
+    count = soak_report.get("decode_tokens_per_cycle")
+    loads = soak_report.get("load_cycles")
+    ids = soak_report.get("generated_token_ids")
+    iterations = ownership_report.get("cycles")
+    operations = ownership_report.get("operations", {})
+    ratio = soak_report.get("latency_ms", {}).get("last_vs_first_quartile_ratio")
+    required = ("ownership_graph_exact_every_sample", "quiescent_pin_count_zero",
+                "all_pages_released_after_close", "thread_count_stable",
+                "cuda_allocated_returned", "cuda_reserved_steady_during_cycles",
+                "allocator_cache_released_after_trim")
     checks = {
-        "minimum_tokens": int(soak_report.get("decode_tokens_per_cycle", 0))
-        >= int(rules["minimum_generated_tokens"]),
-        "cuda_allocated_zero_drift": int(
-            soak_report.get("resource_drift", {}).get("cuda_allocated_bytes", -1)
-        )
-        == 0,
-        "cuda_reserved_zero_drift": int(
-            soak_report.get("resource_drift", {}).get("cuda_reserved_bytes", -1)
-        )
-        == 0,
-        "pages_released": bool(acceptance.get("all_pages_released", False)),
-        "ref_count_exact": bool(
-            acceptance.get("long_request_ref_count_exact", False)
-        ),
-        "pin_count_zero": bool(
-            acceptance.get("quiescent_pin_count_zero", False)
-        ),
+        "minimum_tokens": (
+            _positive_count(count) and count >= rules["minimum_generated_tokens"]
+            and _positive_count(loads) and soak_report.get("provider") == contract.provider_name
+            and soak_report.get("token_source") == "generated" and isinstance(ids, list)
+            and len(ids) == count * loads and all(type(i) is int and i >= 0 for i in ids)),
+        "cuda_allocated_zero_drift": _exact_zero(soak_report.get("resource_drift", {}).get("cuda_allocated_bytes")),
+        "cuda_reserved_zero_drift": _exact_zero(soak_report.get("resource_drift", {}).get("cuda_reserved_bytes")),
+        "pages_released": acceptance.get("all_pages_released") is True,
+        "ref_count_exact": acceptance.get("long_request_ref_count_exact") is True,
+        "pin_count_zero": acceptance.get("quiescent_pin_count_zero") is True,
         "workspace_non_linear": bool(performance_results)
-        and all(int(item.get("workspace_peak_bytes", -1)) == 0 for item in performance_results),
-        "ownership_1000_cycle": all(bool(value) for value in ownership.values()),
-        "ownership_cuda_allocated_zero_drift": int(
-            ownership_drift.get("cuda_allocated_bytes", -1)
-        )
-        == 0,
-        "ownership_cuda_reserved_zero_drift": int(
-            ownership_drift.get("cuda_reserved_bytes", -1)
-        )
-        == 0,
-        "latency_no_sustained_degradation": float(
-            soak_report.get("latency_ms", {}).get(
-                "last_vs_first_quartile_ratio", float("inf")
-            )
-        )
-        <= float(rules["last_first_quartile_ratio_max"]),
+            and all(_exact_zero(item.get("workspace_peak_bytes")) for item in performance_results),
+        "ownership_1000_cycle": (_positive_count(iterations) and iterations >= rules.get("minimum_ownership_cycles", 1000)
+            and all(ownership.get(key) is True for key in required)
+            and all(value is True for value in ownership.values())
+            and all(type(operations.get(op)) is int and operations[op] == iterations
+                    for op in ("beam_forks_and_discards", "speculative_forks_and_commits"))),
+        "ownership_cuda_allocated_zero_drift": _exact_zero(ownership_drift.get("cuda_allocated_bytes")),
+        "ownership_cuda_reserved_zero_drift": _exact_zero(ownership_drift.get("cuda_reserved_bytes")),
+        "latency_no_sustained_degradation": _finite(ratio) and 0 < ratio <= rules["last_first_quartile_ratio_max"],
     }
     return {
         "level": "L5",
         "passed": all(checks.values()),
         "checks": checks,
-        "tokens": int(soak_report.get("decode_tokens_per_cycle", 0)),
+        "tokens": count if _positive_count(count) else 0,
         "latency_ms": soak_report.get("latency_ms", {}),
         "resource_drift": soak_report.get("resource_drift", {}),
         "ownership_resource_drift": ownership_drift,

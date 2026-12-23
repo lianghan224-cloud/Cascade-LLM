@@ -176,9 +176,25 @@ class CutlassW8A16Provider:
         if reason is not None:
             raise ValueError(reason)
 
+    @staticmethod
+    def _shape_rejection(m, n, k):
+        # binding.h represents each dimension as int32; for M>1 the extension
+        # also narrows ceil(M*N/256) to a signed CUDA grid.x block count.
+        i32max = (1 << 31) - 1
+        if min(m, n, k) <= 0 or max(m, n, k) > i32max:
+            return "CUTLASS GEMM dimensions exceed positive ABI int32 range"
+        if m > 1 and (m * n + 255) // 256 > i32max:
+            return "CUTLASS scale epilogue grid.x exceeds int32 launch limit"
+        if m == 1 and k > i32max - 255:
+            return "CUTLASS GEMV column increment exceeds int32"
+        return None
+
     def unsupported_reason(self, weight, m, sm=None):
         reason = self.capability.unsupported_reason(weight, m, sm=sm)
         if reason is not None:
+            return reason
+        reason = self._shape_rejection(int(m), *map(int, weight.logical_shape))
+        if reason:
             return reason
         if (
             weight.quantization.granularity == "per_group"
@@ -268,8 +284,6 @@ class CutlassW8A16Provider:
         reason = self.unsupported_reason(weight, m, sm=self.artifact.sm)
         if reason:
             raise ValueError(reason)
-        if max(m, n, k) > (1 << 31) - 1:
-            raise ValueError("CUTLASS GEMM dimensions exceed ABI int32")
         output = torch.empty(
             tuple(x.shape[:-1]) + (n,),
             dtype=x.dtype,

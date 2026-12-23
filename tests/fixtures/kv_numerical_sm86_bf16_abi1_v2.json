@@ -31,6 +31,7 @@
   },
   "stability": {
     "minimum_generated_tokens": 1000,
+    "minimum_ownership_cycles": 1000,
     "last_first_quartile_ratio_max": 1.05,
     "require_zero_allocator_drift": true,
     "require_zero_reference_drift": true,

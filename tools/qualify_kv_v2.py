@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import statistics
 import sys
@@ -105,17 +106,8 @@ def main():
     l5 = evaluate_production_stability(contract, soak, ownership, performance)
     levels = {item["level"]: item for item in (l0, l1, l2, l3, l4, l5)}
 
-    performance_results = [
-        item
-        for report in performance
-        for item in report.get("results", ())
-        if item.get("supported", False)
-        and item.get("provider") not in {
-            "reference_paged_exact",
-            "legacy_gather_sdpa_reference",
-        }
-    ]
-    short_acceptance = performance[0].get("acceptance", {}) if performance else {}
+    from layer_streaming.numerical_contracts.kv_v2 import matching_performance_rows
+    performance_results = matching_performance_rows(contract, performance)
     sm86_speedups = [
         float(item.get("speedup_vs_generic", 0.0))
         for item in performance_results
@@ -124,14 +116,17 @@ def main():
     performance_checks = {
         "cases_present": bool(performance_results),
         "workspace_zero": bool(performance_results)
-        and all(int(item.get("workspace_peak_bytes", -1)) == 0 for item in performance_results),
+        and all(type(item.get("workspace_peak_bytes")) is int and item["workspace_peak_bytes"] == 0
+                for item in performance_results),
         "representative_faster_than_reference": bool(
-            short_acceptance.get("production_faster_than_reference", False)
+            performance_results and all(type(row.get("speedup_vs_reference")) in (float, int)
+                and math.isfinite(row["speedup_vs_reference"]) and row["speedup_vs_reference"] > 1.0
+                for row in performance_results)
         ),
         # Seven-run microbenchmarks still carry sub-percent host timing noise.
         # Treat <=1% as equivalent, while requiring a positive median gain.
         "sm86_no_material_generic_regression": bool(sm86_speedups)
-        and min(sm86_speedups) >= 0.99,
+        and all(math.isfinite(x) for x in sm86_speedups) and min(sm86_speedups) >= 0.99,
         "sm86_median_improves_generic": bool(sm86_speedups)
         and statistics.median(sm86_speedups) > 1.0,
     }
