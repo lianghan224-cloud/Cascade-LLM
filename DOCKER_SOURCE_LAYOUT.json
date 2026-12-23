@@ -1140,6 +1140,9 @@
     "tests/test_cross_node.py": {
       "executable": false
     },
+    "tests/test_cutlass_artifact_selection.py": {
+      "executable": false
+    },
     "tests/test_cutlass_provider.py": {
       "executable": false
     },
@@ -1285,6 +1288,12 @@
       "executable": false
     },
     "tests/test_hardware_provider_registry.py": {
+      "executable": false
+    },
+    "tests/test_hc_entry_rejection.py": {
+      "executable": false
+    },
+    "tests/test_hc_public_entry_loopback.py": {
       "executable": false
     },
     "tests/test_hc_ragged_contract.py": {
@@ -1993,6 +2002,9 @@
       "executable": false
     },
     "tools/native_varlen_http_capture.py": {
+      "executable": false
+    },
+    "tools/olmoe_single_cuda_service.py": {
       "executable": false
     },
     "tools/plan_kv_exclusive_qualification.py": {

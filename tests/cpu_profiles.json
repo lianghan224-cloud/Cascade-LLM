@@ -38,7 +38,9 @@
       "test_hardware_provider_registry",
       "test_hardcode_hardware_domains",
       "test_hardcoding_audit",
-      "test_hc_ragged_contract"
+      "test_hc_ragged_contract",
+      "test_hc_entry_rejection",
+      "test_cutlass_artifact_selection"
     ],
     "dense_fake": [
       "test_dense_decode_execution",
@@ -624,7 +626,8 @@
         "UnlistedDense.test_conflicting_architecture_rejected_before_loading",
         "UnlistedDense.test_explicit_native_plan_two_mappings_never_confers_gpu_qualification",
         "UnlistedDense.test_invalid_llama3_scaling_rejected_before_loading",
-        "UnlistedDense.test_qk_norm_declaration_conflicting_with_executor_rejected"
+        "UnlistedDense.test_qk_norm_declaration_conflicting_with_executor_rejected",
+        "UnlistedDense.test_renamed_reordered_resharded_relocated_same_logical_plan_and_tokens"
       ],
       "test_unified_entry_manifest": [
         "UnifiedEntry.test_cli_benchmark_and_reference",
