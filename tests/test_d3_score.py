@@ -91,3 +91,32 @@ class D3Contracts(unittest.TestCase):
         x=fixtures()
         for r in x:r["identity"]["manifest_sha256"]="test"
         self.assertEqual(compare(x,{"status":"oom"})["status"],"incomparable")
+
+    def test_score_refuses_cuda_label_without_card_or_real_entry(self):
+        z=fixtures()
+        for f in z:
+            f["identity"].update(device_type="cuda",layer_count=1,entry_identity={"phase_providers":{"prefill":"p","decode":"d"}})
+            f["identity"]["weights"]["logical_content_sha256"]="a"*64
+        with self.assertRaisesRegex(ValueError,"physical card identity"):score(z)
+
+    def test_d3_binds_inputs_by_http_owner_and_requires_all_phases(self):
+        from tools.d3_score import bind_work
+        from tools.native_varlen_evidence import NAME,PREFILL,TICK,VARLEN_OP
+        routes={"prefill":PREFILL,"decode":NAME}
+        p=[NAME,PREFILL,"configured_prefill",False,"cuda_event",PREFILL,PREFILL,"prefill",1,None,None,None,None,2]
+        d=[NAME,NAME,"native_decode",False,"cuda_event",NAME,NAME,"decode",2,TICK,VARLEN_OP,2,1,1]
+        req=[{"id":"a","input_ids":[9,2]},{"id":"b","input_ids":[6]}]
+        t={"requests":[{"request_id":3,"token_ids":[5,0]},{"request_id":4,"token_ids":[7,0]}],
+           "work_owners":[{"request_id":3,"prefill":[9,2],"decode":[5],"prefill_chunks":1},
+                          {"request_id":4,"prefill":[6],"decode":[7],"prefill_chunks":1}],
+           "route_counter":{"rows":[p,d],"work_items":3,"phase_widths":[["prefill",1,2],["decode",2,1]]}}
+        # Parser-only records: no GPU was queried and no measurement is graded.
+        bind_work(t,req,"batch",1,routes)
+        bad=copy.deepcopy(t);bad["route_counter"]["rows"]=[list(d[:-1])+[3]]
+        with self.assertRaisesRegex(ValueError,"phase, width"):bind_work(bad,req,"batch",1,routes)
+        for ph in ("prefill","decode"):
+            bad=copy.deepcopy(t);bad["work_owners"][0][ph]=bad["work_owners"][1][ph]
+            with self.assertRaisesRegex(ValueError,"owner trajectory"):bind_work(bad,req,"batch",1,routes)
+        bad=copy.deepcopy(t);bad["route_counter"]["phase_widths"]=[["decode",2,3]]
+        with self.assertRaisesRegex(ValueError,"phase, width"):bind_work(bad,req,"batch",1,routes)
+        with self.assertRaisesRegex(ValueError,"width"):bind_work(t,req,"sequential",1,routes)

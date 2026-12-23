@@ -53,6 +53,25 @@ def load_arm(directory):
            value["identity"]==report["identity"],"unbound run metadata")
     return report,value["data"]
 
+def actual_geometry(ident):
+    """The exact config bytes must match the frozen checkpoint, not an inferred logit width."""
+    raw=ident.get("checkpoint_config_utf8")
+    demand(isinstance(raw,str) and hashlib.sha256(raw.encode("utf-8")).hexdigest()==ident["checkpoint"].get("config.json"),
+           "missing or changed frozen config bytes")
+    cfg=json.loads(raw)
+    layers,vocab=cfg.get("num_hidden_layers"),cfg.get("vocab_size")
+    demand(type(layers) is int and layers>0 and type(vocab) is int and vocab>=10 and
+           type(ident.get("layers")) is int and layers==ident["layers"],"invalid checkpoint geometry")
+    return layers,vocab
+
+def bind_geometry(arm,b,layers,vocab):
+    if arm=="hf":
+        groups=[s["logits"] for g in ("teacher","free") for s in b[g].values()]
+    else:
+        demand(type(b.get("layers")) is int and b["layers"]==layers,"actual layer count vs frozen config")
+        groups=list(b["raw"].values())
+    demand(groups and all(m.ndim==2 and m.shape[1]==vocab for m in groups),"not full frozen vocabulary")
+
 def validate_identity(ident,runs):
     """Credential-free offline gate: a CPU/mock receipt, dirty tree or unpinned package cannot qualify."""
     import re
@@ -91,7 +110,19 @@ def check_entry(m,case,ckpt,sm,workspace,weight):
             gpu_weight_budget_mib=weight).items():
         demand(controls[key]==wanted,"entry/case mismatch: "+key)
 
-def grade_directories(case,dirs):
+def frozen_inventory(ident,manifest):
+    name=ident.get("checkpoint_name")
+    demand(type(name) is str and Path(name).name==name and name,"missing checkpoint inventory key")
+    inv={}
+    for line in manifest.read_text().splitlines():
+        if line.strip():
+            value,path=line.split();parts=Path(path).parts
+            if len(parts)==2 and parts[0]==name:
+                demand(parts[1] not in inv,"duplicate frozen inventory name")
+                inv[parts[1]]=value
+    demand(inv and inv==ident["checkpoint"],"raw weights/config differ from independently supplied frozen inventory")
+
+def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None):
     reports=[];data=[]
     for path in dirs:
         a,b=load_arm(path);reports.append(a);data.append(b)
@@ -103,16 +134,21 @@ def grade_directories(case,dirs):
     demand(reports[2]["pid"]!=reports[3]["pid"] and (reports[2]["ended_ns"]<=reports[3]["started_ns"] or reports[3]["ended_ns"]<=reports[2]["started_ns"]),
            "singleton reruns must run separately")
     validate_identity(ident,reports)
-    demand(ident["case"]==case,"case substitution")
+    frozen_inventory(ident,manifest)
+    if entry_sha256 is not None:demand(ident.get("entry_manifest_sha256")==entry_sha256,"different frozen entry manifest")
+    layers,vocab=actual_geometry(ident)
+    demand(ident["case"]==case and ident["case_sha256"]==case_sha256,"case substitution")
     assembled=[]
     for a,b in zip(reports,data):
+        bind_geometry(a["arm"],b,layers,vocab)
         if a["arm"]!="hf":
             if ident.get("entry_manifest_sha256"):assembled.append(b["entry_identity"])
-            validate_routes(b["calls"],b["events"],b["layers"])
+            validate_routes(b["calls"],b["events"],layers)
             if a["arm"] in ("free","teacher"):
                 normal=b["ordinary_control"]
                 if ident.get("entry_manifest_sha256"):assembled.append(normal["entry_identity"])
-                validate_routes(normal["calls"],normal["events"],normal["layers"])
+                bind_geometry(a["arm"],normal,layers,vocab)
+                validate_routes(normal["calls"],normal["events"],layers)
                 check_ordinary_projection(b,normal)
         else:
             for group in ("teacher","free"):
@@ -125,7 +161,8 @@ def grade_directories(case,dirs):
                assembled[0]["profile"]=="native_varlen_research" and assembled[0]["device"]=="cuda:0" and
                assembled[0]["checkpoint_sha256"]==ident["entry_checkpoint_sha256"],"unified entry mismatch")
     result=grade_numbers(case,*data)
-    result.update(identity=ident,entry_identity=assembled[0] if assembled else None,
+    result.update(entry_scope="unified_manifest_observed" if assembled else "private_launcher_only_not_unified",
+        identity=ident,entry_identity=assembled[0] if assembled else None,
         practical_status="PRACTICAL_PASS" if result["practical"] else "PRACTICAL_FAIL",
         strict_status="STRICT_PASS_THIS_PANEL" if result["strict"] else "STRICT_FAIL")
     result["runs"]=[{"arm":a["arm"],"raw_sha256":a["raw_sha256"],"run_id":a["run_id"]} for a in reports]
@@ -142,7 +179,8 @@ def main(argv=None):
     a=p.parse_args(argv); case=json.loads(a.case.read_text());case_check(case);out=a.output;out.mkdir(parents=True,exist_ok=False)
     if a.arm=="grade":
         if not a.inputs:p.error("--inputs TEACHER HF SERIAL_1 SERIAL_2 HTTP_FREE")
-        report=grade_directories(case,a.inputs);write_json(out/"report.json",report)
+        report=grade_directories(case,a.inputs,case_sha256=digest(a.case),manifest=a.manifest,
+            entry_sha256=digest(a.entry_manifest) if a.entry_manifest else None);write_json(out/"report.json",report)
         return 0 if report["strict"] and report["practical"] else 1
     if not a.checkpoint or not a.sm or a.timeout<=0:p.error("explicit --checkpoint and --sm are required")
     from tools.serve_native_varlen_research import main as serve
@@ -169,7 +207,7 @@ def main(argv=None):
     ident={"case":case,"case_sha256":digest(a.case),"args":argv,"abi":schema,"source":src,"wheel":wid,
        "checkpoint":weight,"checkpoint_meta":extra,"tokenizer":tok,"device":hw,"dtype":"bf16","layers":cfg["num_hidden_layers"],
        "transformers":str(transformers.__version__),"python":sys.version,"argv_schema":"native_varlen_ragged_v1"}
-    ident.update(entry_manifest_sha256=entry_sha, entry_checkpoint_sha256=entry.sha256 if entry else None)
+    ident.update(checkpoint_name=ckpt.name,checkpoint_config_utf8=(ckpt/"config.json").read_bytes().decode("utf-8"),entry_manifest_sha256=entry_sha, entry_checkpoint_sha256=entry.sha256 if entry else None)
     rid=str(uuid.uuid4());started=time.time_ns()
     if a.arm=="hf":
         from .release_d2_capture import hf_capture

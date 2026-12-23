@@ -1,5 +1,7 @@
 """Independent read-only D3 scorer. Never promotes CPU evidence to hardware qualification."""
 import math
+import re
+from collections import Counter
 from statistics import median
 from .d3_observe import digest
 from .d3_capture import workload
@@ -55,6 +57,56 @@ def route_ok(b,providers):
                 "missing, substituted or serialized physical decode")
     return phase
 
+def card_source_identity(ident):
+    """Validate the evidence envelope without querying CUDA. This is not card attestation."""
+    from tools.native_varlen_evidence import NAME,PREFILL
+    def pos(x):return type(x) is int and x>0
+    def sha(x):return isinstance(x,str) and re.fullmatch("[0-9a-f]{64}",x) is not None
+    card=ident.get("card") or {}
+    uid=card.get("uuid");sm=card.get("sm");entry=ident.get("entry_identity") or {};w=ident["weights"]
+    require(type(uid) is str and re.fullmatch(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",uid)
+            and int(uid[4:].replace("-",""),16)>0 and type(sm) is list and len(sm)==2 and all(type(x) is int for x in sm)
+            and pos(card.get("physical_vram_bytes")) and pos(card.get("nvidia_smi_mib")) and pos(card.get("cuda_visible_bytes"))
+            and abs((card["nvidia_smi_mib"]<<20)-card["physical_vram_bytes"])<(2<<20)
+            and card.get("driver") and card.get("name") and card.get("physical_source")=="NVML whole device total bytes; UUID cross-checked with nvidia-smi",
+            "missing or inconsistent physical card identity")
+    require(entry.get("profile")=="native_varlen_research" and entry.get("dtype")=="torch.bfloat16"
+            and entry.get("device")=="cuda:0" and entry.get("native",{}).get("sm")=="sm%d%d"%tuple(sm)
+            and entry.get("phase_providers")=={"prefill":PREFILL,"decode":NAME}
+            and all(sha(entry.get(k)) for k in ("checkpoint_sha256","weights_sha256","model_config_sha256","tokenizer_sha256","plan_sha256"))
+            and all(sha(ident.get(k)) for k in ("source_sha256","manifest_sha256","host_machine_fingerprint","torch_build_sha256"))
+            and entry["plan_sha256"]==digest({k:v for k,v in entry.items() if k!="plan_sha256"})
+            and ident.get("torch") and ident.get("cuda_build") and pos(ident.get("layer_count")),
+            "missing or contradictory actual entry/source/hardware")
+    require(pos(w.get("unique_weight_bytes")) and w.get("method")=="actual_loaded_cpu_tensors_sha256" and
+            all(sha(w.get(k)) for k in ("binding_content_sha256","logical_content_sha256")) and
+            pos(w.get("unique_tensors")) and pos(w.get("logical_tensors")) and w["logical_tensors"]>=w["unique_tensors"] and
+            w.get("dtype_bytes") and all(pos(v) for v in w["dtype_bytes"].values()) and
+            sum(w["dtype_bytes"].values())==w["unique_weight_bytes"], "unverified actual weight bytes")
+
+def bind_work(t,req,arm,layers,providers):
+    cnt=t["route_counter"]; width=Counter();routes=Counter();per_phase=Counter()
+    owners={r["request_id"]:r for r in t.get("work_owners",[])}
+    require(set(owners)=={r["request_id"] for r in t["requests"]} and len(owners)==len(t["work_owners"]),
+            "timed work item owners missing")
+    for row,expected in zip(t["requests"],req):
+        r=owners[row["request_id"]]
+        require(r["prefill"]==expected["input_ids"] and r["decode"]==row["token_ids"][:-1],
+                "physical execution inputs differ from HTTP owner trajectory")
+        n=r.get("prefill_chunks")
+        require(type(n) is int and 1<=n<=len(r["prefill"]),"invalid prefill chunk count")
+        per_phase["prefill"]+=n;per_phase["decode"]+=len(r["decode"])
+    for phase,w,n in cnt.get("phase_widths",[]):
+        require(phase in ("prefill","decode") and type(w) is int and 1<=w<=len(req) and type(n) is int and n>0
+                and (phase,w) not in width and (arm!="sequential" or w==1),"invalid or duplicate scheduled phase/width")
+        width[phase,w]=n
+    for *b,n in cnt["rows"]:
+        require(type(n) is int and n>0,"invalid actual route count")
+        routes[route_ok(b,providers),b[8]]+=n
+    require(sum(width.values())==cnt["work_items"] and width and
+            all(sum(w*n for (p,w),n in width.items() if p==phase)==v for phase,v in per_phase.items()) and
+            {k:n*layers for k,n in width.items()}==dict(routes),"missing scheduled/physical phase, width or owner")
+
 def inspect_diag(t,device,arm,nlayers,providers):
     ticks=t["ticks"];routes=t["routes"]
     require(bool(ticks),"missing physical diagnostic run")
@@ -66,6 +118,8 @@ def inspect_diag(t,device,arm,nlayers,providers):
     require(bool(gemm),"no observed GEMM shapes")
     require(nlayers>0 and len(routes)==len(ticks)*nlayers and t["cuda_events_completed"]==len(routes),"per-layer completion receipts missing")
     for index,x in enumerate(ticks):
+        require(type(x["selected_width"]) is int and len(x["request_ids"])==x["selected_width"] and
+                len(set(x["request_ids"]))==x["selected_width"],"wrong selected owners")
         rr=[r for r in routes if r["tick"]==index]
         require(len(rr)==nlayers,"missing/extra attention invocation")
         require(all(r["fallback"] is None and r["status"]=="submitted" for r in rr),"fallback/incomplete operator")
@@ -92,6 +146,7 @@ def score(records):
     ident=first["identity"];device=ident["device_type"];key=digest(ident)
     providers=(ident.get("entry_identity") or {}).get("phase_providers",{})
     if device=="cuda":
+        card_source_identity(ident)
         require(bool(ident["weights"].get("unique_weight_bytes")) and bool(ident["weights"].get("logical_content_sha256"))
                 and bool(providers.get("prefill")) and bool(providers.get("decode")),"unverified actual weights or service")
     ref=None;arms={"sequential":{},"batch":{}};d={};seen=set()
@@ -106,6 +161,7 @@ def score(records):
         for t in [*f["warmups"],f["trial"]]:
             validate_trial(t,req)
             if device=="cuda":
+                bind_work(t,req,a,ident["layer_count"],providers)
                 cnt=t["route_counter"]
                 for *b,count in cnt["rows"]:
                     require(type(count)==int and count>0,"invalid call count")
@@ -130,9 +186,19 @@ def score(records):
     actual_batch=any(w>1 for w in d["batch"]["physical_decode_widths"]) and all(any(
         row[2]=="native_decode" and row[11]>1 for row in t["route_counter"]["rows"]) for t in arms["batch"].values())
     all_t=[t for rr in arms.values() for t in rr.values()]
-    resources_complete=all(t["resources"]["whole_card_sampled_peak_bytes"] and
-            t["resources"]["torch_process_allocated_peak_bytes"] and t["resources"]["torch_process_reserved_peak_bytes"] and
-            t["resources"]["host_rss_sampled_peak_bytes"] and t["ledger"]["software_weight_h2d_bytes_per_output_token"] is not None for t in all_t)
+    def measured(t):
+        res=t["resources"];l=t["ledger"]
+        def positive(x):return type(x) is int and x>0
+        bytefields=("whole_card_sampled_peak_bytes","torch_process_allocated_peak_bytes","torch_process_reserved_peak_bytes",
+                    "host_rss_sampled_peak_bytes","whole_card_samples","host_rss_samples")
+        return (all(positive(res.get(k)) for k in bytefields) and not res.get("whole_card_sampling_errors")
+            and res["torch_process_allocated_peak_bytes"]<=res["torch_process_reserved_peak_bytes"] and v is not None and
+            res["whole_card_sampled_peak_bytes"]<=v and res["torch_process_reserved_peak_bytes"]<=v and
+            l.get("physical_pcie_bytes") is None and finite(l.get("software_weight_h2d_bytes_per_output_token")) and
+            type(l.get("software_weight_h2d_bytes")) is int and l["software_weight_h2d_bytes"]>=0 and
+            math.isclose(l["software_weight_h2d_bytes_per_output_token"],
+                l["software_weight_h2d_bytes"]/sum(len(r["token_ids"]) for r in t["requests"])))
+    resources_complete=device=="cuda" and all(measured(t) for t in all_t)
     return {"scope":"performance_only; independent logits, external comparator and suite coverage are separate mandatory gates",
        "device_type":device,"identity":ident,"workload_sha256":digest(spec),"pairs":pairs,"paired_fractional_gains":g,
        "median_fractional_gain":median(g),"completion_rate":1.0,"diagnostic":d,"actual_weights_exceed_card":(p>v if v and p else None),

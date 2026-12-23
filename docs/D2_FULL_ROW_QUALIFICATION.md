@@ -36,3 +36,5 @@ The CPU unit suite (tests.test_release_d2) uses a small, seeded BF16 Llama and i
     CUDA_VISIBLE_DEVICES=-1 HF_HUB_OFFLINE=1 python -m unittest tests.test_release_d2_http -v
 
 Keep the old strict qualification run and exit code separately; the new full-panel report cannot overwrite it. Run the old CLI on its own compatible singleton-Prefill/burst scenario; an incompatible scenario or missing old artifact is not a strict pass. No hardware throughput, production publication, or other scope is implied.
+
+Offline grading requires the same checkpoint inventory (--manifest when non-default). It verifies the actual case bytes and frozen config to determine exact layer count and vocabulary width, including both ordinary controls and HF. Pass --entry-manifest to grade to require that exact manifest; a private-launcher report does not qualify the unified entry. Old receipts without frozen geometry must be recollected.

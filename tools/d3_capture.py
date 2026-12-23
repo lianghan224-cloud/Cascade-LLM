@@ -60,6 +60,7 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
     req=workload(spec);rt=svc.scheduler.model_runtime
     serial=threading.Lock();mux=threading.Lock();tl=threading.local()
     tally=Counter();work_count=[0];bad_count=[0]; proof_ids=set();
+    owner_work={};work_widths=Counter();width_receipt=[None]
     entered={};dispatched={};peak=[0,0];ticks=[];vocab=Counter();current=[None];routes=[];fences=[]
     orig_http=server.RequestHandlerClass.do_POST;orig_submit=svc.submit_body;work=bs.run_batch_work_item
     def handle(handler):
@@ -78,14 +79,34 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
     def run(executor,runtime,rids,tokens,positions):
         t=time.perf_counter();work_count[0]+=1
         for rid in rids:dispatched.setdefault(rid,t)
-        if mode!="diagnostic":return work(executor,runtime,rids,tokens,positions)
         meta=getattr(executor.kv_cache,"work_item_meta",None)
         phase=meta.phase if meta is not None else ("decode" if all(len(x)==1 and x[0]>0 for x in positions) else "prefill")
+        if identity["device_type"]=="cuda":
+            if meta is None or list(meta.request_ids)!=list(rids) or len(set(rids))!=len(rids) or not rids:
+                raise ValueError("missing frozen per-request work item")
+            if phase not in ("prefill","decode"):raise ValueError("invalid work item phase")
+            work_widths[(phase,len(rids))]+=1
+            width_receipt[0]=[phase,len(rids),0]
+            for rid,ids,pp in zip(rids,tokens,positions):
+                o=owner_work.setdefault(rid,{"prefill":[],"decode":[],"prefill_chunks":0})
+                pos=len(o["prefill"])+len(o["decode"])
+                if (not ids or list(pp)!=list(range(pos,pos+len(ids))) or phase=="decode" and len(ids)!=1
+                        or phase=="prefill" and o["decode"]):raise ValueError("invalid timed token ownership/position")
+                o[phase].extend(ids)
+                if phase=="prefill":o["prefill_chunks"]+=1
+        def observed_work():
+            try:
+                result=work(executor,runtime,rids,tokens,positions)
+                if width_receipt[0] is not None and width_receipt[0][2]!=identity["layer_count"]:
+                    raise ValueError("missing physical attention call in work item")
+                return result
+            finally:width_receipt[0]=None
+        if mode!="diagnostic":return observed_work()
         row={"phase":phase,"request_ids":list(rids),"selected_width":len(rids),"input_lengths":list(map(len,tokens))}
         ticks.append(row);current[0]=len(ticks)-1;op_shapes.clear()
         try:
             with torch.autograd.profiler.profile(use_cpu=True,use_device=None,use_kineto=False,record_shapes=True) as prof:
-                result=work(executor,runtime,rids,tokens,positions)
+                result=observed_work()
             for e in prof.function_events:
                 if e.name in ("aten::mm","aten::addmm","aten::bmm"):
                     op_shapes[(e.name,tuple(e.input_shapes[1 if e.name=="aten::addmm" else 0]))]+=1
@@ -110,12 +131,13 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
             def receipt(**kw):
                 b=kw.get("native_phase_binding");f=kw.get("completion_fence")
                 if identity["device_type"]=="cuda":
-                    opid=getattr(f,"operation_id",None)
+                    opid=getattr(f,"operation_id",None); wr=width_receipt[0]
                     if (not b or len(b)!=13 or b[4]!="cuda_event" or kw.get("status")!="submitted"
-                        or kw.get("fallback_reason") is not None or opid is None or opid in proof_ids):
+                        or kw.get("execution_path")!="paged_dispatcher" or kw.get("fallback_reason") is not None
+                        or opid is None or opid in proof_ids or wr is None or list(b[7:9])!=wr[:2]):
                         bad_count[0]+=1
                     else:
-                        proof_ids.add(opid);tally[tuple(b)]+=1;fences.append(f)
+                        proof_ids.add(opid);tally[tuple(b)]+=1;fences.append(f); wr[2]+=1
                 if current[0] is not None:
                     ctx=kw.get("route_context") or {}
                     routes.append({"tick":current[0],"layer":ctx.get("layer"),"request_ids":ctx.get("request_ids"),
@@ -140,7 +162,9 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
       "output_tokens_from_completed_requests":sum(len(r["token_ids"]) for r in ok),
       "output_tokens_per_second_if_all_completed":counts/wall if len(ok)==len(req) and wall>0 else None,"requests":rows,"wall_seconds":max(r["end"] for r in rows)-min(r["start"] for r in rows),
       "offered_concurrency":len(req),"observed_http_concurrency":peak[1],"ticks":ticks,"routes":routes,
-      "route_counter":{"work_items":work_count[0],"invalid":bad_count[0],"rows":[[*k,v] for k,v in tally.items()]},
-      "cuda_events_completed":len(fences) if fences and all(getattr(f,"cuda_event",None) is not None and f.cuda_event.query() for f in fences) else 0,
+      "work_owners":[dict(request_id=k,**v) for k,v in owner_work.items()],
+      "route_counter":{"work_items":work_count[0],"phase_widths":[[*k,n] for k,n in work_widths.items()],"invalid":bad_count[0],"rows":[[*k,v] for k,v in tally.items()]},
+      "cuda_events_completed":len(fences) if fences and all(isinstance(getattr(f,"cuda_event",None),torch.cuda.Event) and
+            f.cuda_event.device==torch.device(rt.device) and f.cuda_event.query() for f in fences) else 0,
       "resources":peaks.result,"ledger":h2d(before,after,vocab,counts),"service_cleanup_errors":list(svc.cleanup_errors)}
 

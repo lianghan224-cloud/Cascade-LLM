@@ -131,3 +131,34 @@ class ReleaseD2(unittest.TestCase):
         with patch("tools.qualify_release_d2.source_id",return_value={}),patch("tools.qualify_release_d2.checked_sources",return_value=True):
             for hd in ({},{"torch":"2.4.1+cu121","device_name":"CPU"}, {"gpu_uuid":"0"*32,"driver_version":12010}):
                 with self.assertRaisesRegex(ValueError,"physical card"):validate_identity({"source":{},"device":hd},[])
+
+    def test_frozen_full_vocabulary_and_all_layers_even_if_outputs_agree(self):
+        import hashlib,json
+        from tools.qualify_release_d2 import actual_geometry,bind_geometry
+        cfg=json.dumps({"vocab_size":64,"num_hidden_layers":2})
+        ident={"checkpoint_config_utf8":cfg,"checkpoint":{"config.json":hashlib.sha256(cfg.encode()).hexdigest()},"layers":2}
+        self.assertEqual(actual_geometry(ident),(2,64))
+        bad=dict(ident,layers=1)
+        with self.assertRaisesRegex(ValueError,"geometry"):actual_geometry(bad)
+        with self.assertRaisesRegex(ValueError,"config bytes"):actual_geometry(dict(ident,checkpoint_config_utf8="{}"))
+        for arm in ("teacher","serial","free","ordinary"):
+            good={"layers":2,"raw":{"r":torch.ones(8,64)}}
+            bind_geometry(arm,good,2,64)
+            with self.assertRaisesRegex(ValueError,"layer count"):bind_geometry(arm,dict(good,layers=1),2,64)
+            with self.assertRaisesRegex(ValueError,"vocabulary"):bind_geometry(arm,dict(good,raw={"r":torch.ones(8,63)}),2,64)
+        for which in ("teacher","free"):
+            b={key:{"r":{"logits":torch.ones(48,64)}} for key in ("teacher","free")}
+            b[which]["r"]["logits"]=b[which]["r"]["logits"][:,:63]
+            with self.assertRaisesRegex(ValueError,"vocabulary"):bind_geometry("hf",b,2,64)
+
+    def test_frozen_config_cannot_be_replaced_with_shorter_checkpoint_inventory(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tools.qualify_release_d2 import frozen_inventory
+        with TemporaryDirectory() as td:
+            f=Path(td)/"weights.sha256"
+            f.write_text("a target/config.json\nb target/shard.safetensors\nc sibling/config.json\n")
+            row={"checkpoint_name":"target","checkpoint":{"config.json":"a","shard.safetensors":"b"}}
+            frozen_inventory(row,f)
+            with self.assertRaisesRegex(ValueError,"inventory"):frozen_inventory(dict(row,checkpoint={"config.json":"a"}),f)
+            with self.assertRaisesRegex(ValueError,"inventory"):frozen_inventory(dict(row,checkpoint_name="sibling"),f)
