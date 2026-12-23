@@ -103,11 +103,17 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
             finally:width_receipt[0]=None
         if mode!="diagnostic":return observed_work()
         row={"phase":phase,"request_ids":list(rids),"selected_width":len(rids),"input_lengths":list(map(len,tokens))}
+        if identity["device_type"]=="cuda":
+            row.update(sequence_lengths=[int(pp[-1])+1 for pp in positions],operands=[],leaf_events=[])
         ticks.append(row);current[0]=len(ticks)-1;op_shapes.clear()
         try:
             with torch.autograd.profiler.profile(use_cpu=True,use_device=None,use_kineto=False,record_shapes=True) as prof:
                 result=observed_work()
             for e in prof.function_events:
+                if identity["device_type"]=="cuda":
+                    from .d3_operand_proof import event_witness
+                    witness=event_witness(e)
+                    if witness is not None:row["leaf_events"].append(witness)
                 if e.name in ("aten::mm","aten::addmm","aten::bmm"):
                     op_shapes[(e.name,tuple(e.input_shapes[1 if e.name=="aten::addmm" else 0]))]+=1
                 elif "flash" in e.name or "scaled_dot_product" in e.name:op_shapes[(e.name,())]+=1
@@ -146,12 +152,18 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
 
                 return rec(**kw)
             stack.enter_context(patch.object(kv._metrics,"record_attention_execution",receipt))
+        if mode=="diagnostic" and identity["device_type"]=="cuda":
+            from .d3_operand_proof import attach
+            attach(stack,kv,lambda:ticks[current[0]] if current[0] is not None else None,torch.device(rt.device))
         before=software_snapshot(rt)
         with LinkRates(identity["card"],diagnostic=(mode=="diagnostic")) as link, Peaks(rt,identity["card"]) as peaks, ThreadPoolExecutor(max_workers=len(req)) as pool:
             barrier=threading.Barrier(len(req));url=f"http://127.0.0.1:{server.server_port}/v1/generate"
             fs=[pool.submit(post,url,r,barrier,timeout) for r in req];rows=[f.result() for f in fs]
         if (mode=="diagnostic" or identity["device_type"]=="cuda") and hasattr(kv,"quiesce"):
             kv.quiesce();kv.confirm_attention_execution()
+            if mode=="diagnostic" and identity["device_type"]=="cuda":
+                from .d3_operand_proof import finish_offsets
+                finish_offsets(ticks)
         after=software_snapshot(rt)
     for row in rows:
         rid=row["request_id"];row["queue_seconds"]=dispatched[rid]-entered[rid] if rid in entered and rid in dispatched else None

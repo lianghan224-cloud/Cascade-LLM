@@ -105,16 +105,38 @@ class D3Contracts(unittest.TestCase):
             "aten":[{"op":"aten::mm","lhs":[3,8],"calls":1},{"op":VARLEN_OP,"lhs":[],"calls":1}]}],
            "routes":[{"tick":0,"layer":0,"request_ids":[1,2,3],"path":"paged_dispatcher","engine_invoked":True,
                       "status":"submitted","fallback":None,"binding":b}],"cuda_events_completed":1}
+        tick=t["ticks"][0];qkv=[[3,4,16],[14,4,16],[14,4,16]]
+        tick.update(input_lengths=[1,1,1],sequence_lengths=[4,7,3],
+            operands=[dict(layer=0,owners=[1,2,3],leaf=VARLEN_OP,qkv=qkv,offsets=[[4],[4]],
+                           cuq=[0,1,2,3],cuk=[0,4,11,14])],
+            leaf_events=[dict(layer=0,op=VARLEN_OP,shapes=qkv+[[4],[4]])])
         # Pure artificial ledger to test the validator; no device query or hardware evidence.
-        self.assertEqual(inspect_diag(t,"cuda","batch",1,providers)["physical_decode_widths"],[3])
+        self.assertEqual(inspect_diag(t,"cuda","batch",1,providers,geometry=[4,2,16])["physical_decode_widths"],[3])
+        for field,idx,value in (("leaf_events","shapes",[]),("leaf_events","shapes",[[1,4,16]]+qkv[1:]+[[4],[4]]),
+                               ("leaf_events","shapes",[qkv[0],qkv[1],[13,4,16],[4],[4]]),
+                               ("operands","cuq",[0,2,2,3]),("operands","cuk",[0,7,11,14]),
+                               ("operands","owners",[2,1,3]),("operands","layer",1)):
+            bad=copy.deepcopy(t);bad["ticks"][0][field][0][idx]=value
+            with self.subTest(field=field,idx=idx,value=value),self.assertRaises(ValueError):
+                inspect_diag(bad,"cuda","batch",1,providers,geometry=[4,2,16])
         for key,value in (("layer",5),("request_ids",[1,2,4]),("engine_invoked",False),("fallback","unexpected")):
             bad=copy.deepcopy(t);bad["routes"][0][key]=value
-            with self.assertRaises(ValueError):inspect_diag(bad,"cuda","batch",1,providers)
+            with self.assertRaises(ValueError):inspect_diag(bad,"cuda","batch",1,providers,geometry=[4,2,16])
         for pos,value in ((11,1),(5,"other"),(4,"host")):
             bad=copy.deepcopy(t);bad["routes"][0]["binding"][pos]=value
-            with self.assertRaises(ValueError):inspect_diag(bad,"cuda","batch",1,providers)
+            with self.assertRaises(ValueError):inspect_diag(bad,"cuda","batch",1,providers,geometry=[4,2,16])
         bad=copy.deepcopy(t);bad["ticks"][0]["aten"].pop()
-        with self.assertRaises(ValueError):inspect_diag(bad,"cuda","batch",1,providers)
+        with self.assertRaises(ValueError):inspect_diag(bad,"cuda","batch",1,providers,geometry=[4,2,16])
+    def test_layer_attributed_cpu_aten_sdpa_operands_not_hardware(self):
+        from tools.d3_operand_proof import event_witness
+        q=torch.arange(32,dtype=torch.float32).reshape(1,2,2,8)
+        k=torch.arange(48,dtype=torch.float32).reshape(1,2,3,8)
+        with torch.autograd.profiler.profile(use_cpu=True,use_device=None,use_kineto=False,record_shapes=True) as p:
+            with torch.autograd.profiler.record_function("cascade.d3.layer.5"):
+                torch.ops.aten._scaled_dot_product_attention_math.default(q,k,k)
+        hits=[event_witness(e) for e in p.function_events if e.name=="aten::_scaled_dot_product_attention_math"]
+        self.assertEqual(hits,[dict(layer=5,op="aten::_scaled_dot_product_attention_math",
+                                    shapes=[[1,2,2,8],[1,2,3,8],[1,2,3,8]])])
     def test_external_missing_weight_binding_never_matches(self):
         from tools.d3_external_score import compare
         x=fixtures()
@@ -158,11 +180,19 @@ class D3Contracts(unittest.TestCase):
         diag={"ticks":[{"phase":"prefill","selected_width":2,"request_ids":[7,3],"aten":[{"op":"aten::mm","lhs":[2,8],"calls":1}]}],
               "routes":[{"tick":0,"layer":0,"request_ids":[7,3],"path":"paged_dispatcher","engine_invoked":True,
                          "status":"submitted","fallback":None,"binding":binding}],"cuda_events_completed":1}
-        with self.assertRaisesRegex(ValueError,"Gather SDPA"):inspect_diag(diag,"cuda","batch",1,providers)
+        with self.assertRaisesRegex(ValueError,"Gather SDPA"):inspect_diag(diag,"cuda","batch",1,providers,geometry=[4,2,16])
         diag["ticks"][0]["aten"].append({"op":"aten::_scaled_dot_product_attention_math","lhs":[],"calls":2})
-        self.assertFalse(inspect_diag(diag,"cuda","batch",1,providers)["physical_decode_widths"])
+        d=diag["ticks"][0];op="aten::_scaled_dot_product_attention_math"
+        qkvs=[[[1,4,2,16],[1,4,3,16],[1,4,3,16]],[[1,4,1,16],[1,4,1,16],[1,4,1,16]]]
+        d.update(input_lengths=[2,1],sequence_lengths=[3,1],
+                 operands=[dict(layer=0,leaf="gather",owners=[rid],qkv=q) for rid,q in zip([7,3],qkvs)],
+                 leaf_events=[dict(layer=0,op=op,shapes=q) for q in qkvs])
+        bad=copy.deepcopy(diag);bad["ticks"][0]["operands"].reverse()
+        with self.assertRaisesRegex(ValueError,"Gather owner"):
+            inspect_diag(bad,"cuda","batch",1,providers,geometry=[4,2,16])
+        self.assertFalse(inspect_diag(diag,"cuda","batch",1,providers,geometry=[4,2,16])["physical_decode_widths"])
         diag["ticks"][0]["aten"][-1]["calls"]=1
-        with self.assertRaisesRegex(ValueError,"Gather SDPA"):inspect_diag(diag,"cuda","batch",1,providers)
+        with self.assertRaisesRegex(ValueError,"Gather SDPA"):inspect_diag(diag,"cuda","batch",1,providers,geometry=[4,2,16])
 
     def test_external_each_trial_has_its_own_two_warmups(self):
         from tools.d3_external_score import independent_rounds

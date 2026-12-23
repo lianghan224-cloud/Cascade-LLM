@@ -39,6 +39,9 @@ def measure(start_service,manifest,spec,arm,mode,pair,warmups,timeout,*,allow_cu
         ident=runtime_id(svc);ident["manifest_sha256"]=digest(manifest);ident["source_sha256"]=source_hash()
         ident["entry_identity"]=getattr(svc,"entry_identity",None)
         ident["layer_count"]=int(svc.scheduler.executor.config.num_hidden_layers)
+        if ident["device_type"]=="cuda":
+            kv=svc.scheduler.kv_runtime
+            ident["attention_geometry"]=[int(getattr(kv,k)) for k in ("num_query_heads","num_kv_heads","head_dim")]
         rt=svc.scheduler.model_runtime
         # Stable loaded placement only; live high-water counters never enter the pairing identity.
         report=rt.stats() if callable(getattr(rt,"stats",None)) else {}

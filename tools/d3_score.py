@@ -107,7 +107,7 @@ def bind_work(t,req,arm,layers,providers):
             all(sum(w*n for (p,w),n in width.items() if p==phase)==v for phase,v in per_phase.items()) and
             {k:n*layers for k,n in width.items()}==dict(routes),"missing scheduled/physical phase, width or owner")
 
-def inspect_diag(t,device,arm,nlayers,providers,*,card_uuid=None):
+def inspect_diag(t,device,arm,nlayers,providers,*,card_uuid=None,geometry=None):
     ticks=t["ticks"];routes=t["routes"]
     require(bool(ticks),"missing physical diagnostic run")
     if arm=="sequential":require(max(x["selected_width"] for x in ticks)==1,"baseline not actually sequential")
@@ -151,7 +151,10 @@ def inspect_diag(t,device,arm,nlayers,providers,*,card_uuid=None):
             require(b and len(b)==13 and b[4]=="cuda_event" and b[5] and b[6] and b[8]==x["selected_width"],"provider binding")
             if x["phase"]=="decode":
                 require(b[2]=="native_decode" and not b[3] and b[10] and type(b[11])==int and b[11]>0 and b[12]>0,"invalid physical decode width")
-                marks["physical_decode_widths"].append(b[11])
+                from .d3_operand_proof import verify_tick
+                widths=verify_tick(x,r["layer"],geometry,b[10])
+                require(widths==[b[11]],"declared width differs from physical Q")
+                marks["physical_decode_widths"].extend(widths)
         if x["phase"]=="prefill":
             from tools.release_d2_routes import LEAVES
             from tools.native_varlen_evidence import VARLEN_OP
@@ -161,7 +164,8 @@ def inspect_diag(t,device,arm,nlayers,providers,*,card_uuid=None):
             require(sum(counts[n] for n in LEAVES)==x["selected_width"]*nlayers and
                     counts[VARLEN_OP]<=counts["aten::_scaled_dot_product_flash_attention"],"missing actual per-row Gather SDPA")
             # Only AFTER matching actual Gather calls to layers/owners, record per-call width=1.
-            marks["physical_prefill_widths"].extend([1]*(x["selected_width"]*nlayers))
+            from .d3_operand_proof import verify_tick
+            for r in rr:marks["physical_prefill_widths"].extend(verify_tick(x,r["layer"],geometry,None))
         if physical:
             aten={a["op"]:a["calls"] for a in x["aten"]}
             require(all(aten.get(name)==count for name,count in physical.items()),"ATen/operator receipt mismatch")
@@ -204,7 +208,7 @@ def score(records):
         t=f["trial"];mode=f["mode"]
         if mode=="diagnostic":
             require(a not in d,"duplicate diagnostics")
-            d[a]=inspect_diag(t,device,a,ident.get("layer_count",0),providers,card_uuid=(ident.get("card") or {}).get("uuid"))
+            d[a]=inspect_diag(t,device,a,ident.get("layer_count",0),providers,card_uuid=(ident.get("card") or {}).get("uuid"),geometry=ident.get("attention_geometry"))
         else:
             require(mode=="timing" and not(t["ticks"] or t["routes"]),"diagnostic data used in timing")
             i=f["repeat_id"];require(i not in arms[a],"duplicate arm in pair");arms[a][i]=t
