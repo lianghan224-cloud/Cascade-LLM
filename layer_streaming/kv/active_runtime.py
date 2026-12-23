@@ -100,9 +100,10 @@ class ActiveTierRuntimeMixin:
         if self.policy.selection not in {
             KVSelectionPolicy.DENSE,
             KVSelectionPolicy.RGKV,
+            KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
         }:
             raise KVUnsupportedError(
-                "only dense and RGKV page selection are implemented"
+                "only dense and RGKV page selection are implemented by default; Quest requires an explicit research scope"
             )
         if self.policy.reuse == KVReusePolicy.PREFIX_PERSISTENT:
             raise KVUnsupportedError("persistent prefix reuse is not implemented")
@@ -117,6 +118,7 @@ class ActiveTierRuntimeMixin:
             if self.policy.selection not in {
                 KVSelectionPolicy.DENSE,
                 KVSelectionPolicy.RGKV,
+                KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
             }:
                 raise KVUnsupportedError(
                     "gpu_cpu Active Tier requires dense or RGKV selection"

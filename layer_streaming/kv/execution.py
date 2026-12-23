@@ -1204,7 +1204,11 @@ class KVExecutionCoordinator:
             )
         selection_started = time.perf_counter()
         try:
-            selected = runtime.selection.select(requests, layer, query, batch)
+            if scope is not None and scope.is_sparse:
+                from .selection.ragged_sparse import select_owners
+                selected=select_owners(runtime,requests,layer,query,batch,workload.capability_phase)
+            else:
+                selected = runtime.selection.select(requests, layer, query, batch)
         except BaseException as error:
             if device_guard is not None:
                 # Selection can enqueue scorer/assert kernels. Preserve arena
@@ -1532,7 +1536,14 @@ class KVExecutionCoordinator:
             selected_entries = selected.resolve_entries(
                 states, runtime.page_pool
             )
-        if scope is not None:
+        if scope is not None and scope.is_sparse:
+            from .selection.ragged_sparse import validate_receipt
+            counts = validate_receipt(
+                runtime, selected, states, layer, request.batch_view.host_sequence_lengths,
+                selected_entries, expected_phase=workload.capability_phase,
+            )
+            owners=tuple(state for state,count in zip(states,counts) for _ in range(count))
+        elif scope is not None:
             owners = tuple(state for state, length in zip(states, request.batch_view.host_sequence_lengths)
                            for _ in range((length + runtime.page_size - 1) // runtime.page_size))
             if len(owners) != len(selected_entries):

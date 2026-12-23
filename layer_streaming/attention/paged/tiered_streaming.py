@@ -58,17 +58,21 @@ class TieredStreamingExactAttention:
         if (ids!=b.request_ids or type(seq) is not tuple or len(seq)!=len(owners)
                 or type(b.layer) is not int or not 0<=b.layer<scope.runtime.layer_count
                 or tuple(st.layer_lengths[b.layer] for st in owners)!=seq
-                or request.selected_pages.exact is not True or request.selected_pages.selection_name!="dense"
+                or (not scope.is_sparse and (request.selected_pages.exact is not True or request.selected_pages.selection_name!="dense"))
                 or request.causal is not True
                 or any(type(s) is not int or not q<=s<=scope.plan.max_context_tokens for s,q in zip(seq,lengths))):
             raise ValueError("tiered dense row order, selection or length changed")
         qptr=tuple(accumulate((0,*lengths))); counts=tuple((s+p-1)//p for s in seq)
+        full_pptr=tuple(accumulate((0,*counts)))
+        if scope.is_sparse:
+            from ...kv.selection.ragged_sparse import validate_receipt
+            counts=validate_receipt(scope.runtime,request.selected_pages,owners,b.layer,seq,entries)
         pptr=tuple(accumulate((0,*counts)))
         positions=tuple(x for s,q in zip(seq,lengths) for x in range(s-q,s))
         # Single bounded host bridge on CUDA. Verify lengths and ordinal
         # before staging; neither a corrupted ptr nor a long tail controls allocation.
         fields=((b.query_indptr,qptr), (b.query_lengths,lengths), (b.sequence_lengths,seq),
-                (b.query_positions,positions), (request.block_table_indptr,pptr), (b.block_table_indptr,pptr),
+                (b.query_positions,positions), (request.block_table_indptr,pptr), (b.block_table_indptr,full_pptr),
                 (b.tail_valid_tokens,tuple((s-1)%p+1 for s in seq)))
         if any(t.ndim != 1 or t.numel() != len(expected) or t.dtype not in (torch.int32,torch.int64)
                or t.device != request.query.device for t,expected in fields):
@@ -88,8 +92,10 @@ class TieredStreamingExactAttention:
         for r,owner in enumerate(owners):
             for j,entry in enumerate(entries[pptr[r]:pptr[r+1]]):
                 handle=entry.handle
-                if (entry.logical_block_id!=j or handle!=owner.block_table.handles[j]
-                        or entry.valid_tokens!=min(p,seq[r]-p*j) or handle.identity() in handles):
+                logical=entry.logical_block_id
+                if ((not scope.is_sparse and logical!=j) or not 0<=logical<len(owner.block_table.handles)
+                        or handle!=owner.block_table.handles[logical]
+                        or entry.valid_tokens!=min(p,seq[r]-p*logical) or handle.identity() in handles):
                     raise ValueError("wrong owner, duplicate page, sparse selection or incorrect tail")
                 handles.add(handle.identity())
         workspace=scope.require_workspace(lengths,request.return_logsumexp)
@@ -108,12 +114,13 @@ class TieredStreamingExactAttention:
                 if lse is not None:lse[a:z].copy_(row.logsumexp)
                 del row
         return PagedAttentionOutput(output,lse,dict(provider=self.name,actual_attention_provider=self.name,
-            phase="tiered_streaming",native_tick="tiered_dense_ragged_two_pass",attention_batch_size=len(ids),
+            phase="tiered_streaming",native_tick=(request.selected_pages.selection_name+"_two_pass" if scope.is_sparse else "tiered_dense_ragged_two_pass"),attention_batch_size=len(ids),
             request_ids=ids,query_tokens=lengths,page_counts=counts,streamed_page_visits=2*len(entries),
             workspace_bytes=workspace,workspace_is_estimate=True,
             validation_metadata_d2h_bytes=bridge_bytes, validation_metadata_host_bridges=int(bool(bridge_bytes)),
             finite_row_scalar_readbacks=len(owners) if request.query.device.type=="cuda" else 0,full_kv_workspace=False,full_score_matrix=False,
-            resident_working_set_pages=1,streaming_passes=2,selection_exact=True))
+            resident_working_set_pages=1,streaming_passes=2,selection_exact=request.selected_pages.exact,
+            selection=request.selected_pages.selection_name, selected_request_pages=request.selected_pages.metadata.get("request_pages")))
 
     def _execute_fp32(self, request, page_loader, page_metadata, *, query_span=None,count=None):
         batch = request.batch_view

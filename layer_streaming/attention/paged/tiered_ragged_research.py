@@ -26,6 +26,14 @@ class TieredDenseRaggedPlan:
     allow_ragged_prefill: bool = False
 
     def bind(self,runtime):
+        return self._bind(runtime, None)
+
+    def bind_sparse(self,runtime,*,strategy):
+        if strategy not in ("rgkv_ragged_research","quest_headmean_research"):
+            raise ValueError("unknown request-private sparse strategy")
+        return self._bind(runtime, strategy)
+
+    def _bind(self,runtime,strategy):
         from ...kv.runtime import PagedKVRuntime
         from ...kv_policy import KVAccuracy,KVSelectionPolicy,KVReusePolicy
         from ...kv.kernel_backend import TorchPagedKVKernelBackend
@@ -46,8 +54,9 @@ class TieredDenseRaggedPlan:
                     or not runtime.active_tier_enabled or type(runtime._tier_streaming_attention) is not TieredStreamingExactAttention
                     or runtime._provider_admission is not None or getattr(runtime,"_tier_ragged_scope",None) is not None
                     or len(runtime.request_table) or runtime.page_pool.allocated_pages or runtime._tier_pending_appends
-                    or runtime.policy.experimental_dense_decode or runtime.policy.accuracy!=KVAccuracy.EXACT
-                    or runtime.policy.selection!=KVSelectionPolicy.DENSE or runtime.policy.reuse!=KVReusePolicy.REQUEST_ONLY):
+                    or runtime.policy.experimental_dense_decode or runtime.policy.reuse!=KVReusePolicy.REQUEST_ONLY
+                    or (strategy is None and (runtime.policy.accuracy!=KVAccuracy.EXACT or runtime.policy.selection!=KVSelectionPolicy.DENSE))
+                    or (strategy is not None and runtime.policy.accuracy!=KVAccuracy.SPARSE)):
                 raise KVUnsupportedError("requires fresh explicitly selected dense request-private tier (no fast-path or reuse)")
             want=TorchPagedKVKernelBackend if device.type=="cpu" else GenericCUDAPagedKVKernelBackend
             if type(runtime.kv_kernel_backend) is not want:
@@ -57,7 +66,15 @@ class TieredDenseRaggedPlan:
                 raise KVUnsupportedError("unsupported CUDA writer dtype, head geometry or fallback")
             if not math.isfinite(runtime.softmax_scale) or runtime.softmax_scale<=0:
                 raise ValueError("invalid attention scaling")
-            result=_Scope(self,runtime)
+            original = runtime.selection
+            if strategy is not None:
+                from ...kv.selection.ragged_sparse import selector
+                runtime.selection=selector(runtime,strategy)
+            try:
+                result=_Scope(self,runtime)
+            except BaseException:
+                runtime.selection=original
+                raise
             runtime._tier_ragged_scope=result
             return result
 
@@ -67,6 +84,8 @@ class _Scope:
         self.plan=plan;self._original_plan=plan;self.runtime=runtime;self.poisoned=None;self._drained=False
         self._unpublished=None;self._ambiguous=None;self._tick=None;self._bound_service=None;self.failed_attention=None
         self._pending_groups={}
+        from ...kv.selection.ragged_sparse import signature
+        self._sparse_sig=signature(runtime.selection)
         self._identity=(runtime.active_tier,runtime.store,runtime.cpu_store,runtime.page_pool,
                         runtime._tier_streaming_attention,runtime.kv_kernel_backend,runtime.policy,runtime.selection)
         self._geometry=(runtime.device,runtime.num_query_heads,runtime.num_kv_heads,runtime.head_dim,
@@ -98,8 +117,15 @@ class _Scope:
                                                           runtime._tier_capacity_pages()):
             raise KVCapacityError("single context exceeds logical/tier capacity")
 
+    @property
+    def is_sparse(self):
+        return self._sparse_sig is not None
+
     def check(self):
         self.poll_groups(probe=True)
+        from ...kv.selection.ragged_sparse import signature
+        if signature(self.runtime.selection)!=self._sparse_sig:
+            raise KVLifecycleError("bound sparse selection, scorer or page budget changed")
         r=self.runtime
         if (self.plan is not self._original_plan or self.poisoned is not None or r._tier_ragged_scope is not self or
                 any(a is not b for a,b in zip(self._identity,(r.active_tier,r.store,r.cpu_store,r.page_pool,
@@ -164,6 +190,8 @@ class _Scope:
 
     def bind_service(self, backend_plan, executor, model_runtime):
         """Explicit private refinement of one *live* unified Dense BackendPlan."""
+        if self.is_sparse:
+            raise KVUnsupportedError("sparse research execution does not qualify a public service")
         self.check()
         if self._bound_service is not None:
             raise ValueError("tiered research service already bound")

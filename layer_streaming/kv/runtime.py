@@ -186,6 +186,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             if self.policy.selection == KVSelectionPolicy.RGKV
             else DenseSelection()
         )
+        if self.policy.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+            from .selection.ragged_sparse import UnboundQuest
+            self.selection=UnboundQuest()
         self.reuse = {
             KVReusePolicy.REQUEST_ONLY: RequestOnlyReuse,
             KVReusePolicy.SESSION: SessionReuse,
@@ -242,6 +245,8 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         with self._lock:
             self._check_open()
             scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is None and self.policy.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+                raise KVUnsupportedError("Quest head-mean research requires an explicit sparse tier scope")
             if scope is not None:
                 scope.check()
                 if type(max_length) is not int or not 1 <= max_length <= scope.plan.max_context_tokens:

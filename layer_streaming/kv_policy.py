@@ -36,6 +36,7 @@ class KVSelectionPolicy(str, Enum):
     RGKV = "rgkv"
     # Deprecated source-compatibility alias. New reports serialize ``rgkv``.
     QUEST_FLAT = "rgkv"
+    QUEST_HEADMEAN_RESEARCH = "quest_headmean_research"
     HIERARCHICAL_QUEST = "hierarchical_quest"
     CENTROID_ONLY = "centroid_only"
 
@@ -297,6 +298,7 @@ class KVPolicy:
         if self.selection not in {
             KVSelectionPolicy.DENSE,
             KVSelectionPolicy.RGKV,
+            KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
         }:
             errors.append("only dense and RGKV selection are implemented")
         if self.reuse == KVReusePolicy.PREFIX_PERSISTENT:
@@ -307,6 +309,7 @@ class KVPolicy:
             if self.selection not in {
                 KVSelectionPolicy.DENSE,
                 KVSelectionPolicy.RGKV,
+                KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
             }:
                 errors.append("active gpu_cpu KV requires dense or RGKV selection")
             if self.reuse != KVReusePolicy.REQUEST_ONLY:
