@@ -1,4 +1,6 @@
 import json
+import hashlib
+import subprocess
 import shutil
 import tempfile
 import unittest
@@ -40,3 +42,22 @@ class DeploymentManifest(unittest.TestCase):
         self.assertEqual(expected_uuid("GPU-12345678-AAAA-bbbb-1234-123456789abc"),"GPU-12345678-aaaa-bbbb-1234-123456789abc")
         for value in ("GPU-REPLACE","GPU-1","MIG-12345678-aaaa-bbbb-1234-123456789abc"):
             with self.assertRaises(ValueError):expected_uuid(value)
+
+    def test_legacy_recipe_is_explicit_and_checks_its_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); checkpoint=root/"weights";checkpoint.mkdir()
+            source=root/"src"; (source/"configs").mkdir(parents=True)
+            (source/"deployment"/"docker").mkdir(parents=True)
+            content=b"frozen smoke fixture"
+            (checkpoint/"weight.bin").write_bytes(content)
+            (source/"configs"/"llama8b-smoke.json").write_text(json.dumps({"checkpoint":str(checkpoint)}))
+            (source/"deployment"/"docker"/"MODEL_SHA256SUMS").write_text(
+                hashlib.sha256(content).hexdigest()+"  weight.bin\n")
+            result=verify_deployment_input(["--legacy-smoke"],model_root=root,source_root=source)
+            self.assertEqual(result["kind"],"explicit_legacy_smoke")
+            self.assertEqual(result["qualification"],"environment_only")
+            (checkpoint/"weight.bin").write_bytes(b"changed")
+            with self.assertRaises(subprocess.CalledProcessError):
+                verify_deployment_input(["--legacy-smoke"],model_root=root,source_root=source)
+            with self.assertRaises(SystemExit):
+                verify_deployment_input([],model_root=root,source_root=source)
