@@ -66,6 +66,21 @@ class D3Contracts(unittest.TestCase):
             inspect_diag({"observed_http_concurrency":8,"ticks":[{"phase":"decode","selected_width":3,"aten":[]}],
                           "routes":[]},"cuda","batch",1,{})
 
+    def test_link_not_run_on_cpu_or_timing_and_no_payload_byte_inference(self):
+        from tools.d3_observe import LinkRates
+        for card,diag in ((None,True),({"uuid":"not-a-device"},False)):
+            with LinkRates(card,diagnostic=diag) as obs:pass
+            self.assertEqual(obs.result["status"],"NOT_RUN")
+            self.assertIsNone(obs.result["integrated_physical_pcie_bytes"])
+        a={"failed_or_quarantined":0,"cumulative_completed_copy_payload_bytes":100}
+        b={**a,"cumulative_completed_copy_payload_bytes":184}
+        h=h2d(a,b,{},3,steps=4)
+        self.assertEqual(h["software_weight_h2d_bytes_per_output_token"],28)
+        self.assertEqual(h["software_weight_h2d_bytes_per_step"],21)
+        self.assertIsNone(h["physical_pcie_bytes"])
+        forged=fixtures();forged[0]["trial"]["pcie_link_observation"]={"status":"SAMPLED_WHOLE_DEVICE_ONLY","samples":[[1,2,3]]}
+        with self.assertRaisesRegex(ValueError,"PCIe rate"):score(forged)
+
     def test_guarded_copy_counter_failure_and_scope(self):
         a={"cumulative_completed_copy_payload_bytes":2,"failed_or_quarantined":False}
         b=dict(a,cumulative_completed_copy_payload_bytes=12)

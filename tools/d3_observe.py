@@ -143,7 +143,7 @@ def software_snapshot(rt):
     f=getattr(rt,"transfer_stats",None)
     return f() if callable(f) else None
 
-def h2d(start,end,vocab,n):
+def h2d(start,end,vocab,n,*,steps=None):
     total=None
     if start is not None and end is not None and not(start["failed_or_quarantined"] or end["failed_or_quarantined"]):
         total=end["cumulative_completed_copy_payload_bytes"]-start["cumulative_completed_copy_payload_bytes"]
@@ -152,4 +152,48 @@ def h2d(start,end,vocab,n):
     return {"software_transformer_payload_bytes":total,"software_vocab_payload_bytes":dict(vocab),
             "software_weight_h2d_bytes":weight,"software_weight_h2d_bytes_per_output_token":weight/n if n and weight is not None else None,
             "scope":"streamed transformer weight units + observed embedding/head copies only; excludes KV/control/separate experts",
+            "software_weight_h2d_bytes_per_step":(weight/steps if type(steps) is int and steps>0 and weight is not None else None),
             "physical_pcie_bytes":None}
+
+class LinkRates:
+    """Optional diagnostic-only whole-device RX/TX samples; not transfer payloads or byte integrals."""
+    def __init__(self, card, *, diagnostic, period=.05):
+        self.card,self.period=card,period
+        self.enabled=bool(card) and diagnostic
+        self.stop=threading.Event();self.samples=[];self.count=0;self.error=None
+        self.result={"source":"nvmlDeviceGetPcieThroughput","device_scope":"whole UUID, not process",
+            "unit":"NVML KB/s","counter_window_ms":20,"sample_period_ms":period*1000,
+            "status":"NOT_RUN","integrated_physical_pcie_bytes":None,"samples":[]}
+    def __enter__(self):
+        if not self.enabled:return self
+        import time
+        def collect():
+            import ctypes as C
+            lib=None;active=False
+            def ok(code):
+                if code:raise RuntimeError("NVML status "+str(code))
+            try:
+                lib=C.CDLL("libnvidia-ml.so.1");ok(lib.nvmlInit_v2());active=True
+                h=C.c_void_p()
+                ok(lib.nvmlDeviceGetHandleByUUID(self.card["uuid"].encode("ascii"),C.byref(h)))
+                while not self.stop.is_set():
+                    stamp=time.monotonic_ns();tx,rx=C.c_uint(),C.c_uint()
+                    ok(lib.nvmlDeviceGetPcieThroughput(h,0,C.byref(tx)))
+                    ok(lib.nvmlDeviceGetPcieThroughput(h,1,C.byref(rx)))
+                    self.count+=1
+                    if len(self.samples)<2048:self.samples.append([stamp,tx.value,rx.value])
+                    self.stop.wait(self.period)
+            except (KeyError,TypeError,ValueError,OSError,RuntimeError,AttributeError) as exc:
+                self.error=str(exc)
+            finally:
+                if active:
+                    rc=lib.nvmlShutdown()
+                    if rc:self.error="NVML shutdown status "+str(rc)
+        self.thread=threading.Thread(target=collect,daemon=True);self.thread.start();return self
+    def __exit__(self,*exc):
+        if not self.enabled:return
+        self.stop.set();self.thread.join(5)
+        self.result.update(uuid=self.card["uuid"],status=("UNAVAILABLE" if self.error or self.thread.is_alive()
+             or not self.samples else "SAMPLED_WHOLE_DEVICE_ONLY"),samples=list(self.samples),count=self.count,
+             discarded_after_limit=max(0,self.count-2048),columns=["monotonic_ns","tx_nvml_kBps","rx_nvml_kBps"],
+             error=self.error or ("sampling thread did not stop" if self.thread.is_alive() else None))

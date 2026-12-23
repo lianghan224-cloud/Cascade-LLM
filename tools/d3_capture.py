@@ -7,7 +7,7 @@ import threading
 import time
 from unittest.mock import patch
 from urllib.request import Request,ProxyHandler,build_opener
-from .d3_observe import Peaks,digest,h2d,software_snapshot
+from .d3_observe import Peaks,digest,h2d,software_snapshot,LinkRates
 
 def workload(d):
     if d.get("schema")!="cascade.d3.workload.v1" or not isinstance(d.get("requests"),list) or not d["requests"]:
@@ -147,7 +147,7 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
                 return rec(**kw)
             stack.enter_context(patch.object(kv._metrics,"record_attention_execution",receipt))
         before=software_snapshot(rt)
-        with Peaks(rt,identity["card"]) as peaks, ThreadPoolExecutor(max_workers=len(req)) as pool:
+        with LinkRates(identity["card"],diagnostic=(mode=="diagnostic")) as link, Peaks(rt,identity["card"]) as peaks, ThreadPoolExecutor(max_workers=len(req)) as pool:
             barrier=threading.Barrier(len(req));url=f"http://127.0.0.1:{server.server_port}/v1/generate"
             fs=[pool.submit(post,url,r,barrier,timeout) for r in req];rows=[f.result() for f in fs]
         if (mode=="diagnostic" or identity["device_type"]=="cuda") and hasattr(kv,"quiesce"):
@@ -166,4 +166,4 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
       "route_counter":{"work_items":work_count[0],"phase_widths":[[*k,n] for k,n in work_widths.items()],"invalid":bad_count[0],"rows":[[*k,v] for k,v in tally.items()]},
       "cuda_events_completed":len(fences) if fences and all(isinstance(getattr(f,"cuda_event",None),torch.cuda.Event) and
             f.cuda_event.device==torch.device(identity["entry_identity"]["device"]) and f.cuda_event.query() for f in fences) else 0,
-      "resources":peaks.result,"ledger":h2d(before,after,vocab,counts),"service_cleanup_errors":list(svc.cleanup_errors)}
+      "resources":peaks.result,"pcie_link_observation":link.result,"ledger":h2d(before,after,vocab,counts,steps=work_count[0]),"service_cleanup_errors":list(svc.cleanup_errors)}

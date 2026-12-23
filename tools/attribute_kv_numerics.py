@@ -105,7 +105,7 @@ def main():
     production = json.loads(args.production_report.read_text(encoding="utf-8"))
     comparisons = production["comparisons"]
     first_attention_difference = {}
-    for key, item in sorted(comparisons.items()):
+    for key, item in sorted(comparisons.items(), key=lambda row: (split_stage(row[0])[0], split_stage(row[0])[2] if split_stage(row[0])[2] is not None else -1,row[0])):
         phase, component, layer = split_stage(key)
         if (
             component == "attention"
@@ -120,7 +120,7 @@ def main():
             }
 
     failures = []
-    for key, item in sorted(comparisons.items()):
+    for key, item in sorted(comparisons.items(), key=lambda row: (split_stage(row[0])[0], split_stage(row[0])[2] if split_stage(row[0])[2] is not None else -1,row[0])):
         if item.get("ok", False):
             continue
         phase, component, layer = split_stage(key)
@@ -140,8 +140,8 @@ def main():
                     first_attention_difference.get(phase)
                 ),
                 "hf_sdpa_vs_eager_same_stage": hf_item,
-                "cause": "attention_reduction_rounding_propagation",
-                "propagation": component_explanation(component),
+                "cause": "UNKNOWN: independent eager/SDPA contrast cannot identify the cause of Cascade differences",
+                "possible_propagation_not_attribution": component_explanation(component),
             }
         )
 
@@ -165,23 +165,11 @@ def main():
             "failed_stages": hf_failures,
         },
         "conclusion": {
-            "page_mapping_or_placement_error": False,
-            "evidence": (
-                "Every failing stage is downstream of a non-zero attention "
-                "difference; legacy gather + identical HF SDPA passes all "
-                "stages, while an independent HF attention implementation "
-                "also establishes implementation-dependent stage variance."
-            ),
+            "page_mapping_or_placement_error": "UNKNOWN",
+            "evidence": "Only independent HF eager/SDPA and reported stage deltas were compared. This does not verify Cascade QKV, physical pages or phase routing.",
             "strict_hf_sdpa_identity_restored": False,
-            "reason_not_fixed_by_threshold_change": (
-                "The original tolerances are retained. Production direct-paged "
-                "attention uses a different FP32 reduction tree and therefore "
-                "cannot promise identity with the private HF SDPA reduction."
-            ),
-            "all_failed_stages_attributed": all(
-                item["first_upstream_attention_difference"] is not None
-                for item in failures
-            ),
+            "attribution_status":"UNPROVEN; require same-input Q/K/V, mapped visible positions and individual intervention",
+            "all_failed_stages_attributed": False,
         },
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -143,9 +143,11 @@ def reference_calibration(dirs,target,manifest):
     for run,cap,mode in ((r,a,RESIDENT),(s,b,OFFLOAD)):
         demand("tools/d2_reference_execution.py" in run["runtime_sources"],"missing reference runtime source")
         verify_reference(cap["reference_execution"],expected_mode=mode,ident=ident)
+    demand(a["reference_execution"]["owners"]==b["reference_execution"]["owners"] and
+           a["reference_execution"]["calls"]==b["reference_execution"]["calls"],"placement changed actual model execution")
     counts=compare_reference_rows(ident["case"],a,b,layers=layers,vocab=vocab,require_cuda=True)
     return {"case_sha256":ident["case_sha256"],"raw_sha256":[r["raw_sha256"],s["raw_sha256"]],"rows":counts,
-            "checkpoint":ident["checkpoint_name"],"accelerate":b["reference_execution"]["accelerate"]}
+            "checkpoint":ident["checkpoint_name"],"hf_class":b["class"],"hf_source":b["hf_source"],"accelerate":b["reference_execution"]["accelerate"]}
 
 def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,reference_mode="resident",calibration_dirs=None):
     reports=[];data=[]
@@ -165,6 +167,7 @@ def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,referen
     calibration=None
     if reference_mode=="cpu_weight_offload":
         calibration=reference_calibration(calibration_dirs,ident,manifest)
+        demand(data[1]["class"]==calibration["hf_class"] and data[1]["hf_source"]==calibration["hf_source"],"different HF source/class from calibration")
         demand(reference["accelerate"]==calibration["accelerate"],"different Accelerate version from calibration")
     else:
         demand(not calibration_dirs,"unrequested reference calibration")

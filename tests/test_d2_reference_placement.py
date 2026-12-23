@@ -27,6 +27,20 @@ class ReferencePlacement(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"full-vocabulary"):
                 compare_reference_rows(panel,a,b,layers=2,vocab=83,require_cuda=False)
 
+    def test_calibration_rejects_reused_arms_before_scoring(self):
+        from tools.qualify_release_d2 import reference_calibration
+        from unittest.mock import patch
+        with self.assertRaisesRegex(ValueError,"requires paired"):
+            reference_calibration([],{},None)
+        run=dict(identity={},arm="hf",run_id="same",pid=1,started_ns=1,ended_ns=3)
+        with patch("tools.qualify_release_d2.load_arm",return_value=(run,{})):
+            with self.assertRaisesRegex(ValueError,"non-independent"):
+                reference_calibration(["one","two"],{},None)
+        foreign={**run,"run_id":"different","pid":2,"started_ns":2,"ended_ns":4}
+        with patch("tools.qualify_release_d2.load_arm",side_effect=[(run,{}),(foreign,{})]):
+            with self.assertRaisesRegex(ValueError,"non-independent"):
+                reference_calibration(["one","two"],{},None)
+
     def test_wrong_device_weights_environment_and_missing_calls(self):
         ident={"checkpoint":{"config.json":"a"*64},"transformers":"1.2","device":{"gpu_uuid":"1"*32,"torch":"2.4.1+cu121"}}
         base=dict(mode=OFFLOAD,execution_device="cuda:0",card=ident["device"].copy(),idle_parameter_device="meta",

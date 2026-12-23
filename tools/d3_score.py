@@ -107,7 +107,7 @@ def bind_work(t,req,arm,layers,providers):
             all(sum(w*n for (p,w),n in width.items() if p==phase)==v for phase,v in per_phase.items()) and
             {k:n*layers for k,n in width.items()}==dict(routes),"missing scheduled/physical phase, width or owner")
 
-def inspect_diag(t,device,arm,nlayers,providers):
+def inspect_diag(t,device,arm,nlayers,providers,*,card_uuid=None):
     ticks=t["ticks"];routes=t["routes"]
     require(bool(ticks),"missing physical diagnostic run")
     if arm=="sequential":require(max(x["selected_width"] for x in ticks)==1,"baseline not actually sequential")
@@ -118,6 +118,20 @@ def inspect_diag(t,device,arm,nlayers,providers):
         selected_prefill_widths=[x["selected_width"] for x in ticks if x["phase"]=="prefill"],
         physical_width_evidence="NOT_OBSERVED" if device!="cuda" else "route+ATen+completion",
         gemm_m_definition="left-operand row dimension; not HTTP request or Attention width")
+    link=t.get("pcie_link_observation",{"status":"UNKNOWN","integrated_physical_pcie_bytes":None})
+    require(isinstance(link,dict) and link.get("integrated_physical_pcie_bytes") is None and
+            link.get("status") in ("UNKNOWN","NOT_RUN","UNAVAILABLE","SAMPLED_WHOLE_DEVICE_ONLY"),
+            "physical byte counter cannot be inferred from sampled rates")
+    if link["status"]=="SAMPLED_WHOLE_DEVICE_ONLY":
+        s=link.get("samples")
+        require(device=="cuda" and card_uuid and link.get("uuid")==card_uuid and
+                link.get("source")=="nvmlDeviceGetPcieThroughput" and not link.get("error") and
+                link.get("device_scope")=="whole UUID, not process" and link.get("unit")=="NVML KB/s" and
+                link.get("counter_window_ms")==20 and isinstance(s,list) and 0<len(s)<=2048 and
+                all(type(row) is list and len(row)==3 and all(type(v) is int and v>=0 for v in row) for row in s)
+                and all(v[0]<w[0] for v,w in zip(s,s[1:])) and type(link.get("count")) is int
+                and link["count"]>=len(s),"invalid PCIe rate sampling evidence")
+    marks["pcie_link_observation"]=link
     if device!="cuda":return marks
     require(bool(gemm),"no observed GEMM shapes")
     require(nlayers>0 and len(routes)==len(ticks)*nlayers and t["cuda_events_completed"]==len(routes),"per-layer completion receipts missing")
@@ -190,7 +204,7 @@ def score(records):
         t=f["trial"];mode=f["mode"]
         if mode=="diagnostic":
             require(a not in d,"duplicate diagnostics")
-            d[a]=inspect_diag(t,device,a,ident.get("layer_count",0),providers)
+            d[a]=inspect_diag(t,device,a,ident.get("layer_count",0),providers,card_uuid=(ident.get("card") or {}).get("uuid"))
         else:
             require(mode=="timing" and not(t["ticks"] or t["routes"]),"diagnostic data used in timing")
             i=f["repeat_id"];require(i not in arms[a],"duplicate arm in pair");arms[a][i]=t

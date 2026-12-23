@@ -55,7 +55,6 @@ def observe(model, mode, target):
     receipt.update(calls=dict(calls),idle_parameter_device=idle)
 
 def verify_reference(receipt, *, expected_mode, ident):
-    import hashlib, json
     demand(isinstance(receipt,dict) and receipt.get("mode")==expected_mode and expected_mode in MODES,
            "reference placement mismatch")
     demand(receipt.get("execution_device")=="cuda:0" and receipt.get("card")==ident["device"]
