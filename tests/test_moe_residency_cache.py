@@ -248,7 +248,7 @@ class ExpertCacheTest(unittest.TestCase):
         cache = self._cache(1)
         cache.reserve(self.keys[0], 10)
         self.manager.mark_inflight(self.keys[0])
-        ticket = object()
+        ticket = ExpertTransferTicket(self.keys[0],None,cache.entries[self.keys[0]],object(),0,0)
         engine = ExpertTransferEngine.__new__(ExpertTransferEngine)
         engine._closed = False
         engine._tickets = {self.keys[0]: ticket}

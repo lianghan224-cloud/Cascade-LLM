@@ -194,7 +194,10 @@ class ExpertTransferEngine:
             raise RuntimeError("Expert transfer quarantined: drain and restart")
         key = key if isinstance(key, ExpertKey) else ExpertKey(*key)
         if key in self._tickets:
-            return self._tickets[key]
+            ticket = self._tickets[key]
+            if type(ticket) is not ExpertTransferTicket or ticket.unit is not unit:
+                raise RuntimeError("inflight expert has a different planned unit")
+            return ticket
         existing = self.cache.lookup(key, count=False)
         if existing is not None:
             return None
@@ -312,22 +315,24 @@ class ExpertTransferEngine:
 
     def activate(self, ticket):
         """Insert a stream dependency; never globally synchronize CUDA."""
+        if type(ticket) is not ExpertTransferTicket or self._tickets.get(ticket.key) is not ticket:
+            raise RuntimeError("stale or foreign expert transfer ticket")
         target_cache = self.temporary_cache if ticket.temporary else self.cache
         target_arena = self.temporary_arena if ticket.temporary else self.arena
         record = self.residency.require(ticket.key)
-        if record.state == ExpertResidencyState.H2D_INFLIGHT:
-            self.compute_stream.wait_event(ticket.ready_event)
-            self.residency.mark_ready(
-                ticket.key,
-                location=target_arena.bytes_view(ticket.key),
-                ready_event=ticket.ready_event,
-            )
-            target_cache.mark_ready(
-                ticket.key,
-                location=target_arena.bytes_view(ticket.key),
-                ready_event=ticket.ready_event,
-            )
-        self._tickets.pop(ticket.key, None)
+        if (record.state != ExpertResidencyState.H2D_INFLIGHT or record.ready_event is not ticket.ready_event
+                or target_cache.entries.get(ticket.key) is not ticket.cache_entry):
+            raise RuntimeError("expert ticket does not own current allocation and fence")
+        location=target_arena.bytes_view(ticket.key)
+        if (not torch.is_tensor(record.location) or not torch.is_tensor(location)
+                or location.device!=record.location.device or location.dtype!=record.location.dtype
+                or location.shape!=record.location.shape or not location.is_contiguous()
+                or location.data_ptr()!=record.location.data_ptr()):
+            raise RuntimeError("expert destination storage changed after copy")
+        self.compute_stream.wait_event(ticket.ready_event)
+        self.residency.mark_ready(ticket.key,location=location,ready_event=ticket.ready_event)
+        target_cache.mark_ready(ticket.key,location=location,ready_event=ticket.ready_event)
+        del self._tickets[ticket.key]
         return self.weight_views(ticket.key, ticket.unit, temporary=ticket.temporary)
 
     def weight_views(self, key, unit, temporary=False):
@@ -495,6 +500,11 @@ class ExpertScheduler:
             self.cache.residency.unpin(key)
 
     def _cancel_tickets(self, tickets):
+        tickets=tuple(tickets)
+        for ticket in tickets:
+            current=self.transfer_engine._tickets.get(ticket.key)
+            if current is not None and current is not ticket:
+                raise RuntimeError("stale or foreign expert cancel ticket")
         for ticket in tickets:
             engine = self.transfer_engine
             if ticket.key not in engine._tickets:
