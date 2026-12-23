@@ -300,6 +300,9 @@
     "layer_streaming/deepseek_v3_weights.py": {
       "executable": false
     },
+    "layer_streaming/dense_state.py": {
+      "executable": false
+    },
     "layer_streaming/dense_weight_layout.py": {
       "executable": false
     },
@@ -307,6 +310,12 @@
       "executable": false
     },
     "layer_streaming/entry_binding.py": {
+      "executable": false
+    },
+    "layer_streaming/entry_errors.py": {
+      "executable": false
+    },
+    "layer_streaming/entry_manifest.py": {
       "executable": false
     },
     "layer_streaming/execution_plan.py": {
@@ -480,6 +489,9 @@
     "layer_streaming/kv/selection/quest_gpu.py": {
       "executable": false
     },
+    "layer_streaming/kv/selection/ragged_sparse.py": {
+      "executable": false
+    },
     "layer_streaming/kv/selection/rgkv.py": {
       "executable": false
     },
@@ -526,6 +538,9 @@
       "executable": false
     },
     "layer_streaming/kv_policy.py": {
+      "executable": false
+    },
+    "layer_streaming/legacy_batch_recipes.py": {
       "executable": false
     },
     "layer_streaming/llama31.py": {
@@ -669,6 +684,9 @@
     "layer_streaming/providers/cutlass/__init__.py": {
       "executable": false
     },
+    "layer_streaming/providers/cutlass/artifact.py": {
+      "executable": false
+    },
     "layer_streaming/providers/cutlass/binding.h": {
       "executable": false
     },
@@ -730,6 +748,9 @@
       "executable": false
     },
     "layer_streaming/qualification.py": {
+      "executable": false
+    },
+    "layer_streaming/qualification_refill.py": {
       "executable": false
     },
     "layer_streaming/qualification_status.py": {
@@ -798,6 +819,9 @@
     "layer_streaming/research_entry.py": {
       "executable": false
     },
+    "layer_streaming/resource_accounting.py": {
+      "executable": false
+    },
     "layer_streaming/runtime.py": {
       "executable": false
     },
@@ -820,6 +844,12 @@
       "executable": false
     },
     "layer_streaming/timing.py": {
+      "executable": false
+    },
+    "layer_streaming/transfer_accounting.py": {
+      "executable": false
+    },
+    "layer_streaming/transfer_compare.py": {
       "executable": false
     },
     "layer_streaming/validation_data.py": {
@@ -870,6 +900,9 @@
     "requirements.lock": {
       "target": "deployment/docker/requirements.lock"
     },
+    "requirements/dense-entry-cp310-linux-x86_64.lock": {
+      "executable": false
+    },
     "scripts/activate_env.sh": {
       "executable": true
     },
@@ -901,6 +934,9 @@
       "executable": false
     },
     "tests/cpu_profiles.json": {
+      "executable": false
+    },
+    "tests/entry_manifest_fixture.py": {
       "executable": false
     },
     "tests/fixtures/core_api_v1.json": {
@@ -945,7 +981,22 @@
     "tests/test_a2b_native_scope_independent.py": {
       "executable": false
     },
+    "tests/test_a4_operator_capture.py": {
+      "executable": false
+    },
     "tests/test_a4_physical_independent.py": {
+      "executable": false
+    },
+    "tests/test_accept_cutlass_linear_cpu.py": {
+      "executable": false
+    },
+    "tests/test_accept_expert_copy_failure.py": {
+      "executable": false
+    },
+    "tests/test_accept_shared_transfer.py": {
+      "executable": false
+    },
+    "tests/test_acceptance_matrix_v1.py": {
       "executable": false
     },
     "tests/test_active_tier_cli.py": {
@@ -985,6 +1036,9 @@
       "executable": false
     },
     "tests/test_attention_target.py": {
+      "executable": false
+    },
+    "tests/test_b4_frozen_compare.py": {
       "executable": false
     },
     "tests/test_b_independent_p0.py": {
@@ -1074,6 +1128,12 @@
     "tests/test_cutlass_provider.py": {
       "executable": false
     },
+    "tests/test_d3_loopback.py": {
+      "executable": false
+    },
+    "tests/test_d3_score.py": {
+      "executable": false
+    },
     "tests/test_data_parallel.py": {
       "executable": false
     },
@@ -1114,6 +1174,12 @@
       "executable": false
     },
     "tests/test_dense_r68_lifecycle.py": {
+      "executable": false
+    },
+    "tests/test_dense_resource_accounting.py": {
+      "executable": false
+    },
+    "tests/test_dense_resource_soak_http.py": {
       "executable": false
     },
     "tests/test_dense_side_stream_contract.py": {
@@ -1252,6 +1318,9 @@
       "executable": false
     },
     "tests/test_llama_reference.py": {
+      "executable": false
+    },
+    "tests/test_manifest_model_mapping.py": {
       "executable": false
     },
     "tests/test_matrix_evidence_source.py": {
@@ -1578,6 +1647,12 @@
     "tests/test_registered_model_entry.py": {
       "executable": false
     },
+    "tests/test_release_d2.py": {
+      "executable": false
+    },
+    "tests/test_release_d2_http.py": {
+      "executable": false
+    },
     "tests/test_replay_validation_service.py": {
       "executable": false
     },
@@ -1638,6 +1713,12 @@
     "tests/test_single_token_prefill.py": {
       "executable": false
     },
+    "tests/test_sparse_tier_hf.py": {
+      "executable": false
+    },
+    "tests/test_sparse_tier_requests.py": {
+      "executable": false
+    },
     "tests/test_stability.py": {
       "executable": false
     },
@@ -1654,6 +1735,9 @@
       "executable": false
     },
     "tests/test_tensor_parallel.py": {
+      "executable": false
+    },
+    "tests/test_tiered_bf16_pv_research.py": {
       "executable": false
     },
     "tests/test_tiered_dense_ragged_research.py": {
@@ -1683,6 +1767,12 @@
     "tests/test_typed_dense_weights.py": {
       "executable": false
     },
+    "tests/test_unified_entry_loopback.py": {
+      "executable": false
+    },
+    "tests/test_unified_entry_manifest.py": {
+      "executable": false
+    },
     "tests/test_validation_data.py": {
       "executable": false
     },
@@ -1698,7 +1788,25 @@
     "tools/__init__.py": {
       "executable": false
     },
+    "tools/a4_cpu_operand_checks.py": {
+      "executable": false
+    },
+    "tools/a4_cuda_observation.py": {
+      "executable": false
+    },
+    "tools/a4_operator_capture.py": {
+      "executable": false
+    },
+    "tools/a4_operator_fixture.py": {
+      "executable": false
+    },
     "tools/accept_checkpoint.py": {
+      "executable": false
+    },
+    "tools/accept_cutlass_linear.py": {
+      "executable": false
+    },
+    "tools/acceptance_matrix_v1.py": {
       "executable": false
     },
     "tools/analyze_qwen4_cache_corpus.py": {
@@ -1711,6 +1819,12 @@
       "executable": false
     },
     "tools/audit_rgkv_hot_path.py": {
+      "executable": false
+    },
+    "tools/audit_weight_runtime_entries.py": {
+      "executable": false
+    },
+    "tools/b4_capture.py": {
       "executable": false
     },
     "tools/benchmark.py": {
@@ -1782,7 +1896,37 @@
     "tools/compare_step_topk.py": {
       "executable": false
     },
+    "tools/compare_weight_transfers.py": {
+      "executable": false
+    },
     "tools/create_tiny_llama_checkpoint.py": {
+      "executable": false
+    },
+    "tools/d1_http_clients.py": {
+      "executable": false
+    },
+    "tools/d3_benchmark.py": {
+      "executable": false
+    },
+    "tools/d3_capture.py": {
+      "executable": false
+    },
+    "tools/d3_external.py": {
+      "executable": false
+    },
+    "tools/d3_external_http.py": {
+      "executable": false
+    },
+    "tools/d3_external_score.py": {
+      "executable": false
+    },
+    "tools/d3_observe.py": {
+      "executable": false
+    },
+    "tools/d3_score.py": {
+      "executable": false
+    },
+    "tools/dense_pp_hf_fixture.py": {
       "executable": false
     },
     "tools/diagnose_fused_reference.py": {
@@ -1810,6 +1954,9 @@
       "executable": false
     },
     "tools/kv_validation_cases.py": {
+      "executable": false
+    },
+    "tools/make_manifest_tiny_checkpoint.py": {
       "executable": false
     },
     "tools/make_qwen4_research_fixture.py": {
@@ -1854,10 +2001,19 @@
     "tools/prepare_validation_samples.py": {
       "executable": false
     },
+    "tools/probe_tiered_bf16_pv_holdout.py": {
+      "executable": false
+    },
+    "tools/probe_tiered_hf_intervention.py": {
+      "executable": false
+    },
     "tools/qualification_common.py": {
       "executable": false
     },
     "tools/qualify_backend.py": {
+      "executable": false
+    },
+    "tools/qualify_dense_pp_cpu.py": {
       "executable": false
     },
     "tools/qualify_gather_sdpa_prefill.py": {
@@ -1887,10 +2043,16 @@
     "tools/qualify_paged_hardware.py": {
       "executable": false
     },
+    "tools/qualify_release_d2.py": {
+      "executable": false
+    },
     "tools/qualify_rgkv_device_attention.py": {
       "executable": false
     },
     "tools/qualify_rgkv_quality.py": {
+      "executable": false
+    },
+    "tools/qualify_sparse_tier_cpu.py": {
       "executable": false
     },
     "tools/qualify_tiny_nccl.py": {
@@ -1918,6 +2080,18 @@
       "executable": false
     },
     "tools/qwen_single_cuda_service.py": {
+      "executable": false
+    },
+    "tools/release_d2_capture.py": {
+      "executable": false
+    },
+    "tools/release_d2_evidence.py": {
+      "executable": false
+    },
+    "tools/release_d2_http.py": {
+      "executable": false
+    },
+    "tools/release_d2_routes.py": {
       "executable": false
     },
     "tools/replay_llama_layer0_attention.py": {
@@ -1971,6 +2145,9 @@
     "tools/serve_native_varlen_research.py": {
       "executable": false
     },
+    "tools/soak_dense_release.py": {
+      "executable": false
+    },
     "tools/soak_kv_lifecycle_v1.py": {
       "executable": false
     },
@@ -2014,6 +2191,9 @@
       "executable": false
     },
     "tools/validate_tiered_long_decode.py": {
+      "executable": false
+    },
+    "tools/verify_manifest_release_http.py": {
       "executable": false
     },
     "tools/verify_qwen4_cache_ledger.py": {

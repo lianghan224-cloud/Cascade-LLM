@@ -141,7 +141,31 @@
       "test_native_ragged_prefill_scope",
       "test_a2b_native_scope_independent",
       "test_ragged_prefill_schedule",
-      "test_a2_phase_independent"
+      "test_a2_phase_independent",
+      "test_acceptance_matrix_v1",
+      "test_accept_cutlass_linear_cpu",
+      "test_pipeline_topology",
+      "test_pipeline_batch",
+      "test_pipeline_idle",
+      "test_pipeline_n_failure",
+      "test_pipeline_ragged_cpu",
+      "test_d3_score",
+      "test_release_d2",
+      "test_manifest_model_mapping",
+      "test_unified_entry_manifest",
+      "test_a4_operator_capture",
+      "test_accept_expert_copy_failure",
+      "test_accept_shared_transfer",
+      "test_moe_residency_cache",
+      "test_batch_work_item",
+      "test_no_prefetch_runtime",
+      "test_runtime_unit_selection",
+      "test_sparse_tier_requests",
+      "test_sparse_tier_hf",
+      "test_dense_resource_accounting",
+      "test_qualify_llama_pp2_nccl",
+      "test_b4_frozen_compare",
+      "test_tiered_bf16_pv_research"
     ],
     "tiered_research": [
       "test_tiered_dense_ragged_research",
@@ -177,7 +201,8 @@
         "BatchSchedulerTest.test_model_failure_cancels_selected_request",
         "BatchSchedulerTest.test_partial_cancel_keeps_other_request_running",
         "BatchSchedulerTest.test_sampling_failure_cancels_selected_request",
-        "BatchSchedulerTest.test_eos_and_seed_are_per_request"
+        "BatchSchedulerTest.test_eos_and_seed_are_per_request",
+        "BatchSchedulerTest.test_prompt_snapshot_exact_ints_and_legacy_iterable_coercions"
       ],
       "test_shared_batch_demand": [
         "BatchDemandCPU.test_only_validated_schedules_admit_opt_in_no_default_timer",
@@ -519,6 +544,184 @@
         "IndependentPhaseE2E.test_true_chunked_ragged_prefill_q1_join_budget_and_serial_greedy",
         "IndependentPhaseE2E.test_post_model_submission_error_not_replayed_or_published",
         "IndependentPhaseE2E.test_external_and_cancelling_reservations_hold_queue_then_recover"
+      ],
+      "test_acceptance_matrix_v1": [
+        "AcceptanceMatrix.test_fixed_panel_and_separate_visible_and_reservation",
+        "AcceptanceMatrix.test_scope_rejects_not_silently_shrinks",
+        "AcceptanceMatrix.test_fa2_scope_and_no_allocation_before_operator_validation",
+        "AcceptanceMatrix.test_three_geometry_classes_and_direct_fa2_separate_scope"
+      ],
+      "test_accept_cutlass_linear_cpu": [
+        "CutlassCPU.test_identity_is_one_artifact_not_unions",
+        "CutlassCPU.test_real_tensors_quantized_reference_not_bitwidth_quality",
+        "CutlassCPU.test_typed_operator_contract"
+      ],
+      "test_pipeline_topology": [
+        "PipelineTopologyTest.test_ragged_handoff_keeps_request_order_and_output_positions",
+        "PipelineTopologyTest.test_eighty_layers_across_one_to_eight_ranks",
+        "PipelineTopologyTest.test_explicit_nonuniform_layer_ownership",
+        "PipelineTopologyTest.test_invalid_devices_and_tied_head_replica",
+        "PipelineTopologyTest.test_rank_plan_rebases_only_owned_weight_arenas",
+        "PipelineTopologyTest.test_streaming_rank_budget_rejects_before_allocator",
+        "PipelineTopologyTest.test_rank_loads_only_owned_tensors_after_metadata_validation",
+        "PipelineTopologyTest.test_moe_experts_and_router_follow_layer_ownership",
+        "PipelineTopologyTest.test_ordered_handoff_empty_batch_and_step_reuse",
+        "PipelineTopologyTest.test_duplicate_shape_timeout_and_abort",
+        "PipelineTopologyTest.test_rank_local_kv_remaps_global_layer_ids",
+        "PipelineTopologyTest.test_two_rank_cpu_logits_match_single_executor"
+      ],
+      "test_pipeline_batch": [
+        "PipelineBatchTest.test_fixed_batches_match_unsplit_reference",
+        "PipelineBatchTest.test_empty_batch_and_failure"
+      ],
+      "test_pipeline_idle": [
+        "PipelineIdleTest.test_idle_longer_than_work_timeout_accepts_command",
+        "PipelineIdleTest.test_lost_coordinator_expires_idle_lease"
+      ],
+      "test_pipeline_n_failure": [
+        "PipelineNFailureTest.test_coordinator_exposes_transport_token_budget",
+        "PipelineNFailureTest.test_middle_rank_sends_failure_and_releases_kv"
+      ],
+      "test_pipeline_ragged_cpu": [
+        "PipelineRaggedCPUTest.test_rank_local_packed_prefill_and_decode_match_serial"
+      ],
+      "test_d3_score": [
+        "D3Contracts.test_real_tensors_exclude_padding_deduplicate_alias",
+        "D3Contracts.test_actual_value_change_changes_identity",
+        "D3Contracts.test_strict_workload",
+        "D3Contracts.test_cpu_score_never_gpu_and_small_tail",
+        "D3Contracts.test_incomparable_config_and_checkpoint",
+        "D3Contracts.test_reject_changes_missing_short_warmup_duplicate_trial",
+        "D3Contracts.test_oom_drift_and_invalid_clock_rejected",
+        "D3Contracts.test_guarded_copy_counter_failure_and_scope",
+        "D3Contracts.test_regression_and_initial_measurement",
+        "D3Contracts.test_diagnostic_rejects_missing_or_serialized_physical_receipt",
+        "D3Contracts.test_external_missing_weight_binding_never_matches",
+        "D3Contracts.test_score_refuses_cuda_label_without_card_or_real_entry",
+        "D3Contracts.test_d3_binds_inputs_by_http_owner_and_requires_all_phases",
+        "D3Contracts.test_diagnostic_prefill_requires_per_row_sdpa_operators",
+        "D3Contracts.test_external_each_trial_has_its_own_two_warmups"
+      ],
+      "test_release_d2": [
+        "ReleaseD2.test_real_cpu_all_rows_hf_forced_and_separate_free",
+        "ReleaseD2.test_scores_and_panel_guard",
+        "ReleaseD2.test_cancel_and_late_join_check_committed_prefix_only",
+        "ReleaseD2.test_primary_128_prefill_256_forced_decode_full_vocab",
+        "ReleaseD2.test_layer_bound_route_record_wrong_suffix_operator_or_fence_rejected",
+        "ReleaseD2.test_free_divergence_does_not_compare_different_prefixes",
+        "ReleaseD2.test_offline_grade_rejects_cpu_or_fictitious_hardware",
+        "ReleaseD2.test_frozen_full_vocabulary_and_all_layers_even_if_outputs_agree",
+        "ReleaseD2.test_frozen_config_cannot_be_replaced_with_shorter_checkpoint_inventory"
+      ],
+      "test_manifest_model_mapping": [
+        "UnlistedDense.test_unlisted_same_scheduler_compared_to_original_hf_without_new_model_runner",
+        "UnlistedDense.test_missing_weight_rejected_before_loading",
+        "UnlistedDense.test_wrong_physical_shape_rejected_before_loading",
+        "UnlistedDense.test_wrong_rope_rejected_before_loading",
+        "UnlistedDense.test_conflicting_architecture_rejected_before_loading",
+        "UnlistedDense.test_explicit_native_plan_two_mappings_never_confers_gpu_qualification",
+        "UnlistedDense.test_invalid_llama3_scaling_rejected_before_loading",
+        "UnlistedDense.test_qk_norm_declaration_conflicting_with_executor_rejected"
+      ],
+      "test_unified_entry_manifest": [
+        "UnifiedEntry.test_cli_benchmark_and_reference",
+        "UnifiedEntry.test_budget_rejected_before_forward_and_service_still_usable",
+        "UnifiedEntry.test_unknown_profile_duplicate_json_changed_payload_and_config_rejected",
+        "UnifiedEntry.test_modified_manifest_cannot_substitute_checkpoint_or_executor"
+      ],
+      "test_a4_operator_capture": [
+        "OperatorCapture.test_real_cpu_runtime_layout_and_oracle_all_geometries",
+        "OperatorCapture.test_changed_matrix_and_gate_are_rejected",
+        "OperatorCapture.test_real_provider_host_bounds_and_hardware_gate",
+        "OperatorCapture.test_oracle_detects_wrong_group_and_causal_lookahead",
+        "OperatorCapture.test_direct_auditor_exposes_gather_even_without_gpu"
+      ],
+      "test_accept_expert_copy_failure": [
+        "ExpertCopyFailure.test_drained_partial_copy_does_not_reinstate_victim",
+        "ExpertCopyFailure.test_unproved_partial_copy_held_until_retry"
+      ],
+      "test_accept_shared_transfer": [
+        "WeightConsumerCPU.test_frozen_cold_packed_matches_serial_actual_copy_sites",
+        "WeightConsumerCPU.test_cancel_and_delayed_fence_do_not_recycle_owner"
+      ],
+      "test_moe_residency_cache": [
+        "ResidencyTest.test_acquire_release_pin_and_eviction_protection",
+        "ResidencyTest.test_inflight_failure_rolls_back",
+        "ResidencyTest.test_exception_lease_releases_and_close_requires_quiescence",
+        "ResidencyTest.test_reset_rejects_inflight_then_reaches_quiescence",
+        "ExpertCacheTest.test_budget_one_forces_whole_expert_eviction",
+        "ExpertCacheTest.test_budget_two_lru_alternating_and_repeated_hits",
+        "ExpertCacheTest.test_pinned_inflight_and_in_use_entries_cannot_be_evicted",
+        "ExpertCacheTest.test_hot_frequency_policy_retains_frequent_entry",
+        "ExpertCacheTest.test_budget_n_holds_all_and_oversize_fails",
+        "ExpertCacheTest.test_failed_reservation_does_not_partially_evict",
+        "ExpertCacheTest.test_unfinished_use_event_prevents_slot_reuse",
+        "ExpertCacheTest.test_fragmented_arena_preflight_keeps_directory_unchanged",
+        "ExpertCacheTest.test_schedule_pins_hits_before_submitting_misses",
+        "ExpertCacheTest.test_repeated_inflight_miss_reuses_ticket",
+        "ExpertCacheTest.test_single_cache_slot_advances_misses_after_use_event",
+        "ExpertCacheTest.test_zero_cache_executes_two_misses_through_one_temporary_slot",
+        "ExpertCacheTest.test_cancel_temporary_ticket_restores_residency_and_slot",
+        "ExpertCacheTest.test_failed_temporary_stage_rolls_back_both_directories",
+        "ExpertCacheTest.test_hit_is_computed_before_temporary_miss_without_eviction",
+        "MoEMemoryPlannerTest.test_zero_cache_keeps_one_temporary_slot_in_separate_budget",
+        "MoEMemoryPlannerTest.test_cache_is_added_to_existing_peak_and_weight_budget",
+        "MoEMemoryPlannerTest.test_expert_cache_cannot_escape_unified_budget"
+      ],
+      "test_batch_work_item": [
+        "BatchWorkItemTest.test_rank_local_ragged_cache_preserves_batch_contract",
+        "BatchWorkItemTest.test_fixed_and_ragged_batches_use_one_runtime_call",
+        "BatchWorkItemTest.test_mismatched_request_ids_fail_before_model_run",
+        "BatchWorkItemTest.test_each_dense_transfer_unit_is_prepared_once_for_batch"
+      ],
+      "test_no_prefetch_runtime": [
+        "NoPrefetchRuntimeTest.test_depth_zero_serializes_source_copy_and_compute_on_slot_zero"
+      ],
+      "test_runtime_unit_selection": [
+        "RuntimeUnitSelectionTest.test_selection_validates_before_any_cuda_work"
+      ],
+      "test_sparse_tier_requests": [
+        "RaggedSparse.test_quest",
+        "RaggedSparse.test_rgkv",
+        "RaggedSparse.test_each_sparse_scope_rejects_forged_owner_duplicate_generation_before_pin",
+        "RaggedSparse.test_exact_or_unbound_quest_not_an_authorization",
+        "RaggedSparse.test_old_receipt_after_cancel_and_actual_reuse_is_rejected",
+        "RaggedSparse.test_sparse_budget_binding_and_release_boundary",
+        "RaggedSparse.test_decode_rejects_over_budget_and_missing_recent_before_read",
+        "RaggedSparse.test_other_owner_physical_slot_rejected_before_read",
+        "RaggedSparse.test_research_policy_validation_public_admission_and_runtime_report",
+        "RaggedSparse.test_invalid_quest_storages_and_budgets_reject_before_allocation",
+        "RaggedSparse.test_public_cli_and_json_refuse_private_quest"
+      ],
+      "test_sparse_tier_hf": [
+        "IndependentHFQuality.test_quest",
+        "IndependentHFQuality.test_rgkv"
+      ],
+      "test_dense_resource_accounting": [
+        "D1ResourceAccounting.test_exact_workspace_and_one_byte_short_rejects",
+        "D1ResourceAccounting.test_exact_page_budget_cancel_failed_proof_then_retry_releases_one_owner",
+        "D1ResourceAccounting.test_missing_counts_lost_outcomes_and_drift_fail_closed",
+        "D1ResourceAccounting.test_unbound_cuda_label_and_unbound_wave_counts_never_issue_qualification",
+        "D1ResourceAccounting.test_wave_checker_requires_matching_scheduler_and_serial_tokens",
+        "D1ResourceAccounting.test_replacement_after_survivor_retires_never_counts_as_inflight"
+      ],
+      "test_qualify_llama_pp2_nccl": [
+        "PP2NCCLQualificationTest.test_local_checkpoint_plan_and_rank_ownership",
+        "PP2NCCLQualificationTest.test_bad_ids_rejected"
+      ],
+      "test_b4_frozen_compare": [
+        "B4FrozenCompare.test_real_cpu_copy_payload_staging_and_direct",
+        "B4FrozenCompare.test_identical_errors_in_every_arm_do_not_cancel_out",
+        "B4FrozenCompare.test_missing_fence_owner_or_external_plan_rejected",
+        "B4FrozenCompare.test_capture_refuses_no_gpu_without_reading_model",
+        "B4FrozenCompare.test_actual_tiny_cpu_service_cannot_issue_card_comparison",
+        "B4FrozenCompare.test_no_device_query_source_bindings_refuse_wrong_host_slice"
+      ],
+      "test_tiered_bf16_pv_research": [
+        "BoundedBF16PV.test_actual_cold_rows_no_extra_pages",
+        "BoundedBF16PV.test_scope_rejects_wrong_dtype_policy_and_insufficient_workspace",
+        "BoundedBF16PV.test_known_rounding_witness_preserves_full_denominator",
+        "BoundedBF16PV.test_public_cli_does_not_expose_private_precision"
       ]
     },
     "tiered_research": {
