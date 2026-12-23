@@ -9,6 +9,37 @@ from unittest.mock import patch
 from urllib.request import Request,ProxyHandler,build_opener
 from .d3_observe import Peaks,digest,h2d,software_snapshot,LinkRates
 
+def diagnostic_profiler(device_type):
+    # Collect the host-side *actual ATen dispatch* on the service worker itself.
+    # This is not a CUDA activity trace. Device binding and completion are
+    # independently checked by operand, provider, and CUDA-event witnesses.
+    if device_type == "cuda":
+        from torch.autograd.profiler_legacy import profile
+        return profile(use_cuda=False, record_shapes=True)
+    from torch.autograd.profiler import profile
+    return profile(use_cpu=True, use_device=None, use_kineto=False, record_shapes=True)
+
+
+def physical_witness(e, events, row):
+    from .d3_operand_proof import event_witness
+    try:
+        return event_witness(e)
+    except ValueError:
+        def metadata(x):
+            return dict(name=x.name, id=x.id, thread=x.thread, node=x.node_id,
+                        device_type=str(x.device_type), is_async=x.is_async,
+                        start_us=x.time_range.start, end_us=x.time_range.end)
+        parent=e.cpu_parent
+        chain=[]
+        while parent is not None:
+            chain.append(metadata(parent))
+            parent=parent.cpu_parent
+        row["unattributed_event"] = dict(event=metadata(e), input_shapes=e.input_shapes,
+            parents=chain, layer_markers=[metadata(x) for x in events
+                if x.name.startswith("cascade.d3.layer.")])
+        raise
+
+
 def workload(d):
     if d.get("schema")!="cascade.d3.workload.v1" or not isinstance(d.get("requests"),list) or not d["requests"]:
         raise ValueError("need nonempty cascade.d3.workload.v1")
@@ -107,12 +138,13 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
             row.update(sequence_lengths=[int(pp[-1])+1 for pp in positions],operands=[],leaf_events=[])
         ticks.append(row);current[0]=len(ticks)-1;op_shapes.clear()
         try:
-            with torch.autograd.profiler.profile(use_cpu=True,use_device=None,use_kineto=False,record_shapes=True) as prof:
+            if identity["device_type"] == "cuda":
+                row["host_dispatch_collector"] = "torch.autograd.profiler_legacy.profile.cpu"
+            with diagnostic_profiler(identity["device_type"]) as prof:
                 result=observed_work()
             for e in prof.function_events:
                 if identity["device_type"]=="cuda":
-                    from .d3_operand_proof import event_witness
-                    witness=event_witness(e)
+                    witness=physical_witness(e,prof.function_events,row)
                     if witness is not None:row["leaf_events"].append(witness)
                 if e.name in ("aten::mm","aten::addmm","aten::bmm"):
                     op_shapes[(e.name,tuple(e.input_shapes[1 if e.name=="aten::addmm" else 0]))]+=1

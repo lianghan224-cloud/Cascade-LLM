@@ -189,6 +189,45 @@ class D3Contracts(unittest.TestCase):
         hits=[event_witness(e) for e in p.function_events if e.name=="aten::_scaled_dot_product_attention_math"]
         self.assertEqual(hits,[dict(layer=5,op="aten::_scaled_dot_product_attention_math",
                                     shapes=[[1,2,2,8],[1,2,3,8],[1,2,3,8]])])
+    def test_worker_dispatch_collector_preserves_real_operator_owners_cpu(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from tools.d3_capture import diagnostic_profiler, physical_witness
+        def probe():
+            q=torch.ones((1,2,3,16))
+            # Only select the production diagnostic collector, never initialize CUDA.
+            with diagnostic_profiler("cuda") as p:
+                for layer in range(32):
+                    with torch.autograd.profiler.record_function(f"cascade.d3.layer.{layer}"):
+                        torch.ops.aten._scaled_dot_product_attention_math.default(q,q,q)
+            return [v for e in p.function_events
+                    if (v:=physical_witness(e,p.function_events,{})) is not None]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            got=pool.submit(probe).result()
+        self.assertEqual(got,[dict(layer=i,op="aten::_scaled_dot_product_attention_math",
+                                   shapes=[[1,2,3,16]]*3) for i in range(32)])
+
+    def test_worker_dispatch_collector_rejects_actual_unscoped_op_cpu(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from tools.d3_capture import diagnostic_profiler, physical_witness
+        def probe():
+            row={};q=torch.ones((1,2,3,16))
+            with diagnostic_profiler("cuda") as p:
+                with torch.autograd.profiler.record_function("cascade.d3.layer.5"):
+                    torch.ops.aten._scaled_dot_product_attention_math.default(q,q,q)
+                torch.ops.aten._scaled_dot_product_attention_math.default(q,q,q)
+            good=[]
+            with self.assertRaisesRegex(ValueError,"unattributed physical Attention"):
+                for e in p.function_events:
+                    v=physical_witness(e,p.function_events,row)
+                    if v is not None:good.append(v["layer"])
+            return good,row["unattributed_event"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            good,raw=pool.submit(probe).result()
+        self.assertEqual(good,[5])
+        self.assertEqual(raw["event"]["name"],"aten::_scaled_dot_product_attention_math")
+        self.assertEqual([x["name"] for x in raw["layer_markers"]],["cascade.d3.layer.5"])
+        self.assertEqual(raw["input_shapes"][:3],[[1,2,3,16]]*3)
+
     def test_external_missing_weight_binding_never_matches(self):
         from tools.d3_external_score import compare
         x=fixtures()
