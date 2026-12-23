@@ -25,6 +25,9 @@ QUALFIELD = re.compile(r'qualif|production|support_level|admission|release_statu
 PROVIDER = re.compile(r'(?:native_flash|generic_cuda|tiered_streaming|cutlass_sm|gather_sdpa|qwen4_sim_private|_b[248](?:_|$))', re.I)
 RAW = re.compile(r'sm[_ -]?\d{2,3}\b|compute_\d{2,3}|(?:llama|qwen|olmoe|deepseek)[-_. /a-z0-9]*|(?:batch(?:_size|_width)?|context(?:_length)?)\s*[:=]\s*\d+|(?:qualifi\w*|support_level|production)\W{1,7}(?:production|true|qualified)\b|native_flash_sdpa\S*|generic_cuda', re.I)
 
+NATIVE_SOURCE = {'.c','.cc','.cpp','.cxx','.cu','.cuh','.h','.hh','.hpp'}
+NATIVE_PRED = re.compile(r'\b(?:batch(?:_size|_width)?|request_count|context_length|seq_len|sm|target_sm)\s*(?:==|!=|<=|>=|<|>)\s*\d+\b',re.I)
+
 def short(text):
     return hashlib.sha256(text.encode('utf8')).hexdigest()[:24]
 
@@ -40,7 +43,7 @@ def kind(path):
     if path.startswith('benchmarks/') and Path(path).suffix not in ('.py','.sh','.cu','.h'): return 'fixture'
     if path.startswith(('docs/', 'reports/')) or path.endswith('.md'): return 'document'
     if path.endswith('.py'): return 'python'
-    if Path(path).suffix in {'.cu','.h','.sh','.json','.yaml','.yml','.toml','.env','.example'} or Path(path).name.startswith('Dockerfile'):
+    if Path(path).suffix in NATIVE_SOURCE | {'.sh','.json','.yaml','.yml','.toml','.env','.example'} or Path(path).name.startswith('Dockerfile'):
         return 'deployment'
     return 'data'
 
@@ -164,7 +167,7 @@ class Visitor(ast.NodeVisitor):
         # CUDA translation units embedded as strings are executable, not docs.
         if isinstance(node.value,str) and ('__global__' in node.value or '__CUDA_ARCH__' in node.value):
             for offset,line in enumerate(node.value.splitlines()):
-                if RAW.search(line) or ('__CUDA_ARCH__' in line and re.search(r'\d',line)):
+                if RAW.search(line) or NATIVE_PRED.search(line) or ('__CUDA_ARCH__' in line and re.search(r'\d',line)):
                     text=line.strip()
                     self.out.append((node.lineno+offset,'.'.join(self.stack) or '<module>','embedded-cuda',short(text),text))
 
@@ -219,8 +222,8 @@ def findings(path, src):
         return sorted(v.out)
     rows = []
     for n,line in enumerate(src.splitlines(),1):
-        if not line.strip() or line.lstrip().startswith('#') and not path.endswith(('.cu','.h')): continue
-        if RAW.search(line) or (path.endswith(('.cu','.h')) and '__CUDA_ARCH__' in line and any(c.isdigit() for c in line)):
+        if not line.strip() or line.lstrip().startswith('#') and Path(path).suffix not in NATIVE_SOURCE: continue
+        if RAW.search(line) or (Path(path).suffix in NATIVE_SOURCE and (NATIVE_PRED.search(line) or ('__CUDA_ARCH__' in line and any(c.isdigit() for c in line)))):
             summary=line.strip()
             rows.append((n,'<text>','text-reference',short(summary),summary))
     return rows

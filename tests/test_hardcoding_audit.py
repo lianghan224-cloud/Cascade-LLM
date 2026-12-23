@@ -32,6 +32,9 @@ class TestHardcodingGate(unittest.TestCase):
         for case in ("class NativeB7Backend: pass", "def packed_b13(): pass"):
             _,err=self.run_case(case)
             self.assertEqual([r["rule"] for r in err],["named-width-implementation"])
+        for filename, symbol in [('backend.cpp','batch_size'),('kernel.cuh','target_sm')]:
+            _,err=self.run_case(f'void dispatch(int {symbol}) {{ if ({symbol} == 7) submit(); }}',relative='layer_streaming/'+filename)
+            self.assertEqual([r['rule'] for r in err],['text-reference'])
 
     def test_model_name(self):
         _,err=self.run_case("def select(cfg):\n    if cfg.model_type == 'new_family': return 1\n")
