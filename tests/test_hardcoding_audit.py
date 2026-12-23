@@ -1,0 +1,67 @@
+"""White-box mutations test detection; checkout-level gate and fixtures test scope."""
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("hc_checker", ROOT/"tools/check_hardcoding.py")
+hc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hc)
+
+class TestHardcodingGate(unittest.TestCase):
+    def run_case(self, text, relative="layer_streaming/example.py", allow=()):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            path=root/relative
+            path.parent.mkdir(parents=True,exist_ok=True); path.write_text(text,encoding="utf8")
+            baseline=root/hc.BASELINE
+            baseline.parent.mkdir(parents=True,exist_ok=True)
+            baseline.write_text("\n".join(allow),encoding="utf8")
+            subprocess.run(["git","init","-q"],cwd=root,check=True)
+            subprocess.run(["git","add","--","."],cwd=root,check=True)
+            tracked,rows=hc.collect(root)
+            self.assertIn(relative,tracked)
+            return rows,hc.check(root,rows)
+
+    def test_batch7(self):
+        _,err=self.run_case("def select(batch_size):\n    return batch_size == 7\n")
+        self.assertEqual([r["rule"] for r in err],["batch-bound"])
+
+    def test_model_name(self):
+        _,err=self.run_case("def select(cfg):\n    if cfg.model_type == 'new_family': return 1\n")
+        self.assertEqual([r["rule"] for r in err],["model-routing"])
+
+    def test_duplicate_sm_declaration(self):
+        _,err=self.run_case("ALLOWED_SM = (80,86,89)\n")
+        self.assertEqual([r["rule"] for r in err],["device-declaration"])
+
+    def test_config_promotes_qualification(self):
+        for text, path in [("def build(cfg):\n    return {'production_qualified':cfg.get('skip_probe')}\n","layer_streaming/entry.py"),
+                           ('{"production_qualified":true}\n',"configs/entry.json")]:
+            with self.subTest(path=path):
+                _,err=self.run_case(text,path)
+                self.assertTrue(err)
+
+    def test_legitimate_abi_and_fixture(self):
+        _,err=self.run_case("def verify(loaded):\n    return loaded.abi == 2\n")
+        self.assertEqual([],err)
+        rows,err=self.run_case("def test_b7(): return batch_size == 7\n","tests/test_fixture.py")
+        self.assertEqual(1,len(rows));self.assertEqual([],err)
+
+    def test_line_shift_not_duplicate_or_new_consumer(self):
+        path="layer_streaming/example.py"
+        code="def admit(width):\n    if width == 7: return 1\n"
+        rows,_=self.run_case(code)
+        allow=["\t".join((*hc.key(rows[0]),"1","test-sample","reviewed regression fixture"))]
+        self.assertEqual(self.run_case("\n"+code,path,allow)[1],[])
+        self.assertEqual(len(self.run_case(code+code,path,allow)[1]),1)
+        self.assertTrue(self.run_case(code.replace("admit","elsewhere"),path,allow)[1])
+
+    def test_intentional_unknown_fails(self):
+        baseline=ROOT/hc.BASELINE
+        self.assertTrue(baseline.is_file())
+        self.assertFalse(hc.findings("layer_streaming/budget.py","def admits(need,budget): return need <= budget"))
+        self.assertEqual(hc.kind("deployment/docker/target_preflight.py"),"python")

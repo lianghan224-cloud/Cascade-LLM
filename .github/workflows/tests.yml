@@ -16,6 +16,10 @@ jobs:
           python-version: "3.10"
       - name: Verify source and test inventory
         run: python3 -I deployment/docker/source_integrity.py verify --root .
+      - name: Check reviewed architecture decisions
+        run: |
+          python3 -I tools/check_hardcoding.py --root .
+          python3 -m unittest discover -s tests -p test_hardcoding_audit.py -v
       - name: Install CPU test environment
         shell: bash
         run: |
