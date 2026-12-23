@@ -617,12 +617,13 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                         ) if args.mode != "single" else
                             streaming_runtime if streaming_runtime is not None
                             else LocalBatchRuntime(plan, resident))
-                        scheduler = ContinuousBatchScheduler(
+                        scheduler_factory = (ContinuousBatchScheduler.scheduled if _manifest is not None
+                                             else ContinuousBatchScheduler.legacy)
+                        scheduler = scheduler_factory(
                             manager, executor, runtime, max_queued=args.max_queued,
                             max_active=args.max_active,
                             prefill_chunk_tokens=args.prefill_chunk_tokens,
                             max_batch_size=args.max_batch_size,
-                            require_explicit_phase=_manifest is not None,
                             **({"schedule_binding": native_model.bind(manager, executor, runtime)}
                                if native_batch else {}),
                         )

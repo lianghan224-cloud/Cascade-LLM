@@ -168,7 +168,7 @@ def serve_qwen3(args, parser, *, safety_margin_mib, on_listening=None):
             config, opened.resident, kv_cache=manager, vocab_runtime=opened.vocab_runtime,
             top_k=args.top_k, return_full_logits=False,
         ))
-        scheduler = ContinuousBatchScheduler(
+        scheduler = ContinuousBatchScheduler.legacy(
             manager, executor, SingleRequestWorkRuntime(opened.runtime, max_prefill), max_queued=args.max_queued,
             max_active=1, prefill_chunk_tokens=max_prefill, max_batch_size=1,
             max_context_tokens=capacity,

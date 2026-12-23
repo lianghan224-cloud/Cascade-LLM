@@ -135,6 +135,32 @@ class HardcodeRaggedTest(unittest.TestCase):
                 serve_manifest(load_manifest(path),on_ready=ready)
         self.assertEqual(events,[("prefill",(2,3,1)),("decode",(1,1,1)),("decode",(1,1,1))])
 
+    def test_legacy_constructor_replays_old_mixed_step_without_weakening_scheduled(self):
+        from layer_streaming.batch_scheduler import ContinuousBatchScheduler as S
+        from layer_streaming import SamplingConfig
+        from tests.test_batch_scheduler import BatchSchedulerTest, FakeKVRuntime
+        def run(factory):
+            s=factory(FakeKVRuntime(24),NS(kv_cache=None,top_k=2),NS(device="cpu"),
+                      max_active=2,max_batch_size=2,prefill_chunk_tokens=2)
+            log=[]
+            def execute(ex,rt,ids,ts,ps):
+                log.append((ids,tuple(map(len,ts)),getattr(ex.kv_cache.work_item_meta,"phase",None)))
+                return BatchSchedulerTest.fake_work(ex,rt,ids,ts,ps)
+            with patch("layer_streaming.batch_scheduler.run_batch_work_item",side_effect=execute):
+                c=SamplingConfig(top_k=1,max_new_tokens=3)
+                s.submit(10,[1],c);s.step();s.submit(11,[2,3,4],c)
+                while s.active or s.queued:s.step()
+            s.close()
+            return log
+        self.assertEqual(run(S),run(S.legacy))
+        legacy=run(S.legacy)
+        self.assertIn(((10,11),(1,2),None),[(tuple(i),n,p) for i,n,p in legacy])
+        strict=run(S.scheduled)
+        self.assertTrue(all(p in ("prefill","decode") for _,_,p in strict))
+        self.assertTrue(all(all(q==1 for q in n) for _,n,p in strict if p=="decode"))
+        with self.assertRaisesRegex(ValueError,"override"):
+            S.scheduled(None,None,None,require_explicit_phase=False)
+
     def test_new_declarations_do_not_consult_legacy_recipes(self):
         from layer_streaming.attention.paged.native_flash_sdpa_b2_pack import Lookup
         replay = Lookup((0,), (0,1), (0,1), 1)

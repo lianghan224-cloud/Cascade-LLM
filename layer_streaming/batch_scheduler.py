@@ -41,6 +41,20 @@ class BatchRequest:
 class ContinuousBatchScheduler:
     """Fair round-robin batch steps with full-context page reservations."""
 
+    @classmethod
+    def scheduled(cls, *args, **kwargs):
+        """New public contract: every ragged work item has authoritative metadata."""
+        if "require_explicit_phase" in kwargs:
+            raise ValueError("the scheduled constructor does not accept a phase override")
+        return cls(*args, **kwargs, require_explicit_phase=True)
+
+    @classmethod
+    def legacy(cls, *args, **kwargs):
+        """Replay the unqualified constructor, without disabling binding/sidecar guards."""
+        if "require_explicit_phase" in kwargs:
+            raise ValueError("the legacy constructor does not accept a phase override")
+        return cls(*args, **kwargs, require_explicit_phase=False)
+
     def __init__(self, kv_runtime, executor, model_runtime, *, max_queued=32,
                  max_active=8, prefill_chunk_tokens=128, max_batch_size=8, max_context_tokens=None,
                  schedule_binding=None, hybrid_binding=None, hybrid_mode="production", require_explicit_phase=False):

@@ -139,7 +139,7 @@ def serve_olmoe(args, config, parser, safety_margin_mib, *, native_batch=None, o
             kv_runtime=manager,
             **({"phased_service": native_batch} if cap else {}),
         ) as engine:
-            scheduler = ContinuousBatchScheduler(
+            scheduler = ContinuousBatchScheduler.legacy(
                 manager, engine.executor, engine, max_queued=args.max_queued,
                 max_active=args.max_active,
                 prefill_chunk_tokens=args.prefill_chunk_tokens,
