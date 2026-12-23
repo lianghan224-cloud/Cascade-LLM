@@ -4,6 +4,7 @@ configs/llama8b-correctness.json	<text>	text-reference	0e33b3d741c3f67eeab955f5	
 configs/llama8b-smoke.json	<text>	text-reference	0cc1b1b2c603f3e697a94c74	1	25	named download/data recipe; cannot define shared engine support
 configs/llama8b-smoke.json	<text>	text-reference	0e33b3d741c3f67eeab955f5	1	25	named download/data recipe; cannot define shared engine support
 deployment/docker/smoke_contract.py	validate_smoke_report	token-page-bound	7a2e2daa502e46898fc98696	1	25	deployment input, provider data or verification; not an automatic model qualification
+deployment/docker/smoke_launcher.py	<module>	route-table	02fa52fd7fbc0ee2cb46982b	1	25	Legacy Docker smoke invokes its explicit --legacy-smoke preflight and named workload; normal manifest deployments select their own inputs. test_deployment_manifest_preflight.
 deployment/docker/smoke_test.sh	<text>	text-reference	e2a302f65a9d2841b8d89170	1	25	deployment input, provider data or verification; not an automatic model qualification
 docker/provider-bundles/qualified.json	<text>	text-reference	0ad377e8d481d5b2178f4dab	1	25	deployment input, provider data or verification; not an automatic model qualification
 docker/provider-bundles/qualified.json	<text>	text-reference	60be0a635e7e83125280d7b8	1	25	deployment input, provider data or verification; not an automatic model qualification
@@ -39,14 +40,23 @@ layer_streaming/aligned_bf16.py	check_plan	model-routing	fb7025e34c783767c9dfd27
 layer_streaming/aligned_bf16.py	check_plan	model-routing	fd6e3a61ac7c1349f05bf9a1	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/aligned_bf16.py	check_plan	token-page-bound	44b08d451733a3a5e5a8d1ab	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/aligned_bf16.py	packed_projection	batch-bound	9ea70e41e22c470281f7d105	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/attention/paged/abi.py	DevicePagedAttentionInput.validate_device_decode	batch-bound	60e9b63fd1d856e1b422a742	1	11	device decode Q1 per request and exact contiguous indptr; not a batch width cap
+layer_streaming/attention/paged/abi.py	DevicePagedAttentionInput.validate_device_decode	batch-bound	6e6eaec3510cff22a3bff591	1	11	device decode Q1 per request and exact contiguous indptr; not a batch width cap
 layer_streaming/attention/paged/abi.py	DevicePagedAttentionInput.validate_device_decode	batch-bound	97bdb61daadb8f63d766ec9e	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/attention/paged/abi.py	DevicePagedAttentionInput.validate_device_decode	batch-bound	ff507f7052628bfcd3e976c1	1	11	device decode Q1 per request and exact contiguous indptr; not a batch width cap
+layer_streaming/attention/paged/abi.py	DevicePagedAttentionInput.validate_device_decode	indirect-batch-bound	a3f039bee43f84cfe47b8d35	1	11	common ABI identifies all tensors on same device incl selected ownership
 layer_streaming/attention/paged/abi.py	PagedAttentionInput.validate	batch-bound	9bcf3311ef0505f251023021	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/abi.py	PagedAttentionInput.validate	batch-bound	b62fbcb102ecee8409f431ba	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/attention/paged/abi.py	PagedAttentionInput.validate	indirect-token-bound	f1196a96cdd27ba7453de78d	1	10	each tensor in one plan has one device identity
 layer_streaming/attention/paged/capability.py	PagedAttentionCapability.unsupported_reason	batch-bound	0cff9e87b29539189a762e66	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/capability.py	PagedAttentionCapability.unsupported_reason	batch-bound	e536863cfdd4114dc68a6473	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16._check_dimensions	batch-bound	d1c65e2db6c5515ad3b930b1	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16._check_dimensions	token-page-bound	614ef3fc28bd67e23c56ff52	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	batch-bound	6f23544b05920e83731439a9	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	28c55baec83f3ddda881231c	1	11	shape/stride/page extent and int32 ABI checks
+layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	3f135bd34aed826e4400a3e4	1	11	shape/stride/page extent and int32 ABI checks
+layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	7c9fc74e3536dc3ea9af1d46	1	11	shape/stride/page extent and int32 ABI checks
+layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	f223083793d75cbb4fa7821d	1	11	shape/stride/page extent and int32 ABI checks
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16Research.admit_append	batch-bound	d1c65e2db6c5515ad3b930b1	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16Research.admit_append	token-page-bound	28ea666ca71e2529c7e46460	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16Research.admit_attention	batch-bound	30bec2e7e18937cf580e50e9	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
@@ -57,6 +67,7 @@ layer_streaming/attention/paged/flash2_bf16.py	dense_ranges	batch-bound	242c5b32
 layer_streaming/attention/paged/flash2_bf16.py	dense_ranges	batch-bound	454b65e8836333d1648f10be	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	dense_ranges	batch-bound	6b3cfec98938c6eaa3e3268a	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	dense_ranges	batch-bound	f07bdfc7c9ff86cc388ec980	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/attention/paged/flash2_physical.py	<module>	device-declaration	7b3ff5b74390100f148b61cf	1	04/11	Concrete direct paged FA2 writer/operator target; Flash2PagedBF16 capability and plan registry share the typed constraint; hardware_domains verifies other SM rejected, not a GPU qualification.
 layer_streaming/attention/paged/flash2_physical.py	Flash2PagedResearchPlan.__post_init__	token-page-bound	6d29dc6fab8f4d64ef185c90	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/attention/paged/flash2_physical.py	Flash2PagedResearchPlan.registry	device-domain	481d33686aa62e2a0773465e	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/attention/paged/native_batch_research.py	NativeBatchResearchPlan.verify_registry	provider-route	7ae3672757b87fdcc4d3d033	1	05	provider identity or route compatibility; selection must not imply approval
@@ -75,10 +86,14 @@ layer_streaming/attention/paged/native_flash_sdpa.py	NativeFlashSDPADecodeBacken
 layer_streaming/attention/paged/native_flash_sdpa.py	NativeFlashSDPADecodeBackend.decode	batch-bound	9072e9b64c0407dd4ad8e414	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/native_flash_sdpa.py	NativeFlashSDPADecodeBackend.decode	token-page-bound	40a0573e2fbfe043a57e30d1	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/attention/paged/native_flash_sdpa.py	NativeFlashSDPADecodeBackend.validate_request_length	token-page-bound	b4997eec85a39ae5fe891461	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/attention/paged/native_flash_sdpa.py	validate_native_flash_profile	indirect-provider	c0244ad5a6683d89f6d0fec8	1	07	explicit older Native provider profile
 layer_streaming/attention/paged/native_flash_sdpa.py	validate_request_length	token-page-bound	2c30e0db24cbbe8b5cd6840f	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend	named-width-implementation	674101fe8572092370901c31	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
 layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend._b2_batch	batch-bound	09a5bd619b99f2c6fb4e334f	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend._b2_batch	batch-bound	0dceae0ca46a2dfe7e0fa31d	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend._b2_batch	batch-bound	f639f5559ec34a1eb4c99196	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
+layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend._b2_batch	indirect-batch-bound	86da83161700e82437c3e12c	1	07	two rows only in explicit historical B2 recipe
+layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend._b2_batch	named-width-implementation	dbd7ec6a8c04ef140149273c	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
 layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend.admit_append	batch-bound	2316a7a0e0d62a1ca55f3062	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend.admit_append	batch-bound	5d01a8f8ab876de4b4e16417	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend.admit_append	token-page-bound	1aab4a35cbbe104076cc9228	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
@@ -89,38 +104,65 @@ layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeB
 layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend.prepare_decode	batch-bound	32bf39f01219761931a6388a	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend.validate_profile_request	batch-bound	305977d624616268a1539220	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAMHASerialRowsBackend.decode_route	batch-bound	305977d624616268a1539220	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
+layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend	named-width-implementation	24dc9b5cdec6109f4c995e49	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend._shape	batch-bound	6a9c6a47ac3afa2705c8477f	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend._shape	batch-bound	904926e6a448ed59d8ca50ef	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend._shape	batch-bound	9a093d4e21b8b6f0c6dc62e8	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.admit_append	batch-bound	3030ada24d67fba168ee577b	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.admit_append	batch-bound	de3a94d9add0d8ea0b8cb8bb	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
+layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.admit_append	indirect-token-bound	f6bbc4982ae2420d79fb1f95	1	07	2K recipe cap, not generic context
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.admit_append	token-page-bound	1b11c0207f76925be5c1c7bb	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.admit_attention	batch-bound	1e3ce261303d88cc62af692c	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.decode_route	batch-bound	305977d624616268a1539220	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.prepare_decode	batch-bound	305977d624616268a1539220	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.validate_profile_request	batch-bound	305977d624616268a1539220	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
+layer_streaming/attention/paged/native_flash_sdpa_b2_2k_serial.py	NativeFlashSDPAB2_2KSerialAttentionBackend	named-width-implementation	e01ec8bfdd530c39286e0b9f	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k_serial.py	NativeFlashSDPAB2_2KSerialAttentionBackend.decode_route	batch-bound	305977d624616268a1539220	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b2_2k_serial.py	NativeFlashSDPAB2_2KSerialAttentionBackend.prepare_decode	batch-bound	305977d624616268a1539220	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend	named-width-implementation	89e41ab5a3163f5d75ddc426	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	indirect-batch-bound	1e4046e152b5fd9ca7edbcb8	1	07	fixed row count 4 is explicit old recipe; isolate callers
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	indirect-batch-bound	32b99e1593f8fb96bf9f92cb	1	07	fixed row count 4 is explicit old recipe; isolate callers
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	indirect-batch-bound	4aac9a944ff39a37da6bcf88	1	07	fixed row count 4 is explicit old recipe; isolate callers
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	named-width-implementation	15482205adc1a2ab79c1c328	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
 layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend.admit_append	batch-bound	21923034d3be340b0469460b	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
+layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend.admit_append	indirect-batch-bound	39d5f0fc8e4dcdf3166241c4	1	07	fixed row count 4 is explicit old recipe; isolate callers
 layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend.admit_append	token-page-bound	97f5d113a0bb354c8166a61f	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend.admit_attention	batch-bound	f674ca5537bde17c19dca11b	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend.decode_route	batch-bound	8094688ff5ec72b628ae464b	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend.prepare_decode	batch-bound	8094688ff5ec72b628ae464b	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend.validate_profile_request	batch-bound	8094688ff5ec72b628ae464b	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/attention/paged/native_serial_rows.py	prepare_serial_native_rows	batch-bound	4763eb5b58707cd7fc3a70a9	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/attention/paged/native_varlen_pack.py	build_lookup	indirect-token-bound	db96984a4299b684669cab39	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
+layer_streaming/attention/paged/native_varlen_pack.py	snapshot_from_protected_request	batch-bound	95fcb8e07de07b131d8ca0f2	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
+layer_streaming/attention/paged/native_varlen_pack.py	snapshot_from_protected_request	indirect-batch-bound	a75bbec932e1034751e41266	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
+layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	376ceb9a92ea1247e5a5f267	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
+layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	3dd81bc2f10727ccc4dc8e4a	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
+layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	b16ea57639791c19fa6224ac	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
+layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	b9bd2fbd83d078c5d7416a32	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
+layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	c7d86439c4b7f86ad6443de5	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
+layer_streaming/attention/paged/native_varlen_pack.py	validate_packing_shape	token-page-bound	d0dbd8cf5f09ef0b4b004939	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
 layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchBackend.admit_append	batch-bound	6a9c6a47ac3afa2705c8477f	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchBackend.admit_attention	batch-bound	30bec2e7e18937cf580e50e9	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchBackend.admit_attention	batch-bound	6a9c6a47ac3afa2705c8477f	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchBackend.validate_profile	indirect-provider	59833ee33b2472c752176632	1	07	registry and route object identity in new explicit research entry
 layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchBackend.validate_profile_request	batch-bound	1e3ce261303d88cc62af692c	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchPlan.__post_init__	batch-bound	8fc3ea2c4857435901398bb9	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchPlan.__post_init__	token-page-bound	85a69da610525a59e4b2eb66	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchPlan.registry	device-domain	f33f4f8eb4f6c77b8286ac68	1	03	physical architecture, implementation or entry policy; do not expand admission
+layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchPlan.verify_registry	indirect-device-domain	e27e38e26fe8e383ed8c1254	1	07	registry and route object identity in new explicit research entry
+layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchPlan.verify_registry	indirect-provider	7fa8a30901b6d40300cdad65	1	07	registry and route object identity in new explicit research entry
 layer_streaming/attention/paged/native_varlen_research.py	_Scope.checked	batch-bound	4ed7d6dc70f0e6d344a0313f	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
-layer_streaming/attention/paged/reference.py	PageLocalSDPABackend._execute	token-page-bound	7c992580f0315a821a17da1a	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/attention/paged/native_varlen_research.py	_Scope.checked	indirect-provider	1c6332b58f2c5a86c3d3bc29	1	07	registry and route object identity in new explicit research entry
+layer_streaming/attention/paged/reference.py	ReferencePagedExactBackend.capability	qualification-source	532922f600b152f1e22d7c7f	1	05	ReferencePagedExactBackend labels its own independent reference component. Dispatcher requires allow_reference; model/runtime release permit does not follow from this static label.
 layer_streaming/attention/paged/reference.py	ReferencePagedExactBackend.decode	batch-bound	a9a1227158bcc2f13f59b291	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	indirect-batch-bound	94a4bbb811c7341022024032	1	10	host view length and gathered page cursor endpoints
+layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	indirect-token-bound	42eeadbf9aa07053187835b6	1	10	host view length and gathered page cursor endpoints
+layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	indirect-token-bound	cc524e3229e46a86259af384	1	10	host view length and gathered page cursor endpoints
 layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	token-page-bound	3795bd4e0d22fb6199855ae9	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	token-page-bound	5fcf774cff07c691741d606c	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	token-page-bound	a5be53cbfbb3d4b3f48bdcdc	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/attention/paged/routing.py	classify_paged_workload	indirect-batch-bound	bd9d68412cbaf51f1cb3c303	1	09	1-D device length arrays
+layer_streaming/attention/paged/routing.py	classify_paged_workload	indirect-batch-bound	eccbcc129fa6e0b983bc534e	1	09	1-D device length arrays
 layer_streaming/attention/paged/tiered_ragged_research.py	TieredDenseRaggedPlan._bind	token-page-bound	4f8d208d9628d7e5c8fda10d	1	19	residency policy; owner/page lifecycle is not qualification
 layer_streaming/attention/paged/tiered_ragged_research.py	_Scope.__init__	batch-bound	663033e0832c830d5c449411	1	19	residency policy; owner/page lifecycle is not qualification
 layer_streaming/attention/paged/tiered_ragged_research.py	_Scope.guard	batch-bound	e0e333c31299ba30de5a84a4	1	19	residency policy; owner/page lifecycle is not qualification
@@ -131,6 +173,7 @@ layer_streaming/attention/paged/tiered_streaming.py	TieredStreamingExactAttentio
 layer_streaming/attention/paged/tiered_streaming.py	TieredStreamingExactAttention.execute	batch-bound	8ac008523f04150d29b5d595	1	19	residency policy; owner/page lifecycle is not qualification
 layer_streaming/attention/paged/tiered_streaming.py	TieredStreamingExactAttention.execute_ragged_dense	batch-bound	c3b290bab8f0a4194c6847db	1	19	residency policy; owner/page lifecycle is not qualification
 layer_streaming/attention_target.py	<module>	device-declaration	5e420f57d08abab2f5c787a5	1	03	physical architecture, implementation or entry policy; do not expand admission
+layer_streaming/attention_target.py	AttentionTarget.check_capture	indirect-device-domain	ae29d507a56cbbb09e31aedb	1	03	physical paged scope and replay default only
 layer_streaming/backend_capability.py	BackendPhasePlan.check_item	batch-bound	4d2a12ad721a5b4a8dfbdf7a	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/backend_capability.py	build_backend_phase_plan	batch-bound	1b6915113bcbcb6d5894c8b7	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/backend_capability.py	build_backend_phase_plan	batch-bound	783609f59ce54f9aef2682a9	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
@@ -154,6 +197,8 @@ layer_streaming/batch_schedule.py	WorkItemMeta.capture	batch-bound	381af4a3fd044
 layer_streaming/batch_schedule.py	WorkItemMeta.capture	batch-bound	7cd37080937cf0fed68b704a	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/batch_schedule.py	WorkItemMeta.capture	batch-bound	9db7a22e9dd049a8306ebc6d	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/batch_schedule.py	WorkItemMeta.physical_rows	batch-bound	a9474b41f607d4b0b2f28fa7	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	01a484e54dec175e1a5c6daa	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
+layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	e31cdf54f79b6aa6e890448b	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
 layer_streaming/batch_schedule_compat.py	_project_batch_capability	provider-route	297c33199695583b943f6229	1	05	provider identity or route compatibility; selection must not imply approval
 layer_streaming/batch_schedule_compat.py	_project_batch_capability	provider-route	7fa7c3e0a414aa1bc611632f	1	05	provider identity or route compatibility; selection must not imply approval
 layer_streaming/batch_schedule_compat.py	_registered_route_backends	device-domain	4bc0885a59821998529bc5b5	1	03	physical architecture, implementation or entry policy; do not expand admission
@@ -164,6 +209,7 @@ layer_streaming/batch_schedule_compat.py	prepare_batch_schedule	token-page-bound
 layer_streaming/batch_schedule_compat.py	prepare_batch_schedule	token-page-bound	74a627da959fdbbaa57f8cf7	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.__init__	batch-bound	27fbd6ea72008e78b57ee47f	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.__init__	batch-bound	9a8beb0cf7561da4b50e0a2e	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.__init__	indirect-batch-bound	4813bd75887801e4cc4bd1f2	1	08	start=step=1 means contiguous dynamic decode width domain
 layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.next_single_request_id	batch-bound	27f5734afdf15fc8ee42fbaf	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.next_single_request_id	batch-bound	80886e23d355c4e02d0cc42f	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.submit	token-page-bound	db8ca75b8c46b6d8034318f9	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -171,6 +217,7 @@ layer_streaming/batch_service_plan.py	_PhasedBatchService._model_facts	batch-bou
 layer_streaming/batch_service_plan.py	resolve_phased_batch_service	device-domain	1862597c438ec8400b98f10f	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/batch_service_plan.py	resolve_phased_batch_service	device-domain	6b500f5ab73da135f81ebf20	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/batch_service_plan.py	resolve_phased_batch_service	device-domain	8b640f2ddc2cfd28ed5ca413	1	03	physical architecture, implementation or entry policy; do not expand admission
+layer_streaming/benchmarking.py	compare_benchmark_reports	indirect-token-bound	7e07d5464bbf32e35eddaf48	1	24	metric name/quantity selection, not model support
 layer_streaming/benchmarking.py	compare_benchmark_reports.index	batch-bound	9e0d806420b62142bc83554f	1	24	measurement scope or comparison identity, not a shared planner limit
 layer_streaming/capability_state.py	<module>	qualification-source	2e355a0486f60b4790465900	1	05	potentially grants qualification; require independent evidence at actual consuming entry
 layer_streaming/capability_state.py	CapabilityState	qualification-source	70b92787007fe28a53b7bb52	1	05	potentially grants qualification; require independent evidence at actual consuming entry
@@ -182,10 +229,11 @@ layer_streaming/chat.py	render_chat_prompt	token-page-bound	86c77c9e54dfe561cd62
 layer_streaming/config_cli.py	parse_with_config	token-page-bound	afbcfaf200cdcb1ed10eff6f	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/cpu_reference.py	run_cpu_reference	model-routing	1f1a40951603f4e43ff668d8	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/cpu_reference.py	run_cpu_reference	model-routing	41b5ae27a63adbd5778e02b7	1	12	model/factory/route mapping; shared calls must consume explicit contract
+layer_streaming/cpu_reference.py	run_cpu_reference	token-page-bound	8e18b00008bb2050f6971840	1	10	private CPU reference positive token count; no silent empty response
 layer_streaming/cpu_reference.py	run_cpu_reference	token-page-bound	927600e32824e39889eb39fa	1	10	token/page shape or legacy length guard; verify representation and boundary
-layer_streaming/cross_node.py	GlooActivationTransport.send	batch-bound	559c0a3c3bea9146593a4b0e	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
-layer_streaming/cross_node.py	MockCrossNodeTransport.send	batch-bound	559c0a3c3bea9146593a4b0e	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/cross_node.py	_valid_counters	batch-bound	4f4bc0f5cb3d98aa0173c140	1	21	protocol exact integer and int64 nonnegative range, not width policy
 layer_streaming/deepseek_fp8.py	_block	model-routing	35d853e56736d334bf89d38d	1	12	model/factory/route mapping; shared calls must consume explicit contract
+layer_streaming/deepseek_fp8.py	dequantize_fp8_block_cpu	batch-bound	7cd37080937cf0fed68b704a	1	15	private FP8 block geometry positive integral dimension
 layer_streaming/deepseek_mla.py	_mla_cpu	batch-bound	129d07f056ff65c33f7fd5f8	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/deepseek_mla.py	_mla_cpu	batch-bound	43cb66da9a16fd54d2af5fac	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/deepseek_mla.py	_mla_cpu	model-routing	545602d9995ac33b93c1759c	3	12	model/factory/route mapping; shared calls must consume explicit contract
@@ -200,25 +248,28 @@ layer_streaming/deepseek_routing.py	route_deepseek_cpu	model-routing	545602d9995
 layer_streaming/deepseek_routing.py	route_deepseek_cpu	model-routing	e22cba09924e157055c4ae74	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/deepseek_v2_cpu.py	_run_deepseek_cpu	model-routing	b5255f70ea3b10f753becd78	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/deepseek_v2_cpu.py	_run_deepseek_text_tokens_cpu	batch-bound	eec9d8eb11e4df9b0f744186	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/deepseek_v2_cpu.py	_run_deepseek_text_tokens_cpu	token-page-bound	03a533c347ebbc29a8a5e1a7	1	10	private CPU reference requires nonempty token matrix
 layer_streaming/deepseek_v2_cpu.py	_run_deepseek_text_tokens_cpu	token-page-bound	2b23e47a163107bd78666141	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/deepseek_v2_cpu.py	_run_deepseek_text_tokens_cpu	token-page-bound	c9efbe1285089b0217388d5c	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/deepseek_v2_cpu.py	_run_deepseek_text_tokens_cpu	token-page-bound	e06a320ca0972e4b5b3ec74e	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/deepseek_v2_weights.py	deepseek_v2_lite_weight_shapes	model-routing	9693a42d4acf22aa02f2a3e3	1	13	weight geometry, binding or plan guard; verify renamed physical keys
 layer_streaming/deepseek_v3_weights.py	deepseek_v3_weight_shapes	model-routing	35d853e56736d334bf89d38d	1	13	weight geometry, binding or plan guard; verify renamed physical keys
 layer_streaming/dense_weight_layout.py	lower_dense_layout	batch-bound	86b73355be022859e38abcad	1	13	weight geometry, binding or plan guard; verify renamed physical keys
+layer_streaming/device_domains.py	<module>	device-declaration	6bf1d8feea4d2101c31d52b0	1	03	The central implementation/entry domain table, consumed by AttentionTarget and Dense manifest; does not grant qualification; tests/test_hardcode_hardware_domains.py.
 layer_streaming/engine.py	plan_dense_rank_budget	batch-bound	ea8ca3a38b8995c8bc6a22fc	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/entry_binding.py	<module>	route-table	3f607100bc4d42cae37d7b13	1	12	model/factory/route mapping; shared calls must consume explicit contract
+layer_streaming/expert_parallel.py	_gloo_shape_ok	batch-bound	8e66e4d92c2153759a0f3c8a	1	21	explicit private Gloo payload positive width and existing million-element ceiling checked by all ranks
+layer_streaming/expert_parallel.py	_gloo_shape_ok	batch-bound	d7efb957daf50cf80eeac796	1	21	explicit private Gloo payload positive width and existing million-element ceiling checked by all ranks
 layer_streaming/expert_parallel.py	dispatch_expert_parallel	token-page-bound	b9435326d55584414277822e	1	10	token/page shape or legacy length guard; verify representation and boundary
-layer_streaming/expert_parallel.py	execute_expert_parallel_gloo	batch-bound	6a22c5e2d0820bce09a634c1	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
-layer_streaming/expert_parallel.py	execute_expert_parallel_gloo	batch-bound	eec9d8eb11e4df9b0f744186	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/hardware/compatibility.py	<module>	qualification-source	a16c63ee98cf0df6f6cf13fa	1	05	potentially grants qualification; require independent evidence at actual consuming entry
 layer_streaming/hardware/compatibility.py	CompatibilityResolver.resolve	device-domain	7cb3917d3287b96b27f39407	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/hardware/detector.py	_detect	device-declaration	5969edc2d544993469392863	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/hardware/detector.py	_detect	device-declaration	5b0472a490813f59c34a3cf6	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/hardware/detector.py	fake_hardware_profile	model-routing	382f867e5c2991f9ca6f1d2b	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/hardware/detector.py	fake_hardware_profile	model-routing	69f157c35be5468e57159e5c	1	12	model/factory/route mapping; shared calls must consume explicit contract
+layer_streaming/hardware/registry.py	<module>	device-declaration	e7d5cdddd9d316c4ce1b970e	1	04/15	Explicit historical ABI1 discovery descriptors. They cannot select the current CUTLASS artifact or confer evidence for a new device; test_hardcode_hardware_domains.
 layer_streaming/hardware/registry.py	default_provider_registry	device-declaration	3f7d21427df7434a2c9b35af	1	03	physical architecture, implementation or entry policy; do not expand admission
-layer_streaming/hybrid_state.py	plan_hybrid_state_owners	dispatch-identity	037ccdb23f1c0649ee39508b	1	18	mixed-state model or proof harness; registration and request-state isolation
+layer_streaming/hardware/registry.py	default_provider_registry	qualification-source	52e44c797094f30ae019072a	1	04/15	SM86 past performance label is kept for audit only; operative field is declared and simulation or descriptor substitution cannot confer qualification. test_hardcode_hardware_domains.
 layer_streaming/kv/allocator.py	pages_for_tokens	token-page-bound	4511ccdbded06d23172ad17f	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/kv/allocator.py	pages_for_tokens	token-page-bound	fbcf47c88b2a96b3a558ceec	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/kv/api.py	FixedBatchKVCache._flatten	batch-bound	61bc76930b74bb0c7a582b01	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
@@ -231,6 +282,7 @@ layer_streaming/kv/batch_state.py	_validate_paged_batch_view	batch-bound	7f4f3e0
 layer_streaming/kv/batch_state.py	_validate_paged_batch_view	batch-bound	f93e5c44e054176bd9d58415	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/kv/block_table.py	LogicalBlockTable.__post_init__	token-page-bound	28606d9f3cf789255c09b2c2	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/kv/block_table.py	LogicalBlockTable.__post_init__	token-page-bound	28fd6b278fec5feea4d8462a	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/kv/device_metadata.py	DeviceKVPageMetadata.__post_init__	indirect-token-bound	9f97683e51e88e9732bf4064	1	10	one device per group of view arrays
 layer_streaming/kv/device_metadata.py	DeviceKVPageTable.publish_page	token-page-bound	ee3a1852eddc0b75aeadddf6	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/kv/execution.py	KVExecutionCoordinator._dense_scope_reason	batch-bound	92752e1d57ee1fcd82d8ad87	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/kv/execution.py	KVExecutionCoordinator._dense_scope_reason	token-page-bound	09e2f2a6bc335ac38809234b	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -244,10 +296,12 @@ layer_streaming/kv/execution.py	KVExecutionCoordinator.append	batch-bound	92752e
 layer_streaming/kv/execution.py	KVExecutionCoordinator.attend	batch-bound	329811f87a65e081737d0e81	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/kv/execution.py	KVExecutionCoordinator.attend	batch-bound	92752e1d57ee1fcd82d8ad87	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/kv/execution.py	KVExecutionCoordinator.attend	token-page-bound	3ce70c78a4fe6668598b75bd	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/kv/kernel_backend.py	TorchPagedKVKernelBackend.capability	qualification-source	532922f600b152f1e22d7c7f	1	05	Torch paged KV writer declares its own component-level reference identity. KV and whole-model release qualification are distinct; actual loaded runtime must be independently verified.
 layer_streaming/kv/ownership.py	OwnershipManager.begin_append	token-page-bound	681fa906863fa1ae33847497	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/kv/ownership.py	OwnershipManager.ensure_mutable_tail	token-page-bound	650e5c258b33af7d2567604f	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/kv/ownership.py	OwnershipManager.rollback	token-page-bound	586bc8859cbac9d55eb53489	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/kv/page_pool.py	KVPagePoolV1.compute_token_state	token-page-bound	524d9745c09f92bc1a76f497	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/kv/page_view.py	SelectedPageView.__post_init__	indirect-token-bound	1217ec9a9318f181f12135d4	1	10	device identity of page views
 layer_streaming/kv/page_view.py	SelectedPageView.resolve_entries	batch-bound	8b0a7749e76efafa8b29beac	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/kv/ragged_api.py	RaggedBatchKVCache.append_only	token-page-bound	91431898f4c5d1c272f0712c	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/kv/ragged_api.py	RaggedBatchKVCache.attend	token-page-bound	b195ec861193155a44987091	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -255,10 +309,10 @@ layer_streaming/kv/ragged_api.py	RaggedBatchKVCache.set_work_item	token-page-bou
 layer_streaming/kv/request_table.py	RequestTable.create	token-page-bound	f34eb5317d771a334c2c38cc	1	20	sparse selection algorithm/eligibility; scope one strategy
 layer_streaming/kv/reuse/prefix_index.py	InMemoryPrefixIndex.__init__	token-page-bound	28fd6b278fec5feea4d8462a	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/kv/runtime.py	PagedKVRuntime.__init__	token-page-bound	28fd6b278fec5feea4d8462a	1	17	resource capacity/lifecycle boundaries; verify exact boundary by scope
-layer_streaming/kv/runtime.py	PagedKVRuntime.commit_speculative	token-page-bound	bd9077dabffd30f72780ba8f	1	17	resource capacity/lifecycle boundaries; verify exact boundary by scope
 layer_streaming/kv/runtime.py	PagedKVRuntime.create_request	batch-bound	d8ce2a674a06224e0017b341	1	17	resource capacity/lifecycle boundaries; verify exact boundary by scope
 layer_streaming/kv/runtime.py	PagedKVRuntime.create_request	token-page-bound	4eefb46d698acd6a02f1b190	1	17	resource capacity/lifecycle boundaries; verify exact boundary by scope
 layer_streaming/kv/selection/quest_cpu.py	QuestCPUIndex.rollback	token-page-bound	18a5202e2c18320895da68b8	1	20	sparse selection algorithm/eligibility; scope one strategy
+layer_streaming/kv/selection/quest_flat.py	QuestFlatSelection._check_rows	batch-bound	412df1bffed17c6b20d00387	1	20	query rows must match canonical BatchView independent of batch width
 layer_streaming/kv/selection/quest_flat.py	QuestFlatSelection._select_tensorized	batch-bound	92752e1d57ee1fcd82d8ad87	1	20	sparse selection algorithm/eligibility; scope one strategy
 layer_streaming/kv/selection/quest_flat.py	QuestFlatSelection._select_tensorized	batch-bound	bb9467cbbac7796c1c482c4e	1	20	sparse selection algorithm/eligibility; scope one strategy
 layer_streaming/kv/selection/quest_flat.py	QuestFlatSelection._select_tensorized	batch-bound	cfc931cebe606a7a9f96db32	1	20	sparse selection algorithm/eligibility; scope one strategy
@@ -280,12 +334,19 @@ layer_streaming/kv/stores/hot_cache.py	GPUHotKVCache.compute_token_state	token-p
 layer_streaming/kv/stores/hot_cache.py	GPUHotKVCache.compute_token_state	token-page-bound	52b21420e4ba50e3da1b3d27	1	19	residency policy; owner/page lifecycle is not qualification
 layer_streaming/kv/stores/hot_cache.py	GPUHotKVCache.copy_page	token-page-bound	ee3a1852eddc0b75aeadddf6	1	19	residency policy; owner/page lifecycle is not qualification
 layer_streaming/kv/stores/pinned_cpu.py	PinnedCPUKVStore.commit_write	token-page-bound	ee3a1852eddc0b75aeadddf6	1	10	token/page shape or legacy length guard; verify representation and boundary
-layer_streaming/kv/stores/tensor_migration.py	PinnedCPUTensorMigration.register_gpu_authority	token-page-bound	9999c8ce5c787a8fe3602cb4	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/kv/stores/tensor_migration.py	PinnedCPUTensorMigration.register_gpu_authority	token-page-bound	e0c3da7e4f297891986a1bcc	1	16	valid token prefix must fit page and descriptor; checked before authority publication
 layer_streaming/kv_policy.py	KVPolicy.__post_init__	token-page-bound	28fd6b278fec5feea4d8462a	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/legacy_batch_recipes.py	llama_legacy_recipe	model-routing	501983b9e599fc31d9e83d7f	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/legacy_batch_recipes.py	llama_legacy_recipe	model-routing	9702262b35da15d8f6b03f86	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
 layer_streaming/legacy_batch_recipes.py	llama_legacy_recipe	route-table	02a5147a3fb88f4114b72318	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
+layer_streaming/legacy_batch_recipes.py	olmoe_0924_legacy_recipe	model-routing	7d74b8ee3d94e0d33b2dbc05	1	12	archived 0924 model geometry and family equality moved into explicit legacy recipe only
+layer_streaming/legacy_batch_recipes.py	olmoe_0924_legacy_recipe	model-routing	933f6f5969f97fee3b862971	1	12	archived 0924 model geometry and family equality moved into explicit legacy recipe only
+layer_streaming/legacy_batch_recipes.py	olmoe_0924_legacy_recipe	token-page-bound	470d59470407eb02cdeeed25	1	12	archived 0924 model geometry and family equality moved into explicit legacy recipe only
 layer_streaming/legacy_batch_recipes.py	qwen3_legacy_recipe	model-routing	df20a96408997ccb1a3a81bc	1	07	legacy named recipe; verify no dependence from shared executor, keep old format
+layer_streaming/legacy_schedule_capability.py	<module>	route-table	abacbad884b2e60551dd2937	1	7	explicit old provider identities, moved unchanged; ordinary schedule never calls fixed recipe
+layer_streaming/legacy_schedule_capability.py	check_fixed_executor	batch-bound	4bfe5a70869a739d8dab3581	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
+layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	provider-route	297c33199695583b943f6229	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
+layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	provider-route	7fa7c3e0a414aa1bc611632f	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
 layer_streaming/llama31.py	Llama31DecodeExecutor.__init__	batch-bound	a80e0db9b7647712ee42dac1	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/llama31.py	Llama31DecodeExecutor._attention_output	token-page-bound	2c7e2486a489135168b5091c	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/llama31.py	Llama31DecodeExecutor._attention_output	token-page-bound	7c5d5ac05aede57fff62e68d	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -297,11 +358,16 @@ layer_streaming/llama31.py	Llama31DecodeExecutor.begin	batch-bound	5a75c9704d98a
 layer_streaming/llama31.py	Llama31DecodeExecutor.begin	batch-bound	b5a929dd4c36e100383d1acf	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/memory.py	MemoryPlanner.estimate	batch-bound	124350ba768543c3db9262d6	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/mixed_runtime.py	MixedDtypeRuntime._work_for_state	token-page-bound	10d33daede1d0024b279f3f0	1	17	resource capacity/lifecycle boundaries; verify exact boundary by scope
+layer_streaming/model_config.py	load_local_model_config	indirect-model-routing	a5f9489e2cb7c27669d76c01	1	12	loader labels are selected from resolved family contract
+layer_streaming/model_config.py	load_local_model_config	indirect-model-routing	e3f9bad23b199a90ab414751	1	12	loader labels are selected from resolved family contract
 layer_streaming/model_config.py	load_local_model_config	model-routing	941991cebeb422b1653497ee	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/model_config.py	require_dense_executor	model-routing	ef0caa2b651fb709c6bd8cf4	1	12	model/factory/route mapping; shared calls must consume explicit contract
+layer_streaming/model_families.py	<module>	route-table	20ac5d47d7bdbff7905664ed	1	12	Explicit Qwen single_dense legacy service binding; serve entry dereferences registered factory, not a model-name test on the shared phased path. Wrong assembly refused; tests/test_manifest_model_mapping.py.
 layer_streaming/model_families.py	<module>	route-table	4f8608cf0cc776b974b2178e	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/model_families.py	<module>	route-table	52c85e37102b51b767ed5e30	1	12	model/factory/route mapping; shared calls must consume explicit contract
+layer_streaming/model_families.py	<module>	route-table	52f208606dd6fb1255a7911f	1	12	declared registered family capabilities including explicit hybrid state ownership; no model branch in scheduler
 layer_streaming/model_families.py	<module>	route-table	568a869a8a0d84c96999bc68	1	12	model/factory/route mapping; shared calls must consume explicit contract
+layer_streaming/model_families.py	<module>	route-table	bbe9be9b9846724fc1001021	1	12	Explicit OLMoE single_expert assembly for router/expert semantics; shared service resolves the trusted family declaration and ignores checkpoint-provided callables. tests/test_olmoe_service_batch.py.
 layer_streaming/model_families.py	<module>	route-table	bec208de2b1ffa472ff98e23	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/model_families.py	<module>	route-table	d4279fd3b3c5626806cf1954	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/model_families.py	qwen4_wrapper	model-routing	b09f49ddf4833b987c36b69c	1	12	model/factory/route mapping; shared calls must consume explicit contract
@@ -309,12 +375,10 @@ layer_streaming/model_registry.py	ModelSpec.layers	batch-bound	9a0b7d3dac0c8e04c
 layer_streaming/moe/__init__.py	<module>	route-table	7a4db3945f6110b5242225f9	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/moe/adapters.py	OlmoeModelAdapter.build_geometry	model-routing	3795dbbabec6d186e45777fb	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/moe/adapters.py	OlmoeModelAdapter.build_geometry	model-routing	a535a4ed473b5ba45d4b7eda	1	12	model/factory/route mapping; shared calls must consume explicit contract
-layer_streaming/moe/adapters.py	OlmoeModelAdapter.declare_phased_batch_model	model-routing	7d74b8ee3d94e0d33b2dbc05	1	12	model/factory/route mapping; shared calls must consume explicit contract
-layer_streaming/moe/adapters.py	OlmoeModelAdapter.declare_phased_batch_model	model-routing	933f6f5969f97fee3b862971	1	12	model/factory/route mapping; shared calls must consume explicit contract
-layer_streaming/moe/adapters.py	OlmoeModelAdapter.declare_phased_batch_model	token-page-bound	470d59470407eb02cdeeed25	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/moe/adapters.py	OlmoeModelAdapter.declare_research_batch_model	batch-bound	976fec646007263caa59101e	1	12	positive model geometry, role declarations; not checkpoint-specific value
+layer_streaming/moe/adapters.py	OlmoeModelAdapter.declare_research_batch_model	token-page-bound	c0b2a6290531440e2dc46cfb	1	18	expert topk positive and <= actual number of experts
 layer_streaming/moe/adapters.py	Qwen3MoeModelAdapter.build_geometry	model-routing	482f377d4f6263831987c08b	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/moe/adapters.py	Qwen3MoeModelAdapter.build_geometry	model-routing	61047edfb2f4bbe40e4589e7	1	12	model/factory/route mapping; shared calls must consume explicit contract
-layer_streaming/moe/adapters.py	moe_adapter_for_config	dispatch-identity	b2952f79ce9be5dd4fe2e279	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/moe/cpu_eager_reference.py	TinyCPUEagerReference._execute	batch-bound	fd814f05be0664821b4fd688	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/moe/cpu_eager_reference.py	TinyCPUEagerReference._execute	token-page-bound	1df869fad05e3d285b3a4adc	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/moe/dispatch.py	ExpertDispatcher.__init__	batch-bound	9568159ab4d8b94391712523	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
@@ -331,12 +395,11 @@ layer_streaming/moe/research.py	TinyQwen3MoeReference.__init__	token-page-bound	
 layer_streaming/moe/research.py	TinyQwen3MoeReference.step	batch-bound	6a9c6a47ac3afa2705c8477f	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/moe/research.py	TinyQwen3MoeReference.step	batch-bound	d49542a026009a93998cb46c	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/moe/research_b1.py	prepare	token-page-bound	46518668e271c9b781c3f175	1	10	token/page shape or legacy length guard; verify representation and boundary
-layer_streaming/numerical_contracts/kv_v2.py	evaluate_model_quality	token-page-bound	74d74031160d85d094198cea	1	10	token/page shape or legacy length guard; verify representation and boundary
-layer_streaming/numerical_contracts/kv_v2.py	evaluate_model_quality	token-page-bound	cd94a41f8baf7ea62ced8301	1	10	token/page shape or legacy length guard; verify representation and boundary
-layer_streaming/numerical_contracts/kv_v2.py	evaluate_production_stability	provider-route	9623989cc27721fd83bd89f3	1	05	provider identity or route compatibility; selection must not imply approval
-layer_streaming/numerical_contracts/kv_v2.py	evaluate_production_stability	token-page-bound	0e0aeebca4d3dc9216812255	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/numerical_contracts/kv_v2.py	evaluate_model_quality	model-routing	518fc4ad703c6bc6d22c23d7	1	23	evidence is admissible only for identical contract hardware; not execution route
+layer_streaming/numerical_contracts/kv_v2.py	matching_performance_rows	model-routing	6daaa502c6210f04ec466cdd	1	23	evidence is admissible only for identical contract hardware; not execution route
 layer_streaming/numerical_contracts/registry.py	default_numerical_contract_registry	device-declaration	082fafa8cc5a782abde3a2c1	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/numerical_contracts/registry.py	default_numerical_contract_registry	device-declaration	51ec5b80c4ace7723429e31b	1	03	physical architecture, implementation or entry policy; do not expand admission
+layer_streaming/numerical_contracts/registry.py	default_numerical_contract_registry	qualification-source	b53bc4eda5e90f7e944f9809	1	5	historical golden status separated from current declared qualification
 layer_streaming/parallel_topology.py	PipelineStepCoordinator.__init__	batch-bound	950c1f46fb1e85a444203bb1	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/parallel_topology.py	PipelineStepCoordinator.submit	batch-bound	8247c148d2d04f2d205d5e5b	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/parallel_topology.py	PipelineStepCoordinator.submit	batch-bound	f01f38496fce545043e19f29	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
@@ -346,18 +409,26 @@ layer_streaming/pipeline_batch.py	run_two_rank_gloo_batch	batch-bound	680503d244
 layer_streaming/pipeline_batch.py	run_two_rank_gloo_batch	batch-bound	b1808bf3ca991770193b599f	1	21	topology/state handoff or witness; require actual rank contract
 layer_streaming/pipeline_batch.py	run_two_rank_gloo_ragged_work_item	batch-bound	edd69386eb8728c37b980fae	1	21	topology/state handoff or witness; require actual rank contract
 layer_streaming/pipeline_batch_runtime.py	GlooPPBatchRuntime.__init__	token-page-bound	1d51b77d675ab5c12dc35fed	1	21	topology/state handoff or witness; require actual rank contract
+layer_streaming/pipeline_n_runtime.py	PipelineBatchRuntime	qualification-source	8b407f6a23f746e7bbb608bc	1	21	A remote admission receipt is mandatory, not a declaration that an inference result passed. BatchScheduler calls and validates the PP receipt before release/reuse; test_hc_cross_state checks stale epoch, rollback quarantine and worker cleanup.
 layer_streaming/pipeline_n_runtime.py	PipelineBatchRuntime.__init__	token-page-bound	1d51b77d675ab5c12dc35fed	1	21	topology/state handoff or witness; require actual rank contract
 layer_streaming/pipeline_n_runtime.py	PipelineBatchRuntime.run_batch_work_item	batch-bound	edd69386eb8728c37b980fae	1	21	topology/state handoff or witness; require actual rank contract
 layer_streaming/pipeline_n_runtime.py	PipelineBatchRuntime.run_batch_work_item	token-page-bound	9eb09df31b1d98a41c14ea6f	1	21	topology/state handoff or witness; require actual rank contract
 layer_streaming/plugin_builtins.py	LlamaAdapterPlugin	route-table	bbe1998e4be86b7ace849d45	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/providers/cutlass/_build/libcascade_cutlass_sm86.so.metadata.json	<text>	text-reference	2e846e9061a42378849e13ee	1	15	ABI, scale/layout or compiled target; loaded-object proof required
+layer_streaming/providers/cutlass/artifact.py	<module>	device-declaration	35f7a73fb22930affef593ea	1	15	Single immutable legacy SM86 filename default for build/provider; actual selected artifact must match SASS/target and binary identity before dlopen. tests/test_cutlass_artifact_selection.py.
+layer_streaming/providers/cutlass/artifact.py	target_library	indirect-device-domain	9915d2a27f514f9105e3f8be	1	15	Target-specific filename validates against the centralized CUTLASS build domain; not an entry-wide SM list or numerical qualification. tests/test_cutlass_artifact_selection.py.
+layer_streaming/providers/cutlass/artifact.py	verify	indirect-device-domain	ccece910bef600452fde3223	1	15	binary compile targets, not runtime release qualification
 layer_streaming/providers/cutlass/binding.h	<text>	text-reference	998fbe6a3f1d028a4b4b21ff	1	15	ABI, scale/layout or compiled target; loaded-object proof required
 layer_streaming/providers/cutlass/build.py	main	route-table	c39986936868d408179dbde2	1	15	ABI, scale/layout or compiled target; loaded-object proof required
 layer_streaming/providers/cutlass/kernels.cu	<text>	text-reference	61f3d75c6a5be4f01335a7a0	1	15	ABI, scale/layout or compiled target; loaded-object proof required
-layer_streaming/providers/cutlass/provider.py	CutlassW8A16Provider.execute	batch-bound	67e30067969ba4887ccd9707	1	15	ABI, scale/layout or compiled target; loaded-object proof required
+layer_streaming/providers/cutlass/provider.py	CutlassW8A16Provider._shape_rejection	batch-bound	0f938daaa2c8d606842c6156	1	15	positive GEMM dimensions and signed 32bit launch/block count ABI
+layer_streaming/providers/cutlass/provider.py	CutlassW8A16Provider._shape_rejection	batch-bound	7a6c75e59f9438727877141c	1	15	positive GEMM dimensions and signed 32bit launch/block count ABI
 layer_streaming/providers/cutlass/provider.py	CutlassW8A16Provider.execute	device-domain	88a0fe8688c78a8d9669d724	1	15	ABI, scale/layout or compiled target; loaded-object proof required
-layer_streaming/providers/generic_cuda/lm_head.py	DeterministicCUDALMHead.execute	token-page-bound	cd0f09bff6e83c25adbb3d85	1	10	token/page shape or legacy length guard; verify representation and boundary
-layer_streaming/providers/generic_cuda/paged_attention.py	GenericCUDAPagedAttentionBackend.decode	batch-bound	a9a1227158bcc2f13f59b291	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/providers/generic_cuda/lm_head.py	DeterministicCUDALMHead.execute	token-page-bound	d6c85818c77de2482db17bda	1	10	65535 grid.y per-call limit only; fail before CUDA leaf
+layer_streaming/providers/generic_cuda/nvrtc.py	CUDAKernelModule._check_owner	token-page-bound	5a901519b43cc3bd13a98379	1	06	Context-owner identity check before module use or release; tuple index 1 selects the owner device, not token range; tests/test_hardcode_hardware_domains.py.
+layer_streaming/providers/generic_cuda/paged_attention.py	GenericCUDAPagedAttentionBackend.decode	batch-bound	0bb93501e7cbaedfbddee3ff	1	11	Q1 each request and canonical packed offsets; no max batch width restriction
+layer_streaming/providers/generic_cuda/paged_attention.py	GenericCUDAPagedAttentionBackend.decode	batch-bound	27740451bbaa8d71f4358c0f	1	11	Q1 each request and canonical packed offsets; no max batch width restriction
+layer_streaming/providers/generic_cuda/paged_attention.py	GenericCUDAPagedAttentionBackend.decode	batch-bound	788b0572413119562f80cb93	1	11	Q1 each request and canonical packed offsets; no max batch width restriction
 layer_streaming/providers/sm80/paged_attention.py	SM80PagedAttentionBackend	device-declaration	19fd2bcf766811609c86285b	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/providers/sm80/paged_attention.py	SM80PagedAttentionBackend	device-declaration	e2d9b2d36e331dc75459badb	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/providers/sm80/paged_attention.py	SM80PagedKVKernelBackend	device-declaration	e2d9b2d36e331dc75459badb	1	03	physical architecture, implementation or entry policy; do not expand admission
@@ -372,17 +443,21 @@ layer_streaming/providers/sm90/paged_attention.py	SM90PagedAttentionBackend	devi
 layer_streaming/providers/sm90/paged_attention.py	SM90PagedKVKernelBackend	device-declaration	c08f7e91eb5006f076e0ef63	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/qualification.py	BoundProfile.check	token-page-bound	92d7acd5ae5d9f32672af530	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/qualification.py	ExecutionIdentity.__post_init__	batch-bound	2b718e4c6d6f96967a73729b	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/qualification_status.py	QualificationStatus	qualification-source	0df7f9a275f284e55246bb38	1	04	QualificationStatus enumerates labels; assigning the Enum constant is not a call that qualifies a model. Positive evidence is checked at a distinct issuance/admission boundary.
+layer_streaming/qualification_status.py	QualificationStatus	qualification-source	134b71f4a8d24a21d8a24359	1	04	QualificationStatus enumerates labels; assigning the Enum constant is not a call that qualifies a model. Positive evidence is checked at a distinct issuance/admission boundary.
 layer_streaming/qualification_status.py	QualificationStatus	qualification-source	953871e019fac2eebb99a91b	1	05	potentially grants qualification; require independent evidence at actual consuming entry
 layer_streaming/qwen3.py	Qwen3DecodeExecutor.__init__	model-routing	8c0cfae1260555a0a554e9ad	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/qwen3.py	Qwen3ModelAdapter.build_geometry	model-routing	8000c17d487bcbe95cceaa93	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/qwen35_decoder_cpu.py	decoder_block_cpu	batch-bound	4ffce69191a9624342752bb1	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/qwen35_delta.py	causal_depthwise_conv_cpu	token-page-bound	f562e7d56136554a7305043f	1	10	token/page shape or legacy length guard; verify representation and boundary
-layer_streaming/qwen35_delta.py	gated_delta_layer_cpu	batch-bound	9355ba5c9f71e62805dd76a0	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/qwen35_delta.py	gated_delta_layer_cpu	batch-bound	7cd37080937cf0fed68b704a	1	18	nonempty private CPU recurrent state geometry
 layer_streaming/qwen35_moe_cpu.py	qwen35_packed_moe_cpu	batch-bound	4e4c587c5825cbfa6fd81834	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/qwen35_moe_cpu.py	qwen35_packed_moe_cpu	batch-bound	4ffce69191a9624342752bb1	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+layer_streaming/qwen35_moe_cpu.py	qwen35_packed_moe_cpu	batch-bound	7394cf7b2a03821b6baac89c	1	18	positive shared expert projection width, private CPU semantic check
 layer_streaming/qwen35_moe_cpu.py	qwen35_packed_moe_cpu	batch-bound	c552f1538c4d3dfc88737654	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/qwen35_moe_cpu.py	qwen35_packed_moe_cpu	batch-bound	f702dafdde0312718885daf8	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/qwen35_moe_cpu.py	qwen35_packed_moe_cpu	token-page-bound	86fa0d7c4f7e045a6af1f5a6	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/qwen35_text_cpu.py	run_qwen35_text_tokens_cpu	token-page-bound	03a533c347ebbc29a8a5e1a7	1	10	nonempty private CPU token matrix
 layer_streaming/qwen35_text_cpu.py	run_qwen35_text_tokens_cpu	token-page-bound	2b23e47a163107bd78666141	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/qwen35_text_cpu.py	run_qwen35_text_tokens_cpu	token-page-bound	c9efbe1285089b0217388d5c	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/qwen35_text_cpu.py	run_qwen35_text_tokens_cpu	token-page-bound	e06a320ca0972e4b5b3ec74e	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -443,6 +518,7 @@ layer_streaming/reference_server.py	ReferenceEngine.__init__	token-page-bound	9f
 layer_streaming/reference_server.py	ReferenceEngine.complete	token-page-bound	f400cd0467a8b3ba433e0a0d	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/reference_server.py	make_server.Handler.do_POST	token-page-bound	c0d47dbe5b9f2037e749d9e8	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/reference_server.py	make_server.Handler.do_POST	token-page-bound	ea55d74c8071ba5288c446f8	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/research_entry.py	<module>	route-table	fd394df2a8c8aa66f0fbb40c	1	18	Explicit trusted private task/factory and versioned state ABI registry; BackendPlan checks budget object and source identity, Mixed resources reject mismatched kind/unit; test_hc_hybrid_budget. Not a public model admission or GPU result.
 layer_streaming/research_entry.py	PrivateProtocol.select	batch-bound	127c0f39dd9bb66ecf12c560	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/research_entry.py	PrivateProtocol.select	batch-bound	eec9d8eb11e4df9b0f744186	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/resource_accounting.py	RankEnvelope.__post_init__	token-page-bound	5ad63fb87f24dfff0eee1bdc	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -455,6 +531,7 @@ layer_streaming/service.py	StreamingBatchService._pump_once	token-page-bound	ca7
 layer_streaming/service.py	make_http_server.Handler.do_POST	token-page-bound	c0d47dbe5b9f2037e749d9e8	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/timing.py	RequestTiming.as_dict	token-page-bound	196c75c25ed1b2117a6604ae	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/timing.py	RequestTiming.end	token-page-bound	e615063842c6a4b61c9e4939	1	10	token/page shape or legacy length guard; verify representation and boundary
+layer_streaming/transfer_compare.py	check_dense_sharing	indirect-row-count	40ac56254d7bf741bcd58fe2	1	16	Evidence comparison requires two distinct owners before claiming shared transfers; not a runtime admission cap.
 providers/cascade_provider_w8a16_sm86/cascade_provider/build_metadata.json	<text>	text-reference	b1e1cd2b015db063bd38130f	1	01	text/ABI/entry reference; examine consuming command, not evidence of qualification
 providers/cascade_provider_w8a16_sm86/cascade_provider/capability.json	<text>	text-reference	ab4759bfaadf162b31c1c08e	1	01	text/ABI/entry reference; examine consuming command, not evidence of qualification
 providers/cascade_provider_w8a16_sm86/cascade_provider/provider.py	Sm86W8A16Plugin	device-declaration	530a02270528181be81f2619	1	03	physical architecture, implementation or entry policy; do not expand admission
@@ -492,6 +569,7 @@ tools/a4_operator_capture.py	validate	token-page-bound	c08948a15ec636bc48069646	
 tools/a4_operator_capture.py	validate	token-page-bound	f2ddba907b066ad41624865e	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/a4_operator_fixture.py	physical_check	batch-bound	d2d1e93a7509624fc7e82cf6	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 tools/a4_operator_fixture.py	run_case	batch-bound	47e6edc0ff9f38d0ccc524a6	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+tools/accept_checkpoint.py	default_ids	indirect-token-bound	ba996d894c13b98dc2025ebf	1	13	valid BOS inside vocabulary range
 tools/accept_checkpoint.py	main	token-page-bound	db8ca75b8c46b6d8034318f9	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/accept_checkpoint.py	parse_args	device-declaration	fdf974d5ce5cf0c48e7bdd48	1	03	physical architecture, implementation or entry policy; do not expand admission
 tools/acceptance_matrix_v1.py	add_live_case	batch-bound	50769089f77402615ed7d3b8	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
@@ -517,6 +595,7 @@ tools/audit_rgkv_hot_path.py	<module>	route-table	de67cebd3496d60cdcc4e9ee	1	20	
 tools/audit_rgkv_hot_path.py	_scope_result	provider-route	9366d1107c32ef02daf07b1a	1	20	sparse selection algorithm/eligibility; scope one strategy
 tools/b4_capture.py	verify_source_rows	batch-bound	a4a468d9a6e485742137fe13	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 tools/benchmark.py	_physical_gpu_conditions	batch-bound	83a859248008bfd2a747d190	1	24	measurement scope or comparison identity, not a shared planner limit
+tools/benchmark_kv_real8b_modes.py	make_prompt	indirect-token-bound	7b18225fefa716f4c8fbf0d6	1	24	benchmark-specific BOS default
 tools/benchmark_kv_real8b_modes.py	parse_args	device-declaration	ed7f14eb053a0639d6bd2533	1	24	measurement scope or comparison identity, not a shared planner limit
 tools/benchmark_kv_v1.py	main	provider-route	3438f22242d396f1433b57e9	1	24	measurement scope or comparison identity, not a shared planner limit
 tools/benchmark_kv_v1.py	main	provider-route	4d35c00cb83375829e8fa8a3	1	24	measurement scope or comparison identity, not a shared planner limit
@@ -560,6 +639,9 @@ tools/compare_weight_transfers.py	capture	batch-bound	d5c4222092651f19188f0ea4	1
 tools/compare_weight_transfers.py	capture.run	token-page-bound	9f0f1bcb8eedd95ae9374e89	1	13	weight geometry, binding or plan guard; verify renamed physical keys
 tools/compare_weight_transfers.py	main	token-page-bound	08c834c9a0d0590154c1db74	1	13	weight geometry, binding or plan guard; verify renamed physical keys
 tools/d1_http_clients.py	main	batch-bound	969f5c114303be2a38ea9d11	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+tools/d2_reference_execution.py	compare_reference_rows	token-page-bound	18d59fc1291825a044f86dfc	1	22	Teacher-forced vs free-generation input trajectory must match prompt and proper continuation; otherwise the two reference arms are incomparable.
+tools/d2_reference_execution.py	compare_reference_rows	token-page-bound	1dbc5d336b2986778070b13c	1	22	Calibration requires full prompt/continuation and all target rows; token cardinality includes initial step. Missing rows reject, length not a capability claim.
+tools/d2_reference_execution.py	compare_reference_rows	token-page-bound	9363445e7f95cf1b533ea1b2	1	22	Calibration checks stored greedy tokens against independent full logits argmax at the actual prompt boundary; this evaluates the captured reference, not a runtime upper bound.
 tools/d3_capture.py	burst.receipt	batch-bound	28fd8600aff38e7811833d69	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 tools/d3_capture.py	burst.receipt	batch-bound	7413bafcc66c6e56c61c5dfe	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 tools/d3_capture.py	burst.receipt	batch-bound	d93f62f16a797e433e1b77d6	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
@@ -570,8 +652,10 @@ tools/d3_score.py	bind_work	batch-bound	362c0ed1ad92e905a674f55b	1	24	measuremen
 tools/d3_score.py	bind_work	batch-bound	976fec646007263caa59101e	2	24	measurement scope or comparison identity, not a shared planner limit
 tools/d3_score.py	bind_work	token-page-bound	fd9d145749764555bf7c3c7d	1	24	measurement scope or comparison identity, not a shared planner limit
 tools/d3_score.py	card_source_identity	device-domain	9f95d758700ee151f09aef60	1	24	measurement scope or comparison identity, not a shared planner limit
+tools/d3_score.py	inspect_diag	batch-bound	09c2ab0e2c77e1506f57d47e	1	24	Three coordinates are a GEMM M,N,K observation row, not a three-request size limit. Compare real shape evidence, not self-reported scheduler width.
 tools/d3_score.py	inspect_diag	batch-bound	24b75cca503a2ca34f93823f	1	24	measurement scope or comparison identity, not a shared planner limit
 tools/d3_score.py	inspect_diag	batch-bound	2be26855bdec8dc4c630eb5a	1	24	measurement scope or comparison identity, not a shared planner limit
+tools/d3_score.py	inspect_diag	batch-bound	3521611cbc4b90419210c4dd	1	24	Compare measured physical widths against the per-layer backend receipt on each work item; do not count serial replay as one fused batch. test_d3_score (see exact leads).
 tools/d3_score.py	inspect_diag	batch-bound	417a4defb7b404db3329ea3b	1	24	measurement scope or comparison identity, not a shared planner limit
 tools/d3_score.py	inspect_diag	batch-bound	5a1f2b3f06607b1d1ee38285	2	24	measurement scope or comparison identity, not a shared planner limit
 tools/d3_score.py	inspect_diag	batch-bound	6a3135a8b6775ee8a5229edf	1	24	measurement scope or comparison identity, not a shared planner limit
@@ -597,6 +681,9 @@ tools/d3_score.py	validate_trial	batch-bound	7fba4a93f1779fa066fb2de7	1	24	measu
 tools/dense_pp_hf_fixture.py	main	model-routing	434c268971b311bf8645c968	1	21	topology/state handoff or witness; require actual rank contract
 tools/dense_pp_hf_fixture.py	main	route-table	c75d58d03913a5b7ce275841	1	21	topology/state handoff or witness; require actual rank contract
 tools/diagnose_fused_reference.py	main	route-table	2cf31f1fab51e732b9a9a091	1	12	model/factory/route mapping; shared calls must consume explicit contract
+tools/generic_d2_panel.py	_combine	batch-bound	1a3ac4f8bd396c70f89fe167	1	26	Frozen practical Top1 >=99% on Generic independent real HF arm, separately from ordered Top10/strict numeric results. Do not relax as a routing condition.
+tools/generic_d2_panel.py	_combine	batch-bound	976fec646007263caa59101e	1	26	Nonempty scored panel denominator. No Generic acceptance may be inferred if source observations are absent.
+tools/generic_d2_panel.py	_combine	batch-bound	eff5e5d4b243856896ed45a1	1	26	Frozen practical Top5 overlap >=98% of five per position; score only the bound Generic observations, not Native results.
 tools/generic_decode_route.py	<module>	route-table	910cce105a4c13650eae627e	1	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/generic_decode_route.py	GenericDecodeWitness._dispatch	provider-route	3638bd6b555355984a9c4ce8	1	05	provider identity or route compatibility; selection must not imply approval
 tools/generic_decode_route.py	_route_ok	provider-route	cac175bfb1d5453c254b327a	1	05	provider identity or route compatibility; selection must not imply approval
@@ -618,6 +705,7 @@ tools/kv_validation_cases.py	run_index_suite	token-page-bound	48b0e563717644f16c
 tools/kv_validation_cases.py	run_index_suite	token-page-bound	6f7877439de51bf920fd25e8	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/kv_validation_cases.py	run_index_suite	token-page-bound	beda6d8f185625575790536c	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/kv_validation_cases.py	run_index_suite	token-page-bound	e179de70471315b511c76fea	1	10	token/page shape or legacy length guard; verify representation and boundary
+tools/kv_validation_cases.py	run_phase_a2_b1_suite	named-width-implementation	09b27c23f704771bef9368e4	1	07	B1 qualification case name, not runtime execution.
 tools/kv_validation_cases.py	run_routing_suite	provider-route	cb3e50ea75211a60e74276f7	1	05	provider identity or route compatibility; selection must not imply approval
 tools/kv_validation_cases.py	run_sharing_suite	token-page-bound	6e8540bf50085fc4b668ea9a	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/kv_validation_cases.py	run_sharing_suite	token-page-bound	89de513834c423c38cf0e04f	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -639,6 +727,7 @@ tools/native_varlen_evidence.py	check_call_ledger	batch-bound	d93f62f16a797e433e
 tools/native_varlen_evidence.py	check_call_ledger	batch-bound	f7bda4bf5efeabfc03575c38	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 tools/native_varlen_evidence.py	compare_capture	token-page-bound	5122407d26fc3b96c16e352f	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/native_varlen_http_capture.py	capture.listening.work	batch-bound	b773b208aa9a2d60e2be2db5	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+tools/over_vram_qualification.py	weight_inventory	batch-bound	2c94f0aed2a07fd546988194	1	22/24	Safetensors serialized header length bounded by actual file length and 100 MB format cap before counting real BF16 payload. Unrelated to batch width despite rule heuristic.
 tools/plan_kv_exclusive_qualification.py	main	qualification-source	dca548f62376b6e59158f1aa	1	05	potentially grants qualification; require independent evidence at actual consuming entry
 tools/plan_metadata.py	main	route-table	9527f5726f4d2926150609e2	1	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/pr6a_attention_reference.py	logits_gate	batch-bound	391ce84144a50df1a4a5a3f8	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
@@ -670,6 +759,9 @@ tools/qualify_dense_pp_cpu.py	main	route-table	c75d58d03913a5b7ce275841	1	21	top
 tools/qualify_gather_sdpa_prefill.py	build_summary	route-table	c7fe9b393796ef2fd08cfa96	1	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/qualify_gather_sdpa_prefill.py	run	qualification-source	282c667aff1cdebec37d2629	1	05	potentially grants qualification; require independent evidence at actual consuming entry
 tools/qualify_gather_sdpa_prefill.py	run	qualification-source	57f030de602c08f23ac68309	1	05	potentially grants qualification; require independent evidence at actual consuming entry
+tools/qualify_gather_sdpa_prefill.py	run_cuda_case	indirect-provider	62f7e6fa13032fc653c15035	1	23	fixed Gather operator probe and selected route identities
+tools/qualify_gather_sdpa_prefill.py	run_cuda_case	indirect-provider	6a75ff44aaa1664ca55870e2	1	23	fixed Gather operator probe and selected route identities
+tools/qualify_gather_sdpa_prefill.py	run_logic_case	indirect-provider	8cd2d195033d95cd6227635d	1	23	fixed Gather operator probe and selected route identities
 tools/qualify_generic_decode.py	<module>	route-table	3acd1cbdef7469806445988e	1	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/qualify_generic_decode.py	<module>	route-table	4c1e59f8b3583a0d74b55203	1	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/qualify_generic_decode.py	<module>	route-table	ce181af0a5bf17a841c1077d	1	12	model/factory/route mapping; shared calls must consume explicit contract
@@ -678,7 +770,9 @@ tools/qualify_generic_decode.py	<module>	route-table	f3b58f497215b71b613f39fe	1	
 tools/qualify_generic_decode.py	cascade_capture	batch-bound	2ebf185830007700acee0951	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 tools/qualify_generic_decode.py	cascade_capture	device-domain	99fc37826a2e5e2071b9da8c	1	03	physical architecture, implementation or entry policy; do not expand admission
 tools/qualify_generic_decode.py	cascade_capture	model-routing	c6b168921cdf7c233251417e	2	12	model/factory/route mapping; shared calls must consume explicit contract
+tools/qualify_generic_decode.py	checked_sources	indirect-provider	70a7b0c305d930e7b86703e7	1	26	frozen sources and exact Generic operator requested
 tools/qualify_generic_decode.py	checked_sources	route-table	d73aeaa6e3ecf07cb88622d2	1	12	model/factory/route mapping; shared calls must consume explicit contract
+tools/qualify_generic_decode.py	compare	indirect-provider	03c0b8c66c365262e00847cb	1	26	frozen sources and exact Generic operator requested
 tools/qualify_generic_decode.py	compare	model-routing	64c9bab5740ac02e45cfd991	2	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/qualify_generic_decode.py	compare	provider-route	8bb0aef86651392d289b80c1	1	05	provider identity or route compatibility; selection must not imply approval
 tools/qualify_generic_decode.py	compare.executable_identity_ok	route-table	374511c30b85484e4a5a5b2f	1	12	model/factory/route mapping; shared calls must consume explicit contract
@@ -688,7 +782,6 @@ tools/qualify_generic_decode.py	main	device-domain	99fc37826a2e5e2071b9da8c	1	03
 tools/qualify_generic_decode.py	source_id	route-table	955bb927327d944194358260	1	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/qualify_kv_quality.py	QualityRunner.executor	provider-route	dc9d84fc4d91106835cf8ca1	1	05	provider identity or route compatibility; selection must not imply approval
 tools/qualify_kv_quality.py	parse_args	device-declaration	35666b1684d4e259e536e6f0	1	03	physical architecture, implementation or entry policy; do not expand admission
-tools/qualify_kv_v2.py	main	provider-route	9623989cc27721fd83bd89f3	1	05	provider identity or route compatibility; selection must not imply approval
 tools/qualify_llama70b_single_request.py	_build_prompt	token-page-bound	91ab4c13492459cc09fb1b9f	1	20	sparse selection algorithm/eligibility; scope one strategy
 tools/qualify_llama70b_single_request.py	build_command	route-table	ff47852ba3bca71470d6eb0e	1	20	sparse selection algorithm/eligibility; scope one strategy
 tools/qualify_llama70b_single_request.py	parse_args	route-table	7eb49262d12e49505da4a1e5	1	20	sparse selection algorithm/eligibility; scope one strategy
@@ -699,7 +792,11 @@ tools/qualify_llama_pp2_nccl.py	main	token-page-bound	1562f640244c7ecb19171a32	1
 tools/qualify_llama_pp2_nccl.py	plan_case	model-routing	72b08420cf27c862115ee614	1	21	topology/state handoff or witness; require actual rank contract
 tools/qualify_native_varlen.py	example	batch-bound	661eb11dc9699af185b63b29	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 tools/qualify_native_varlen.py	example	batch-bound	98456afb7f01a9b6a769eac0	2	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+tools/qualify_native_varlen.py	main	indirect-model-routing	a10f4dc5fde56969b1e93021	1	12	qualification tool dispatches on resolved assembly, not model name
+tools/qualify_native_varlen.py	main	indirect-model-routing	f79d8a4fee4dc3c68b5b66c8	1	12	qualification tool dispatches on resolved assembly, not model name
 tools/qualify_native_varlen.py	main	token-page-bound	f026c729a98a1ffc84577c07	1	10	token/page shape or legacy length guard; verify representation and boundary
+tools/qualify_release_d2.py	grade_directories	indirect-device-domain	466ba8e16cd73b0b4c7d5604	1	23	D2 exact research profile, not release label
+tools/qualify_sparse_tier_cpu.py	strict_receipt	batch-bound	f4c50339c37a9aec4a386e30	1	19/20	Frozen 96-row independent CPU HF panel; a missing row may never turn strict FAIL into PASS. Operator-vs-reference and HF full-row scores reported separately; test_sparse_tier_hf.
 tools/quantize_llama_checkpoint.py	main	model-routing	fb7025e34c783767c9dfd274	1	15	ABI, scale/layout or compiled target; loaded-object proof required
 tools/qwen3_moe_b1_reference.py	export	model-routing	22084b011c2b1c1c005a17cc	1	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/qwen4_artifact_identity.py	qwen4_source_fingerprint	model-routing	431a15e18d104a844fb5f75c	1	18	mixed-state model or proof harness; registration and request-state isolation
@@ -718,6 +815,8 @@ tools/qwen4_streaming_research.py	main	token-page-bound	bed6b58231ee2a9c63c4ae1a
 tools/qwen_single_cuda_service.py	serve_qwen3	model-routing	77f39878faf22e1b07c73af0	1	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/qwen_single_cuda_service.py	serve_qwen3	route-table	13b229cda053f91b04fade3c	1	12	model/factory/route mapping; shared calls must consume explicit contract
 tools/qwen_single_cuda_service.py	validate_qwen_service_args	batch-bound	35a037be9c8699d53b48a768	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
+tools/qwen_single_cuda_service.py	validate_qwen_service_args	indirect-provider	efcc2a7d698d81f70988a8e6	1	12	explicit legacy Qwen entry requires fixed prefill and page profile
+tools/qwen_single_cuda_service.py	validate_qwen_service_args	indirect-token-bound	a2d19a58271ff94bd2152a64	1	12	explicit legacy Qwen entry requires fixed prefill and page profile
 tools/release_d2_capture.py	ActualCapture.attach.finish	batch-bound	36fab0985bd7989e1b9ebd7e	1	23	qualification evidence; frozen panel/identity does not define global support
 tools/release_d2_capture.py	ActualCapture.attach.finish	token-page-bound	a2e54ab0a92d52271d893bda	1	23	qualification evidence; frozen panel/identity does not define global support
 tools/release_d2_capture.py	run_scheduler.step	device-domain	9a1488eebd1281ebf4e15522	1	23	qualification evidence; frozen panel/identity does not define global support
@@ -733,6 +832,7 @@ tools/release_d2_evidence.py	validate_runs	batch-bound	6a9c6a47ac3afa2705c8477f	
 tools/release_d2_evidence.py	validate_runs	batch-bound	976fec646007263caa59101e	1	23	qualification evidence; frozen panel/identity does not define global support
 tools/release_d2_evidence.py	validate_runs	batch-bound	acc8335f297cd39bcd0a7c21	1	23	qualification evidence; frozen panel/identity does not define global support
 tools/release_d2_evidence.py	validate_runs	batch-bound	d15e507bd69528d4540a9f14	1	23	qualification evidence; frozen panel/identity does not define global support
+tools/release_d2_evidence.py	validate_runs	indirect-row-count	83bf45cc9d3f8224e478c0ca	2	22	Lines 42/46: observed multiple owners define the live-join and multi-prefill witnesses respectively; neither chooses an execution path.
 tools/release_d2_http.py	live_free	device-domain	7da5497065228e4143814c2c	1	23	qualification evidence; frozen panel/identity does not define global support
 tools/release_d2_routes.py	validate_routes	batch-bound	4feaa3121bccd81309b27aaa	1	23	qualification evidence; frozen panel/identity does not define global support
 tools/release_d2_routes.py	validate_routes	batch-bound	8fafd4d39641585e047c70c5	1	23	qualification evidence; frozen panel/identity does not define global support
@@ -775,6 +875,8 @@ tools/research_old_model_replay.py	main	route-table	5de76019cd786889bc2db57a	1	2
 tools/research_old_model_replay.py	main.wrapped	batch-bound	f530c54a1671029268df4e18	1	26	specific diagnostic/replay fixture, no release authority
 tools/research_old_model_replay.py	parser	device-declaration	424d06f480d909a9616b352b	1	26	specific diagnostic/replay fixture, no release authority
 tools/research_old_model_replay.py	select_profile	device-domain	2aecf56787b9daa01da395f4	1	26	specific diagnostic/replay fixture, no release authority
+tools/research_old_model_replay.py	validate_burst_scope	indirect-row-count	76c7d05f2d434d15d768fd1f	1	24	Detects mixing of HTTP comparison arms in archived replay: owners is the set of arm labels, not the number of requests admitted.
+tools/research_old_model_replay.py	verify_route_ledger	indirect-provider	50c904f9246109cd162f1f7a	1	07	frozen historical replay route selection
 tools/research_old_model_replay.py	verify_route_ledger	route-table	139d101533952e361ea7facd	1	26	specific diagnostic/replay fixture, no release authority
 tools/research_old_model_replay.py	verify_route_ledger	route-table	2966033b4609ee3fe117a525	1	26	specific diagnostic/replay fixture, no release authority
 tools/run_cpu_file.py	profile	dispatch-identity	ce66d2c0a3c9502501fc3c17	1	12	model/factory/route mapping; shared calls must consume explicit contract
@@ -803,14 +905,17 @@ tools/soak_dense_release.py	_exercise	batch-bound	1147ffbb27f7aba01fd8a1ed	1	08	
 tools/soak_dense_release.py	_exercise	batch-bound	cb4a12ed6cd39c2cb62d03c8	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 tools/soak_dense_release.py	_exercise	token-page-bound	2d8efef810cb45148c519f38	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/soak_dense_release.py	_exercise	token-page-bound	4d560bab3b4ef229fa0312bc	1	10	token/page shape or legacy length guard; verify representation and boundary
+tools/soak_kv_lifecycle_v1.py	main	indirect-token-bound	3f6ea5d1f845ff8e8f20c234	1	17	page-aligned matched-token equation
 tools/soak_kv_lifecycle_v1.py	main	token-page-bound	fbd36f87b63cc561f0a3d9aa	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/soak_kv_v1.py	main	token-page-bound	68a78f1da8709528d9d6a666	2	10	token/page shape or legacy length guard; verify representation and boundary
 tools/soak_kv_v1.py	main	token-page-bound	bc6ab7c06c0cab50b0b92d27	1	10	token/page shape or legacy length guard; verify representation and boundary
+tools/soak_kv_v1.py	parse_args	route-table	3e57cb8668b4ace1ecf9d83e	1	04/28	Explicit legacy soak CLI choices derive from the same named-backend registry as dispatcher; no duplicated SM list; Generic here is not release qualification. tests/test_hardcode_hardware_domains.py.
 tools/soak_tiny.py	main	token-page-bound	dd327d5ae93727408fc07cfc	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/soak_tiny.py	run_tokens	token-page-bound	4be16d84fc6c8f5f08f983bf	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/soak_tiny.py	run_tokens	token-page-bound	f87b362eb3391bfb01fe4a43	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/summarize_llama70b_single_gpu_benchmark.py	render	route-table	80fb2e15a86a3235296d8c3f	1	24	measurement scope or comparison identity, not a shared planner limit
 tools/validate_active_tier.py	main	qualification-source	018a821b603e1d8d2b2464ac	1	05	potentially grants qualification; require independent evidence at actual consuming entry
+tools/validate_active_tier.py	run_case	indirect-token-bound	23d41a0b7e3627c35bb77f59	2	19	loop cursor bounded by actual context
 tools/validate_kv_cuda_async.py	_cuda_append_failure	token-page-bound	957f3eaf86fbd269a25e8589	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/validate_kv_cuda_async.py	_logic_append_failure	token-page-bound	957f3eaf86fbd269a25e8589	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/validate_kv_stack.py	<module>	device-declaration	37a75a57b305b2f255dd6799	1	03	physical architecture, implementation or entry policy; do not expand admission
@@ -830,108 +935,3 @@ tools/validate_tiered_attention_operator.py	_run_case	token-page-bound	d54bb1393
 tools/validate_tiered_long_decode.py	run_session	provider-route	bff9ad83957289fca019a963	1	19	residency policy; owner/page lifecycle is not qualification
 tools/validate_tiered_long_decode.py	run_session	route-table	167b4801d1774d70561cb4f5	1	19	residency policy; owner/page lifecycle is not qualification
 tools/validate_tiered_long_decode.py	run_session	token-page-bound	f4da206f5d5d8c205feb6353	1	19	residency policy; owner/page lifecycle is not qualification
-layer_streaming/device_domains.py	<module>	device-declaration	6bf1d8feea4d2101c31d52b0	1	03	The central implementation/entry domain table, consumed by AttentionTarget and Dense manifest; does not grant qualification; tests/test_hardcode_hardware_domains.py.
-layer_streaming/providers/generic_cuda/nvrtc.py	CUDAKernelModule._check_owner	token-page-bound	5a901519b43cc3bd13a98379	1	06	Context-owner identity check before module use or release; tuple index 1 selects the owner device, not token range; tests/test_hardcode_hardware_domains.py.
-layer_streaming/attention/paged/abi.py	DevicePagedAttentionInput.validate_device_decode	indirect-batch-bound	b8f39eafa6b45cf2b9aac39e	1	10	each tensor in one plan has one device identity
-layer_streaming/attention/paged/abi.py	PagedAttentionInput.validate	indirect-token-bound	f1196a96cdd27ba7453de78d	1	10	each tensor in one plan has one device identity
-layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	28c55baec83f3ddda881231c	1	11	shape/stride/page extent and int32 ABI checks
-layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	3f135bd34aed826e4400a3e4	1	11	shape/stride/page extent and int32 ABI checks
-layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	7c9fc74e3536dc3ea9af1d46	1	11	shape/stride/page extent and int32 ABI checks
-layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	indirect-token-bound	f223083793d75cbb4fa7821d	1	11	shape/stride/page extent and int32 ABI checks
-layer_streaming/attention/paged/native_flash_sdpa.py	validate_native_flash_profile	indirect-provider	c0244ad5a6683d89f6d0fec8	1	07	explicit older Native provider profile
-layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend._b2_batch	indirect-batch-bound	86da83161700e82437c3e12c	1	07	two rows only in explicit historical B2 recipe
-layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend.admit_append	indirect-token-bound	f6bbc4982ae2420d79fb1f95	1	07	2K recipe cap, not generic context
-layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	indirect-batch-bound	1e4046e152b5fd9ca7edbcb8	1	07	fixed row count 4 is explicit old recipe; isolate callers
-layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	indirect-batch-bound	32b99e1593f8fb96bf9f92cb	1	07	fixed row count 4 is explicit old recipe; isolate callers
-layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	indirect-batch-bound	4aac9a944ff39a37da6bcf88	1	07	fixed row count 4 is explicit old recipe; isolate callers
-layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend.admit_append	indirect-batch-bound	39d5f0fc8e4dcdf3166241c4	1	07	fixed row count 4 is explicit old recipe; isolate callers
-layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchBackend.validate_profile	indirect-provider	59833ee33b2472c752176632	1	07	registry and route object identity in new explicit research entry
-layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchPlan.verify_registry	indirect-device-domain	e27e38e26fe8e383ed8c1254	1	07	registry and route object identity in new explicit research entry
-layer_streaming/attention/paged/native_varlen_research.py	NativeVarlenResearchPlan.verify_registry	indirect-provider	7fa8a30901b6d40300cdad65	1	07	registry and route object identity in new explicit research entry
-layer_streaming/attention/paged/native_varlen_research.py	_Scope.checked	indirect-provider	1c6332b58f2c5a86c3d3bc29	1	07	registry and route object identity in new explicit research entry
-layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	indirect-batch-bound	94a4bbb811c7341022024032	1	10	host view length and gathered page cursor endpoints
-layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	indirect-token-bound	42eeadbf9aa07053187835b6	1	10	host view length and gathered page cursor endpoints
-layer_streaming/attention/paged/reference.py	_gather_sdpa_rows	indirect-token-bound	cc524e3229e46a86259af384	1	10	host view length and gathered page cursor endpoints
-layer_streaming/attention/paged/routing.py	classify_paged_workload	indirect-batch-bound	bd9d68412cbaf51f1cb3c303	1	09	1-D device length arrays
-layer_streaming/attention/paged/routing.py	classify_paged_workload	indirect-batch-bound	eccbcc129fa6e0b983bc534e	1	09	1-D device length arrays
-layer_streaming/attention_target.py	AttentionTarget.check_capture	indirect-device-domain	ae29d507a56cbbb09e31aedb	1	03	physical paged scope and replay default only
-layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	01a484e54dec175e1a5c6daa	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
-layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	e31cdf54f79b6aa6e890448b	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
-layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.__init__	indirect-batch-bound	4813bd75887801e4cc4bd1f2	1	08	start=step=1 means contiguous dynamic decode width domain
-layer_streaming/benchmarking.py	compare_benchmark_reports	indirect-token-bound	7e07d5464bbf32e35eddaf48	1	24	metric name/quantity selection, not model support
-layer_streaming/kv/device_metadata.py	DeviceKVPageMetadata.__post_init__	indirect-token-bound	9f97683e51e88e9732bf4064	1	10	one device per group of view arrays
-layer_streaming/kv/page_view.py	SelectedPageView.__post_init__	indirect-token-bound	1217ec9a9318f181f12135d4	1	10	device identity of page views
-layer_streaming/model_config.py	load_local_model_config	indirect-model-routing	a5f9489e2cb7c27669d76c01	1	12	loader labels are selected from resolved family contract
-layer_streaming/model_config.py	load_local_model_config	indirect-model-routing	e3f9bad23b199a90ab414751	1	12	loader labels are selected from resolved family contract
-layer_streaming/providers/cutlass/artifact.py	verify	indirect-device-domain	ccece910bef600452fde3223	1	15	binary compile targets, not runtime release qualification
-tools/accept_checkpoint.py	default_ids	indirect-token-bound	ba996d894c13b98dc2025ebf	1	13	valid BOS inside vocabulary range
-tools/benchmark_kv_real8b_modes.py	make_prompt	indirect-token-bound	7b18225fefa716f4c8fbf0d6	1	24	benchmark-specific BOS default
-tools/qualify_gather_sdpa_prefill.py	run_cuda_case	indirect-provider	62f7e6fa13032fc653c15035	1	23	fixed Gather operator probe and selected route identities
-tools/qualify_gather_sdpa_prefill.py	run_cuda_case	indirect-provider	6a75ff44aaa1664ca55870e2	1	23	fixed Gather operator probe and selected route identities
-tools/qualify_gather_sdpa_prefill.py	run_logic_case	indirect-provider	8cd2d195033d95cd6227635d	1	23	fixed Gather operator probe and selected route identities
-tools/qualify_generic_decode.py	checked_sources	indirect-provider	70a7b0c305d930e7b86703e7	1	26	frozen sources and exact Generic operator requested
-tools/qualify_generic_decode.py	compare	indirect-provider	03c0b8c66c365262e00847cb	1	26	frozen sources and exact Generic operator requested
-tools/qualify_native_varlen.py	main	indirect-model-routing	a10f4dc5fde56969b1e93021	1	12	qualification tool dispatches on resolved assembly, not model name
-tools/qualify_native_varlen.py	main	indirect-model-routing	f79d8a4fee4dc3c68b5b66c8	1	12	qualification tool dispatches on resolved assembly, not model name
-tools/qualify_release_d2.py	grade_directories	indirect-device-domain	466ba8e16cd73b0b4c7d5604	1	23	D2 exact research profile, not release label
-tools/qwen_single_cuda_service.py	validate_qwen_service_args	indirect-provider	efcc2a7d698d81f70988a8e6	1	12	explicit legacy Qwen entry requires fixed prefill and page profile
-tools/qwen_single_cuda_service.py	validate_qwen_service_args	indirect-token-bound	a2d19a58271ff94bd2152a64	1	12	explicit legacy Qwen entry requires fixed prefill and page profile
-tools/research_old_model_replay.py	verify_route_ledger	indirect-provider	50c904f9246109cd162f1f7a	1	07	frozen historical replay route selection
-tools/soak_kv_lifecycle_v1.py	main	indirect-token-bound	3f6ea5d1f845ff8e8f20c234	1	17	page-aligned matched-token equation
-tools/validate_active_tier.py	run_case	indirect-token-bound	23d41a0b7e3627c35bb77f59	2	19	loop cursor bounded by actual context
-layer_streaming/attention/paged/native_varlen_pack.py	build_lookup	indirect-token-bound	db96984a4299b684669cab39	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
-layer_streaming/attention/paged/native_varlen_pack.py	snapshot_from_protected_request	batch-bound	95fcb8e07de07b131d8ca0f2	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
-layer_streaming/attention/paged/native_varlen_pack.py	snapshot_from_protected_request	indirect-batch-bound	a75bbec932e1034751e41266	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
-layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	376ceb9a92ea1247e5a5f267	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
-layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	3dd81bc2f10727ccc4dc8e4a	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
-layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	b16ea57639791c19fa6224ac	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
-layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	b9bd2fbd83d078c5d7416a32	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
-layer_streaming/attention/paged/native_varlen_pack.py	validate_dense_snapshot	batch-bound	c7d86439c4b7f86ad6443de5	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
-layer_streaming/attention/paged/native_varlen_pack.py	validate_packing_shape	token-page-bound	d0dbd8cf5f09ef0b4b004939	1	10	Moved from layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py; explicit geometry/index/row-shape validation in shared packer, not a fixed batch recipe.
-layer_streaming/legacy_schedule_capability.py	check_fixed_executor	batch-bound	4bfe5a70869a739d8dab3581	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	indirect-provider	0b6c4087149a12d006a8c6e1	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	indirect-provider	55c259d3dc8e1ca6b8585529	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	indirect-provider	5ee65ce9ad2ea86c167e2b66	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	indirect-provider	6832ec6cdd7807a3f823ab35	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	indirect-provider	a6beca33cd2f35734b0fe997	2	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	indirect-provider	a79e846d03777ed02b0c136e	2	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	provider-route	297c33199695583b943f6229	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	provider-route	7fa7c3e0a414aa1bc611632f	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/legacy_schedule_capability.py	project_fixed_recipe	route-table	b8273052d74d8afb7fd33d7f	1	07	Moved from layer_streaming/batch_schedule_compat.py; explicit historical recipe projection; new dynamic route must not call this hook.
-layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend	named-width-implementation	674101fe8572092370901c31	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
-layer_streaming/attention/paged/native_flash_sdpa_b2.py	NativeFlashSDPAB2DecodeBackend._b2_batch	named-width-implementation	dbd7ec6a8c04ef140149273c	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
-layer_streaming/attention/paged/native_flash_sdpa_b2_2k.py	NativeFlashSDPAB2_2KDecodeBackend	named-width-implementation	24dc9b5cdec6109f4c995e49	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
-layer_streaming/attention/paged/native_flash_sdpa_b2_2k_serial.py	NativeFlashSDPAB2_2KSerialAttentionBackend	named-width-implementation	e01ec8bfdd530c39286e0b9f	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
-layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend	named-width-implementation	89e41ab5a3163f5d75ddc426	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
-layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	named-width-implementation	15482205adc1a2ab79c1c328	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
-tools/kv_validation_cases.py	run_phase_a2_b1_suite	named-width-implementation	09b27c23f704771bef9368e4	1	07	B1 qualification case name, not runtime execution.
-layer_streaming/attention/paged/flash2_physical.py	<module>	device-declaration	7b3ff5b74390100f148b61cf	1	04/11	Concrete direct paged FA2 writer/operator target; Flash2PagedBF16 capability and plan registry share the typed constraint; hardware_domains verifies other SM rejected, not a GPU qualification.
-layer_streaming/model_families.py	<module>	route-table	20ac5d47d7bdbff7905664ed	1	12	Explicit Qwen single_dense legacy service binding; serve entry dereferences registered factory, not a model-name test on the shared phased path. Wrong assembly refused; tests/test_manifest_model_mapping.py.
-layer_streaming/model_families.py	<module>	route-table	bbe9be9b9846724fc1001021	1	12	Explicit OLMoE single_expert assembly for router/expert semantics; shared service resolves the trusted family declaration and ignores checkpoint-provided callables. tests/test_olmoe_service_batch.py.
-layer_streaming/model_families.py	<module>	route-table	ffd459c2f2bfe172c1bc4be8	1	12	Trusted family descriptors feed ModelSpec; public Dense phased uses common rank assembly. External renamed weights execute without family-specific scheduler branches; test_manifest_model_mapping and test_hc_public_entry_loopback.
-layer_streaming/providers/cutlass/artifact.py	<module>	device-declaration	35f7a73fb22930affef593ea	1	15	Single immutable legacy SM86 filename default for build/provider; actual selected artifact must match SASS/target and binary identity before dlopen. tests/test_cutlass_artifact_selection.py.
-layer_streaming/providers/cutlass/artifact.py	target_library	indirect-device-domain	9915d2a27f514f9105e3f8be	1	15	Target-specific filename validates against the centralized CUTLASS build domain; not an entry-wide SM list or numerical qualification. tests/test_cutlass_artifact_selection.py.
-tools/soak_kv_v1.py	parse_args	route-table	3e57cb8668b4ace1ecf9d83e	1	04/28	Explicit legacy soak CLI choices derive from the same named-backend registry as dispatcher; no duplicated SM list; Generic here is not release qualification. tests/test_hardcode_hardware_domains.py.
-layer_streaming/research_entry.py	<module>	route-table	fd394df2a8c8aa66f0fbb40c	1	18	Explicit trusted private task/factory and versioned state ABI registry; BackendPlan checks budget object and source identity, Mixed resources reject mismatched kind/unit; test_hc_hybrid_budget. Not a public model admission or GPU result.
-layer_streaming/pipeline_n_runtime.py	PipelineBatchRuntime	qualification-source	8b407f6a23f746e7bbb608bc	1	21	A remote admission receipt is mandatory, not a declaration that an inference result passed. BatchScheduler calls and validates the PP receipt before release/reuse; test_hc_cross_state checks stale epoch, rollback quarantine and worker cleanup.
-deployment/docker/smoke_launcher.py	<module>	route-table	02fa52fd7fbc0ee2cb46982b	1	25	Legacy Docker smoke invokes its explicit --legacy-smoke preflight and named workload; normal manifest deployments select their own inputs. test_deployment_manifest_preflight.
-layer_streaming/attention/paged/reference.py	ReferencePagedExactBackend.capability	qualification-source	532922f600b152f1e22d7c7f	1	05	ReferencePagedExactBackend labels its own independent reference component. Dispatcher requires allow_reference; model/runtime release permit does not follow from this static label.
-layer_streaming/hardware/registry.py	<module>	device-declaration	e7d5cdddd9d316c4ce1b970e	1	04/15	Explicit historical ABI1 discovery descriptors. They cannot select the current CUTLASS artifact or confer evidence for a new device; test_hardcode_hardware_domains.
-layer_streaming/hardware/registry.py	default_provider_registry	qualification-source	52e44c797094f30ae019072a	1	04/15	SM86 past performance label is kept for audit only; operative field is declared and simulation or descriptor substitution cannot confer qualification. test_hardcode_hardware_domains.
-layer_streaming/kv/kernel_backend.py	TorchPagedKVKernelBackend.capability	qualification-source	532922f600b152f1e22d7c7f	1	05	Torch paged KV writer declares its own component-level reference identity. KV and whole-model release qualification are distinct; actual loaded runtime must be independently verified.
-layer_streaming/numerical_contracts/registry.py	default_numerical_contract_registry	qualification-source	532922f600b152f1e22d7c7f	1	04/15	Explicit versioned historical numerical contract for named SM86 provider and ABI; other devices/builds cannot inherit this entry. test_numerical_contract_registry_hardware.
-layer_streaming/qualification_status.py	QualificationStatus	qualification-source	134b71f4a8d24a21d8a24359	1	04	QualificationStatus enumerates labels; assigning the Enum constant is not a call that qualifies a model. Positive evidence is checked at a distinct issuance/admission boundary.
-layer_streaming/qualification_status.py	QualificationStatus	qualification-source	0df7f9a275f284e55246bb38	1	04	QualificationStatus enumerates labels; assigning the Enum constant is not a call that qualifies a model. Positive evidence is checked at a distinct issuance/admission boundary.
-tools/d2_reference_execution.py	compare_reference_rows	token-page-bound	1dbc5d336b2986778070b13c	1	22	Calibration requires full prompt/continuation and all target rows; token cardinality includes initial step. Missing rows reject, length not a capability claim.
-tools/d2_reference_execution.py	compare_reference_rows	token-page-bound	18d59fc1291825a044f86dfc	1	22	Teacher-forced vs free-generation input trajectory must match prompt and proper continuation; otherwise the two reference arms are incomparable.
-tools/d2_reference_execution.py	compare_reference_rows	token-page-bound	9363445e7f95cf1b533ea1b2	1	22	Calibration checks stored greedy tokens against independent full logits argmax at the actual prompt boundary; this evaluates the captured reference, not a runtime upper bound.
-tools/d3_score.py	inspect_diag	batch-bound	09c2ab0e2c77e1506f57d47e	1	24	Three coordinates are a GEMM M,N,K observation row, not a three-request size limit. Compare real shape evidence, not self-reported scheduler width.
-tools/d3_score.py	inspect_diag	batch-bound	3521611cbc4b90419210c4dd	1	24	Compare measured physical widths against the per-layer backend receipt on each work item; do not count serial replay as one fused batch. test_d3_score (see exact leads).
-tools/generic_d2_panel.py	_combine	batch-bound	976fec646007263caa59101e	1	26	Nonempty scored panel denominator. No Generic acceptance may be inferred if source observations are absent.
-tools/generic_d2_panel.py	_combine	batch-bound	1a3ac4f8bd396c70f89fe167	1	26	Frozen practical Top1 >=99% on Generic independent real HF arm, separately from ordered Top10/strict numeric results. Do not relax as a routing condition.
-tools/generic_d2_panel.py	_combine	batch-bound	eff5e5d4b243856896ed45a1	1	26	Frozen practical Top5 overlap >=98% of five per position; score only the bound Generic observations, not Native results.
-tools/over_vram_qualification.py	weight_inventory	batch-bound	2c94f0aed2a07fd546988194	1	22/24	Safetensors serialized header length bounded by actual file length and 100 MB format cap before counting real BF16 payload. Unrelated to batch width despite rule heuristic.
-tools/qualify_sparse_tier_cpu.py	strict_receipt	batch-bound	f4c50339c37a9aec4a386e30	1	19/20	Frozen 96-row independent CPU HF panel; a missing row may never turn strict FAIL into PASS. Operator-vs-reference and HF full-row scores reported separately; test_sparse_tier_hf.
-layer_streaming/transfer_compare.py	check_dense_sharing	indirect-row-count	40ac56254d7bf741bcd58fe2	1	16	Evidence comparison requires two distinct owners before claiming shared transfers; not a runtime admission cap.
-tools/release_d2_evidence.py	validate_runs	indirect-row-count	83bf45cc9d3f8224e478c0ca	2	22	Lines 42/46: observed multiple owners define the live-join and multi-prefill witnesses respectively; neither chooses an execution path.
-tools/research_old_model_replay.py	validate_burst_scope	indirect-row-count	76c7d05f2d434d15d768fd1f	1	24	Detects mixing of HTTP comparison arms in archived replay: owners is the set of arm labels, not the number of requests admitted.
