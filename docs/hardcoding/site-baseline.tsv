@@ -867,3 +867,5 @@ tools/validate_tiered_attention_operator.py	_run_case	token-page-bound	d54bb1393
 tools/validate_tiered_long_decode.py	run_session	provider-route	bff9ad83957289fca019a963	1	19	residency policy; owner/page lifecycle is not qualification
 tools/validate_tiered_long_decode.py	run_session	route-table	167b4801d1774d70561cb4f5	1	19	residency policy; owner/page lifecycle is not qualification
 tools/validate_tiered_long_decode.py	run_session	token-page-bound	f4da206f5d5d8c205feb6353	1	19	residency policy; owner/page lifecycle is not qualification
+layer_streaming/device_domains.py	<module>	device-declaration	6bf1d8feea4d2101c31d52b0	1	03	The central implementation/entry domain table, consumed by AttentionTarget and Dense manifest; does not grant qualification; tests/test_hardcode_hardware_domains.py.
+layer_streaming/providers/generic_cuda/nvrtc.py	CUDAKernelModule._check_owner	token-page-bound	5a901519b43cc3bd13a98379	1	06	Context-owner identity check before module use or release; tuple index 1 selects the owner device, not token range; tests/test_hardcode_hardware_domains.py.
