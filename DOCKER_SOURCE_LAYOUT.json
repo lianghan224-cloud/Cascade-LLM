@@ -306,6 +306,9 @@
     "layer_streaming/dense_weight_layout.py": {
       "executable": false
     },
+    "layer_streaming/device_domains.py": {
+      "executable": false
+    },
     "layer_streaming/engine.py": {
       "executable": false
     },
@@ -709,6 +712,9 @@
       "executable": false
     },
     "layer_streaming/providers/generic_cuda/lm_head_source.py": {
+      "executable": false
+    },
+    "layer_streaming/providers/generic_cuda/module_cache.py": {
       "executable": false
     },
     "layer_streaming/providers/generic_cuda/nvrtc.py": {
@@ -1258,6 +1264,12 @@
       "executable": false
     },
     "tests/test_gpu_hot_cache.py": {
+      "executable": false
+    },
+    "tests/test_hardcode_hardware_domains.py": {
+      "executable": false
+    },
+    "tests/test_hardcoding_audit.py": {
       "executable": false
     },
     "tests/test_hardware_profile.py": {
@@ -1876,6 +1888,9 @@
       "executable": false
     },
     "tools/check_fused_diagnostic.py": {
+      "executable": false
+    },
+    "tools/check_hardcoding.py": {
       "executable": false
     },
     "tools/compare_cascade_paths.py": {
