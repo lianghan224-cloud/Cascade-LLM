@@ -21,3 +21,5 @@
 - PP：test_hc_pp_descriptor、test_pipeline_n_failure、tools/qualify_dense_pp_cpu.py。CPU 逐项测试用 tools/run_cpu_file.py、CUDA_VISIBLE_DEVICES=-1；新证据目录的父目录必须存在。每个 result.json 列出实际方法、哈希、guard 和执行数。
 - 完整原始稀疏证据用 python -m tools.qualify_sparse_tier_cpu --out NEW_DIR。python -m tests.test_ragged_prefill_schedule --hf-report NEW_FILE 真实返回1表示严格 HF 未过。
 - 旧版专家伪造票据负例确实2/2失败，修复后2/2过。既有 copy 故障注入原先替换整块目的缓冲，现在被指针校验提前拒；改为在同一真实缓冲的 copy_ 注入失败，原断言不变。保留一次父目录缺失（测试未开始）与一次误把真实 localhost 方法送入禁网 runner（正确拒绝）；拆分补测不覆盖原日志。
+
+16 的非预取例外也走同一所有权：MixedDtypeRuntime._run_without_prefetch 沿用原串行 prepare/copy/consume，slot 0 的 ready/free 跨相邻步传递；不新增 CUDA event。两步 CPU 回归核对第1/2代、前一真实消费者 fence、输出序列和错指针在再次 copy 前被拒。开启预取的路径不变。

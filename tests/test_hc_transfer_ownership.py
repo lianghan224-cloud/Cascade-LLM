@@ -53,3 +53,29 @@ class SlotContracts(unittest.TestCase):
         drain_legacy_buffers(r)
         self.assertNotIn(id(r),_LEGACY_DRAIN_QUARANTINE)
         r.pipeline.forget_drained_slots.assert_called_once()
+
+class SerialTransfers(unittest.TestCase):
+    def test_no_prefetch_two_steps_reuse_final_fence_then_refuse_wrong_allocation(self):
+        from layer_streaming.mixed_runtime import MixedDtypeRuntime
+        from tests.test_no_prefetch_runtime import _Event, _Store
+        trace=[];r=MixedDtypeRuntime.__new__(MixedDtypeRuntime)
+        r.slot_count=1;r.source_timeout_seconds=1;r.store=_Store(trace)
+        r.streamed_units=(SimpleNamespace(unit_id="u"),);r.transfer_slots=[object()]
+        r.pipeline=SimpleNamespace(owners=(TransferSlotOwner(r.transfer_slots[0]),))
+        r._serial_ready=r._serial_free=None
+        calls=[]
+        def copy(prepared,lease):
+            calls.append(lease.reuse_event)
+            return _Event("copy",trace)
+        r._submit_copy=copy
+        leases=[]
+        def consume(ready,cb,state):
+            leases.append(ready.ownership.generation)
+            return [*state,ready.unit.unit_id],_Event("free",trace)
+        r._consume=consume
+        a,f=r._run_without_prefetch(None,[]);b,_=r._run_without_prefetch(None,a)
+        self.assertEqual(b,["u","u"]);self.assertEqual(leases,[1,2])
+        self.assertIsNone(calls[0]);self.assertIs(calls[1],f)
+        r.transfer_slots[0]=object()
+        with self.assertRaisesRegex(RuntimeError,"allocation"):r._run_without_prefetch(None,b)
+        self.assertEqual(len(calls),2)

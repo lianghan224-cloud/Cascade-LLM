@@ -123,7 +123,10 @@ class BatchWorkItemTest(unittest.TestCase):
         mixed.slot_count = 1
         mixed.source_timeout_seconds = 1.0
         mixed.store = Store()
-        mixed.pipeline = SimpleNamespace(last_stats=None)
+        from layer_streaming.transfer_owner import TransferSlotOwner
+        mixed.transfer_slots=[object()]
+        mixed.pipeline=SimpleNamespace(last_stats=None,owners=(TransferSlotOwner(mixed.transfer_slots[0]),))
+        mixed._serial_ready=mixed._serial_free=None
         mixed._submit_copy = lambda prepared, lease: ImmediateEvent()
         mixed._consume = lambda ready, executor, state: (state, ImmediateEvent())
 

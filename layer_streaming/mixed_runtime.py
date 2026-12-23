@@ -386,6 +386,7 @@ class MixedDtypeRuntime:
         self._weight_generation = getattr(store, "load_generation", 0)
         self._completed_work_items = self._completed_payload = self._completed_copies = 0
         self._last_transfer = None
+        self._serial_ready = self._serial_free = None
         self.pipeline = PipelineRuntimeCore(
             plan=plan,
             store=store,
@@ -411,7 +412,7 @@ class MixedDtypeRuntime:
             future = self.store.prepare_unit(
                 unit,
                 0,
-                reuse_event=last_ready,
+                reuse_event=self._serial_ready,
             )
             source = future.result(timeout=self.source_timeout_seconds)
             source_wait_ms += (
@@ -424,18 +425,21 @@ class MixedDtypeRuntime:
                 source=source,
                 stage_slot_index=0,
             )
-            last_ready = self._submit_copy(
-                prepared, DeviceLease(0, last_free)
-            )
-            reuse_counts[0] += 1
-            ready = ReadyTransfer(
-                job=None,
-                index=index,
-                unit=unit,
-                device_slot_index=0,
-                ready_event=last_ready,
-            )
-            state, last_free = self._consume(ready, compute_unit, state)
+            owner = self.pipeline.owners[0]
+            token = owner.begin(self.transfer_slots[0], self._serial_free)
+            try:
+                last_ready = self._submit_copy(prepared, DeviceLease(0, self._serial_free))
+                owner.submitted(token,last_ready)
+                reuse_counts[0] += 1
+                ready = ReadyTransfer(job=None,index=index,unit=unit,device_slot_index=0,
+                                      ready_event=last_ready,ownership=token)
+                owner.consume(token,self.transfer_slots[0],last_ready)
+                state,last_free = self._consume(ready,compute_unit,state)
+                owner.release(token,last_free)
+                self._serial_ready,self._serial_free=last_ready,last_free
+            except BaseException:
+                owner.quarantine(token)
+                raise
         if last_free is not None:
             last_free.synchronize()
         self.pipeline.last_stats = {
