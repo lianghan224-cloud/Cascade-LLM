@@ -101,7 +101,7 @@ def parse_byte_size(value):
     return result
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         epilog="Legacy, offline, single-request only. For concurrent serving use cascade benchmark --execution-manifest.",
         description=(
@@ -175,7 +175,7 @@ def parse_args():
             "Use this only after verifying that the CUDA pinned allocator works."
         ),
     )
-    return parse_with_config(parser)
+    return parse_with_config(parser, argv)
 
 
 def preset_axes(preset):

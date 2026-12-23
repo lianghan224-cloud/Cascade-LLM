@@ -126,3 +126,12 @@ checkpoint, a mismatched set or an unsupported custom quantizer is rejected.
 Hardware-only `qualify` uses an explicitly empty checkpoint map. Its receipt
 never claims model validation. The legacy command and its arguments are forwarded
 unchanged after preflight; the checks do not certify numerical or GPU execution.
+
+For manifest launches preflight parses the same complete argument list as the
+public command before reading model payloads or opening CUDA. The receipt
+includes the command, manifest schema and container-local listen port (when
+serving). The Torch runtime pin is read from the actual image lockfile.
+Only explicit historical smoke enforces its fixed 8/24-GiB GPU/host floor.
+An identity-only legacy envelope has `reservation_check: NOT_EVALUATED`; it
+does not claim reserved capacity. Native checks only declared minima; runtime
+admission and real model validation remain separate.

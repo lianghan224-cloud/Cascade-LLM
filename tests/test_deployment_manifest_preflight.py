@@ -34,6 +34,44 @@ class DeploymentManifest(unittest.TestCase):
                 verify_deployment_input(["--execution-manifest",str(copied/path.name)],model_root=root,source_root=root)
             with self.assertRaisesRegex(ValueError,"outside"):
                 verify_deployment_input(args,model_root=copied,source_root=root)
+    def test_preflight_uses_same_strict_manifest_command_as_public_entry(self):
+        from contextlib import redirect_stderr
+        import io
+        from unittest.mock import patch
+        from layer_streaming.cli import main
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); _, path=fixture(root)
+            data=json.loads(path.read_text());data.update(profile=NATIVE,native={"sm":"sm89","max_context":128,"workspace_mib":32})
+            path.write_text(json.dumps(data))
+            flags=["--execution-manifest",str(path)]
+            cases=(("serve",["--port","not-a-port"]),("serve",["--port","65536"]),
+                   ("run",[]),("benchmark",["--requests","req","--output","out","--unknown-field","1"]))
+            for command,rest in cases:
+                actual=[command,*flags,*rest]
+                with self.subTest(actual=actual),redirect_stderr(io.StringIO()),patch(
+                        "deployment.docker.preflight_manifest.verify_deployment_input",
+                        side_effect=AssertionError("hashed payload before argument rejection")):
+                    with self.assertRaises(SystemExit) as before:preflight_entry(actual,model_root=root,source_root=root)
+                    with self.assertRaises(SystemExit) as api:main(actual)
+                    self.assertEqual((before.exception.code,api.exception.code),(2,2))
+            for port in (0,8123):
+                receipt=preflight_entry(["serve",*flags,"--port",str(port)],model_root=root,source_root=root)
+                self.assertEqual((receipt["listen_port"],receipt["command"],receipt["manifest_schema"]),
+                                 (port,"serve",data["schema"]))
+
+    def test_legacy_worksheet_does_not_inherit_smoke_minima_and_pins_match_image_lock(self):
+        from deployment.docker.preflight_manifest import locked_torch_version
+        for kind in ("explicit_legacy_hardware_only","explicit_legacy_compatibility"):
+            self.assertEqual(preflight_reserves({"kind":kind}),(None,None,None))
+        self.assertEqual(preflight_reserves({"kind":"explicit_legacy_smoke"}),tuple(n*1024**2 for n in (8192,600,24576)))
+        with self.assertRaises(ValueError): preflight_reserves({"kind":"undeclared"})
+        root=Path(__file__).resolve().parents[1]; locked=(root/"requirements.lock").read_text()
+        self.assertIn("torch=="+locked_torch_version(root/"requirements.lock"),locked.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            lock=Path(tmp)/"requirements.lock"
+            for content in ("", "torch>=2", "torch==2.1\ntorch==2.2"):
+                lock.write_text(content)
+                with self.assertRaises(ValueError): locked_torch_version(lock)
     def test_arg_boundaries(self):
         self.assertEqual(entry_manifest_arg(["serve","--port","8123","--execution-manifest=x"]),"x")
         self.assertEqual(entry_manifest_arg(["run","--execution-manifest","x"]),"x")
@@ -73,6 +111,17 @@ class DeploymentManifest(unittest.TestCase):
             for command in ("chat","validate","run","benchmark","serve"):
                 receipt=preflight_entry([command,"--checkpoint",str(ckpt)],**opts)
                 self.assertEqual(receipt["qualification"],"environment_only")
+            config=root/"legacy-entry.json"
+            for command in ("run","benchmark"):
+                from contextlib import redirect_stderr
+                import io
+                value=str(ckpt) if command=="run" else [str(ckpt)]
+                config.write_text(json.dumps({"checkpoint":value}))
+                self.assertIn(str(ckpt),preflight_entry([command,"--config",str(config)],**opts)["checkpoints"])
+                config.write_text(json.dumps({"checkpoint":value,"unknown_experiment_option":1}))
+                with redirect_stderr(io.StringIO()),self.assertRaises(SystemExit) as exc:
+                    preflight_entry([command,"--config",str(config)],**opts)
+                self.assertEqual(exc.exception.code,2)
             receipt=preflight_entry(["quantize","--input",str(ckpt)],**opts)
             self.assertEqual(receipt["checkpoints"],{str(ckpt):data["checkpoint_sha256"]})
             with self.assertRaises(ValueError):

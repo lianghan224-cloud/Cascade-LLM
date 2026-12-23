@@ -127,7 +127,7 @@ def build_active_tier_cli_config(args, gpu_hot_budget_bytes):
     }
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--prompt", default="The meaning of life is")
@@ -382,7 +382,7 @@ def parse_args():
         default=0,
     )
     parser.add_argument("--output", type=Path)
-    args = parse_with_config(parser)
+    args = parse_with_config(parser, argv)
     if (args.kv_attention_backend == "flash2_paged_bf16"
             and args._option_sources["kv_prefill_backend"] in {"cli", "config"}):
         parser.error("flash2_paged_bf16 supplies both phases; omit --kv-prefill-backend")

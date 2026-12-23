@@ -66,6 +66,15 @@ def entry_manifest_arg(argv):
         raise ValueError("exactly one execution manifest required for GPU preflight")
     return found[0]
 
+def locked_torch_version(lock):
+    """Read the exact distribution pin from the same lockfile installed by Docker."""
+    rows=[line.split("#",1)[0].strip() for line in Path(lock).read_text().splitlines()]
+    torch_rows=[line for line in rows if re.match(r"^torch(?=[^a-zA-Z0-9_.-]|$)",line,re.I)]
+    if len(torch_rows)!=1 or not re.fullmatch(r"torch==[0-9a-z.+_-]+",torch_rows[0],re.I):
+        raise ValueError("one exact torch runtime pin required")
+    return torch_rows[0].split("==",1)[1]
+
+
 def expected_uuid(value):
     if not isinstance(value, str) or not re.fullmatch(r"GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", value):
         raise ValueError("explicit full authorized physical GPU UUID required")
@@ -78,8 +87,12 @@ def preflight_reserves(deployment):
     KV allocation, host budget, and complete admission.
     """
     mib = 1024**2
-    if deployment["kind"].startswith("explicit_legacy_"):
+    if deployment["kind"]=="explicit_legacy_smoke":
         return 8192*mib, 600*mib, 24576*mib
+    if deployment["kind"] in ("explicit_legacy_hardware_only","explicit_legacy_compatibility"):
+        return None, None, None  # identity-only envelope: no declared model reservations
+    if deployment["kind"]!="execution_manifest":
+        raise ValueError("unknown deployment reservation contract")
     limits = deployment["limits"]
     gpu = (limits["gpu_weight_budget_mib"] + limits["safety_margin_mib"]
            + deployment["native"]["workspace_mib"]) * mib
@@ -108,9 +121,17 @@ def preflight_entry(argv, *, model_root, source_root, legacy_policy=None):
     if option_values(arguments,"--execution-manifest"):
         if command not in ("run","serve","benchmark"):
             raise ValueError("execution manifest unsupported for this command")
-        return verify_deployment_input(
-            ["--execution-manifest",entry_manifest_arg(arguments)],
-            model_root=model_root,source_root=source_root)
+        from layer_streaming.entry_manifest import parse_manifest_command, SCHEMA
+        # Same parser as cascade run/serve/benchmark, without model/device work.
+        # Retain the stricter exactly-one-physical-manifest identity contract.
+        manifest = entry_manifest_arg(arguments)
+        opts = parse_manifest_command(command, arguments)
+        if opts.execution_manifest != manifest:
+            raise ValueError("parsed manifest identity differs from submitted command")
+        verified = verify_deployment_input(["--execution-manifest", manifest],
+                model_root=model_root, source_root=source_root)
+        return dict(verified, command=command, manifest_schema=SCHEMA,
+                    listen_port=opts.port if command=="serve" else None)
     if not legacy_policy:
         raise ValueError("explicit legacy compatibility identity or execution manifest required")
     policy=Path(legacy_policy).resolve(strict=True)
@@ -133,11 +154,20 @@ def preflight_entry(argv, *, model_root, source_root, legacy_policy=None):
             raise ValueError("unbound legacy quantization plugin")
     key="--input" if command=="quantize" else "--checkpoint"
     paths=option_values(arguments,key); configs=option_values(arguments,"--config")
-    if configs:
-        if len(configs)!=1 or paths or command not in ("run","benchmark"):
+    if command in ("run","benchmark"):
+        from layer_streaming.cli import legacy_dense_arguments
+        if command=="run":
+            from tools.run_llama31 import parse_args
+        else:
+            from tools.benchmark import parse_args
+        if len(configs)>1 or (configs and paths):
             raise ValueError("ambiguous legacy checkpoint source")
-        value=_json(Path(configs[0]))["checkpoint"]
-        paths=value if isinstance(value,list) else [value]
+        # Reject malformed legacy config or CLI before opening weights/probing GPU.
+        # parse_with_config owns config types, defaults and option spelling.
+        opts=parse_args(legacy_dense_arguments(command,arguments))
+        paths=[str(p) for p in (opts.checkpoint if command=="benchmark" else [opts.checkpoint])]
+    elif configs:
+        raise ValueError("ambiguous legacy checkpoint source")
     if not paths or any(type(p) is not str or not p for p in paths):
         raise ValueError("explicit legacy checkpoint required")
     actual=[checked_checkpoint(model_root,p) for p in paths]

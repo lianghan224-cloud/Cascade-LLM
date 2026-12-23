@@ -68,6 +68,12 @@ def _ensure_option(argv, option, value):
     return list(argv) + [option, str(value)]
 
 
+def legacy_dense_arguments(command, arguments):
+    """Canonical forwarded argv, also used by the no-device deployment check."""
+    filename={"run":"run_report.json","benchmark":"benchmark.json"}[command]
+    return _ensure_option(_normalize_backend_aliases(arguments),"--output",result_root()/filename)
+
+
 def _option_value(argv, option, default=None):
     for index, value in enumerate(argv):
         if value == option and index + 1 < len(argv):
@@ -278,19 +284,13 @@ def main(argv=None):
         )
         return run_tool("accept_checkpoint.py", arguments)
     if command == "run":
-        arguments = _normalize_backend_aliases(arguments)
-        arguments = _ensure_option(
-            arguments, "--output", result_root() / "run_report.json"
-        )
+        arguments = legacy_dense_arguments(command, arguments)
         return run_tool("run_llama31.py", arguments)
     if command == "chat":
         arguments = _normalize_backend_aliases(arguments)
         return run_tool("chat_llama31_70b_int8.py", arguments)
     if command == "benchmark":
-        arguments = _normalize_backend_aliases(arguments)
-        arguments = _ensure_option(
-            arguments, "--output", result_root() / "benchmark.json"
-        )
+        arguments = legacy_dense_arguments(command, arguments)
         return run_tool("benchmark.py", arguments)
     if command == "serve":
         if _option_value(arguments, "--engine") == "hf-reference":

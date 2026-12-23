@@ -165,14 +165,22 @@ def execute_requests(svc,identity,bodies):
     return {"schema":"cascade.entry.result.v1","identity":identity,"results":results,"observation":observation(svc),
             "wall_seconds":elapsed,"scope":"one submitted workload; not a stable performance estimate"}
 
-def command_main(command,argv):
+def parse_manifest_command(command, argv):
+    """Parse the exact execution command before any checkpoint or device work."""
     p=argparse.ArgumentParser(prog="cascade "+command,allow_abbrev=False)
     p.add_argument("--execution-manifest",required=True)
     if command=="serve":p.add_argument("--port",type=int,default=8000)
     else:
         p.add_argument("--requests",required=True)
         p.add_argument("--output",type=Path,required=True)
-    a=p.parse_args(argv)
+    args=p.parse_args(argv)
+    if command == "serve" and not 0 <= args.port <= 65535:
+        p.error("port must be in [0, 65535]")
+    return args
+
+
+def command_main(command,argv):
+    a=parse_manifest_command(command,argv)
     try:
         m=load_manifest(a.execution_manifest)
         if command=="serve":return serve_manifest(m,port=a.port) or 0
