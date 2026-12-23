@@ -4,6 +4,14 @@ Rows are independent declarations. Discovering a device never opts it into an
 operator or entry. Do not add a device here based on its commercial name.
 """
 from dataclasses import dataclass
+import re
+
+def sm_components(label):
+    """Parse a possible SM label. Syntax is NOT detection, support or qualification."""
+    m=re.fullmatch(r"sm([1-9][0-9]*)([0-9])",label) if type(label) is str else None
+    if m is None:
+        raise ValueError("invalid CUDA architecture label: {!r}".format(label))
+    return int(m[1]),int(m[2])
 
 @dataclass(frozen=True)
 class DeviceDomain:

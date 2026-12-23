@@ -14,9 +14,10 @@ class HardwareProviderRegistryTest(unittest.TestCase):
             for item in default_provider_registry().list_providers()
         }
         self.assertEqual(
-            providers["cutlass_w8a16_sm86_abi2"].qualification_status,
+            providers["cutlass_w8a16_sm86_abi2"].historical_qualification_status,
             "performance_qualified",
         )
+        self.assertEqual(providers["cutlass_w8a16_sm86_abi2"].qualification_status, "declared")
         for architecture in ("sm80", "sm89", "sm90"):
             self.assertEqual(
                 providers[

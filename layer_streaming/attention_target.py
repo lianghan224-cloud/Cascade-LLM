@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 # The same NVRTC implementation writes KV for both Native and Generic.
-from .device_domains import PAGED_SMS
+from .device_domains import PAGED_SMS, sm_components
 LEGACY_SM = "sm86"
 
 
@@ -16,7 +16,7 @@ class AttentionTarget:
 
     @property
     def capability(self):
-        return divmod(int(self.sm[2:]), 10)
+        return sm_components(self.sm)
 
     def matches(self, actual):
         return (type(actual) in (tuple, list) and len(actual) == 2

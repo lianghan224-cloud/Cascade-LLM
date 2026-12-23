@@ -204,10 +204,9 @@ def fake_hardware_profile(architecture, total_memory_bytes=0):
     architecture = str(architecture).lower()
     if architecture == "unknown":
         major, minor = 0, 0
-    elif architecture.startswith("sm") and len(architecture) == 4:
-        major, minor = int(architecture[2]), int(architecture[3])
     else:
-        raise ValueError("invalid synthetic architecture {}".format(architecture))
+        from ..device_domains import sm_components
+        major, minor = sm_components(architecture)
     return HardwareProfile(
         vendor="nvidia" if architecture != "unknown" else "unknown",
         device_name="synthetic_{}".format(architecture),

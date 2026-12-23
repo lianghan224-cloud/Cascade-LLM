@@ -173,3 +173,31 @@ class HardwareDomains(unittest.TestCase):
             self.assertEqual(parse_args().provider,rows[0][0].name)
         with patch.object(sys,'argv',args+['sm75']),contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
             parse_args()
+
+    def test_synthetic_sm100_can_be_declared_without_provider_or_release(self):
+        from layer_streaming.hardware import fake_hardware_profile,architecture_for_compute_capability,default_provider_registry
+        from layer_streaming import device_domains as d
+        hw=fake_hardware_profile('sm100')
+        self.assertEqual((hw.compute_capability_major,hw.compute_capability_minor),(10,0))
+        self.assertEqual(architecture_for_compute_capability(10,0),'unknown')
+        for bad in ('sm010','sm1','sm+10','sm10x','sm1-0'):
+            with self.assertRaises(ValueError):fake_hardware_profile(bad)
+        with patch.dict(d._DOMAINS,sm100=d.DeviceDomain(True,False,False)):
+            self.assertEqual(architecture_for_compute_capability(10,0),'sm100')
+            self.assertTrue(d.device_decision('sm100','paged_operator').allowed)
+            self.assertFalse(d.device_decision('sm100','dense_research').allowed)
+            self.assertFalse(d.device_decision('sm100','release').allowed)
+            self.assertFalse(any('sm100' in c.supported_architectures for c in default_provider_registry().candidates('fused_w8a16')))
+
+    def test_new_or_replaced_package_descriptor_cannot_self_qualify(self):
+        from dataclasses import replace
+        from layer_streaming.hardware import default_provider_registry
+        cap=default_provider_registry().get("cutlass_w8a16_sm86_abi2")
+        self.assertEqual(cap.qualification_status,"declared")
+        self.assertEqual(cap.historical_qualification_status,"performance_qualified")
+        for label in ("numerically_qualified","performance_qualified","production"):
+            new=replace(cap,provider_name="new_archive",provider_version="changed",qualification_status=label,
+                        historical_qualification_status=None)
+            self.assertEqual(new.as_dict()["qualification_status"],"declared")
+            self.assertEqual(new.as_dict()["historical_qualification_status"],label)
+        with self.assertRaises(ValueError):replace(cap,qualification_status="production")

@@ -149,6 +149,9 @@ class CompatibilityResolver:
                 reasons.append(
                     "exact loaded provider/ABI/architecture binding missing: {}".format(binding)
                 )
+        if capability.historical_qualification_status is not None:
+            warnings.append("historical package label {}; not qualification of this loaded object".format(
+                capability.historical_qualification_status))
         if capability.qualification_status not in _QUALIFIED:
             warnings.append(
                 "provider status is {}; production qualification has not passed".format(

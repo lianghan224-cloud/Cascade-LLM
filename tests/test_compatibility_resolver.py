@@ -49,13 +49,15 @@ class CompatibilityResolverTest(unittest.TestCase):
         self.resolver = CompatibilityResolver(self.registry)
 
     def test_only_performance_qualified_loaded_sm86_fused_is_supported(self):
+        """Retain historical CPU ID; validate execution support, not a fresh performance grant."""
         decision = self.resolver.resolve(
             fake_hardware_profile("sm86"),
             runtime("sm86", loaded=True, abi=(2,)),
             request(),
         )
         self.assertTrue(decision.supported)
-        self.assertEqual(decision.status, "performance_qualified")
+        self.assertEqual(decision.status, "declared")
+        self.assertTrue(any("historical package label performance_qualified" in w for w in decision.warnings))
         self.assertEqual(decision.provider_name, "cutlass_w8a16_sm86_abi2")
 
     def test_aggregate_abi_and_sm_cannot_cross_authorize(self):
