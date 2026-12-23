@@ -57,7 +57,10 @@ class Visitor(ast.NodeVisitor):
         self.out.append((node.lineno, '.'.join(self.stack) or '<module>', rule, short(signature), summary))
 
     def block(self,node):
-        self.stack.append(node.name); self.generic_visit(node); self.stack.pop()
+        self.stack.append(node.name)
+        if re.search(r'(?:B|_b|[Bb]atch_?)[1-9][0-9]*', node.name):
+            self.emit('named-width-implementation',node,ast.Constant(value=node.name))
+        self.generic_visit(node); self.stack.pop()
     visit_ClassDef = visit_FunctionDef = visit_AsyncFunctionDef = block
 
     def seed(self,tree):

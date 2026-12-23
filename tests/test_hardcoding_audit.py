@@ -29,6 +29,9 @@ class TestHardcodingGate(unittest.TestCase):
     def test_batch7(self):
         _,err=self.run_case("def select(batch_size):\n    return batch_size == 7\n")
         self.assertEqual([r["rule"] for r in err],["batch-bound"])
+        for case in ("class NativeB7Backend: pass", "def packed_b13(): pass"):
+            _,err=self.run_case(case)
+            self.assertEqual([r["rule"] for r in err],["named-width-implementation"])
 
     def test_model_name(self):
         _,err=self.run_case("def select(cfg):\n    if cfg.model_type == 'new_family': return 1\n")
