@@ -37,7 +37,8 @@
       "test_compatibility_report",
       "test_hardware_provider_registry",
       "test_hardcode_hardware_domains",
-      "test_hardcoding_audit"
+      "test_hardcoding_audit",
+      "test_hc_ragged_contract"
     ],
     "dense_fake": [
       "test_dense_decode_execution",

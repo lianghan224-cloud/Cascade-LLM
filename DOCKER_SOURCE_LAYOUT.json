@@ -198,6 +198,12 @@
     "layer_streaming/attention/paged/native_serial_rows.py": {
       "executable": false
     },
+    "layer_streaming/attention/paged/native_varlen_abi.py": {
+      "executable": false
+    },
+    "layer_streaming/attention/paged/native_varlen_pack.py": {
+      "executable": false
+    },
     "layer_streaming/attention/paged/native_varlen_research.py": {
       "executable": false
     },
@@ -544,6 +550,9 @@
       "executable": false
     },
     "layer_streaming/legacy_batch_recipes.py": {
+      "executable": false
+    },
+    "layer_streaming/legacy_schedule_capability.py": {
       "executable": false
     },
     "layer_streaming/llama31.py": {
@@ -1276,6 +1285,9 @@
       "executable": false
     },
     "tests/test_hardware_provider_registry.py": {
+      "executable": false
+    },
+    "tests/test_hc_ragged_contract.py": {
       "executable": false
     },
     "tests/test_humaneval_isolation.py": {
