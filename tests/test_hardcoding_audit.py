@@ -40,6 +40,11 @@ class TestHardcodingGate(unittest.TestCase):
     def test_duplicate_sm_declaration(self):
         _,err=self.run_case("ALLOWED_SM = (80,86,89)\n")
         self.assertEqual([r["rule"] for r in err],["device-declaration"])
+        _,err=self.run_case("for arch in ('sm80','sm90'): install(arch)")
+        self.assertEqual([r['rule'] for r in err],['iterated-device-domain'])
+        for kind in ('performance_qualified','numerically_qualified'):
+            _,err=self.run_case("qualification_status = %r" % kind)
+            self.assertEqual([r['rule'] for r in err],['qualification-source'])
 
     def test_config_promotes_qualification(self):
         for text, path in [("def build(cfg):\n    return {'production_qualified':cfg.get('skip_probe')}\n","layer_streaming/entry.py"),

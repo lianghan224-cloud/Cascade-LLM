@@ -20,7 +20,7 @@ MODEL = re.compile(r'llama|qwen|olmoe|deepseek|mistral|gemma', re.I)
 WIDTH = re.compile(r'(?:batch|width|n_req|max_active|num_req|row_count|n_rows|request_count|len\(request|len\(row)|^(?:b|n)$', re.I)
 LENGTH = re.compile(r'length|context|seq_len|token|kv_len|page_size', re.I)
 HARDWARE = re.compile(r'(?:^|_)sms?(?:_|$)|\bsm\b|arch|compute_cap|capability|device_name|device_cap|\bcap\b|supported_sm|target_sm|compiled_sm', re.I)
-PROMOTE = re.compile(r'^(production|qualified|gpu_qualified|accepted|production_qualified|validated|release_qualified)$', re.I)
+PROMOTE = re.compile(r'^(production|qualified|gpu_qualified|accepted|production_qualified|numerically_qualified|performance_qualified|validated|release_qualified)$', re.I)
 QUALFIELD = re.compile(r'qualif|production|support_level|admission|release_status|validation_status|is_verified|is_validated|capability_level', re.I)
 PROVIDER = re.compile(r'(?:native_flash|generic_cuda|tiered_streaming|cutlass_sm|gather_sdpa|qwen4_sim_private|_b[248](?:_|$))', re.I)
 RAW = re.compile(r'sm[_ -]?\d{2,3}\b|compute_\d{2,3}|(?:llama|qwen|olmoe|deepseek)[-_. /a-z0-9]*|(?:batch(?:_size|_width)?|context(?:_length)?)\s*[:=]\s*\d+|(?:qualifi\w*|support_level|production)\W{1,7}(?:production|true|qualified)\b|native_flash_sdpa\S*|generic_cuda', re.I)
@@ -134,6 +134,17 @@ class Visitor(ast.NodeVisitor):
         elif nums and LENGTH.search(expr): rule = 'token-page-bound'
         else: rule = None
         self.emit(rule,node,node) if rule else self.alias_rule(node)
+        self.generic_visit(node)
+
+    def visit_For(self,node):
+        # A capability table built by a loop is still a copied hardware domain.
+        # Distinguish operation over a declared domain from a fresh literal list.
+        if (isinstance(node.iter,(ast.Tuple,ast.List,ast.Set,ast.Dict)) and
+                all(isinstance(x,(ast.Tuple,ast.List,ast.Set,ast.Dict,ast.Constant,ast.Load)) for x in ast.walk(node.iter))):
+            vals=[x.value for x in ast.walk(node.iter) if isinstance(x,ast.Constant)]
+            if any(isinstance(v,str) and SM.search(v) for v in vals) or (
+                HARDWARE.search(ast.unparse(node.target)) and any(type(v) is int for v in vals)):
+                self.emit('iterated-device-domain',node,node.iter)
         self.generic_visit(node)
 
     def visit_Match(self,node):
