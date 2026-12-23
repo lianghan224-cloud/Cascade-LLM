@@ -63,3 +63,24 @@ class ContextModules:
                         raise NVRTCError("cannot unload a foreign CUDA context")
                     module.close()
                     del self._entries[slot]
+
+class ModuleLifecycle:
+    """Serialize submissions with draining/unload; a failed close permits only retry."""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._state = "open"
+
+    def submit(self, operation):
+        with self._lock:
+            if self._state != "open":
+                raise NVRTCError("CUDA module closed or pending failed close")
+            return operation()
+
+    def close(self, drain_and_unload):
+        with self._lock:
+            if self._state == "closed":
+                return
+            self._state = "closing"
+            # Retain this state after an error. No new work may use the handle.
+            drain_and_unload()
+            self._state = "closed"

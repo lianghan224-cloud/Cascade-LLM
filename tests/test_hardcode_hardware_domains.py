@@ -112,3 +112,40 @@ class HardwareDomains(unittest.TestCase):
             self.assertIn('CUDAKernelModule',names)
             self.assertTrue(any(isinstance(n,ast.Lambda) and n.args.args[0].arg=='owner' and
                 isinstance(n.body,ast.Call) and ast.unparse(n.body.args[-1])=='owner' for n in ast.walk(body)))
+
+    def test_submission_and_close_are_serialized_and_failures_quarantine(self):
+        import ctypes,threading
+        from layer_streaming.providers.generic_cuda.module_cache import ModuleLifecycle
+        m=object.__new__(nvrtc.CUDAKernelModule);m._owner=(11,0,1)
+        m._lifecycle=ModuleLifecycle();m._module=ctypes.c_void_p(1);m._functions={'k':object()}
+        m._cuda=Mock();order=[];inside=threading.Event();release=threading.Event();closing=threading.Event()
+        def queued_submit():
+            order.append('submit');inside.set()
+            if not release.wait(5):raise AssertionError('missing release')
+            order.append('submitted')
+        def drain():
+            order.append('sync');return 0
+        def unload(handle):
+            order.append('unload');return 0
+        m._cuda.cuCtxSynchronize.side_effect=drain;m._cuda.cuModuleUnload.side_effect=unload
+        def close():
+            closing.set();m.close()
+        with patch.object(nvrtc,'context_identity',return_value=m._owner), ThreadPoolExecutor(max_workers=2) as pool:
+            f=pool.submit(m._lifecycle.submit,queued_submit)
+            self.assertTrue(inside.wait(3));c=pool.submit(close);self.assertTrue(closing.wait(3))
+            release.set();f.result(5);c.result(5);m.close()
+            self.assertEqual(order,['submit','submitted','sync','unload'])
+            with self.assertRaises(nvrtc.NVRTCError):m._lifecycle.submit(lambda:self.fail('late submit'))
+        q=ModuleLifecycle()
+        with self.assertRaisesRegex(RuntimeError,'unproven'):q.close(Mock(side_effect=RuntimeError('unproven')))
+        with self.assertRaises(nvrtc.NVRTCError):q.submit(lambda:self.fail('failed close reused'))
+        fin=Mock();q.close(fin);q.close(fin);fin.assert_called_once()
+
+    def test_missing_context_id_refuses_without_fallback(self):
+        from types import SimpleNamespace
+        fake=SimpleNamespace(cuCtxGetCurrent=Mock(),cuCtxGetDevice=Mock())
+        module_cache._context_driver.cache_clear()
+        with patch.object(module_cache.ctypes,'CDLL',return_value=fake):
+            with self.assertRaisesRegex(nvrtc.NVRTCError,'cuCtxGetId'):
+                module_cache.context_identity(0)
+        module_cache._context_driver.cache_clear()

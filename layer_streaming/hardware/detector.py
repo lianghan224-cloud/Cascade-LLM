@@ -50,9 +50,8 @@ def _registered_provider_runtime():
         from ..backends import default_backend_registry
 
         for backend in default_backend_registry().values():
-            provider_name = str(getattr(backend, "provider_name", ""))
-            if not provider_name:
-                continue
+            # Display names are optional. Only an object-bound report can
+            # contribute a registered extension identity.
             version = getattr(backend, "provider_version", None)
             if version is not None:
                 versions.add(int(version))

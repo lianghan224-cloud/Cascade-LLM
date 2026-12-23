@@ -2,8 +2,7 @@
 
 import ctypes
 from pathlib import Path
-import threading
-from .module_cache import NVRTCError, context_identity, ContextModules
+from .module_cache import ContextModules, ModuleLifecycle, NVRTCError, context_identity
 
 
 
@@ -61,7 +60,7 @@ class CUDAKernelModule:
         self.function_names = tuple(functions)
         self._nvrtc = _load_nvrtc()
         self._cuda = ctypes.CDLL("libcuda.so.1")
-        self._lock = threading.RLock()
+        self._lifecycle = ModuleLifecycle()
         self._module = ctypes.c_void_p()
         self._functions = {}
         self._configure_apis()
@@ -232,10 +231,6 @@ class CUDAKernelModule:
             self._functions[name] = function
 
     def launch(self, name, grid, block, stream, arguments, shared_memory=0):
-        try:
-            function = self._functions[name]
-        except KeyError:
-            raise KeyError("unknown CUDA kernel {}".format(name))
         keepalive = []
         argument_pointers = []
         for ctype, value in arguments:
@@ -245,10 +240,14 @@ class CUDAKernelModule:
         parameter_array = (ctypes.c_void_p * len(argument_pointers))(
             *argument_pointers
         )
-        with self._lock:
+        def submit():
             self._check_owner()
             if not self._module:
                 raise NVRTCError("CUDA kernel module is already closed")
+            try:
+                function = self._functions[name]
+            except KeyError:
+                raise KeyError("unknown CUDA kernel {}".format(name))
             self._check_cuda(
                 self._cuda.cuLaunchKernel(
                     function,
@@ -266,11 +265,14 @@ class CUDAKernelModule:
                 "cuLaunchKernel({})".format(name),
             )
 
+        return self._lifecycle.submit(submit)
+
     def close(self):
-        with self._lock:
+        self._check_owner()
+        def drain_and_unload():
             if self._module:
-                self._check_owner()
                 self._check_cuda(self._cuda.cuCtxSynchronize(), "quiesce before module unload")
                 self._check_cuda(self._cuda.cuModuleUnload(self._module), "cuModuleUnload")
                 self._module = ctypes.c_void_p()
                 self._functions.clear()
+        self._lifecycle.close(drain_and_unload)
