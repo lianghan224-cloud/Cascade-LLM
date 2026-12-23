@@ -83,9 +83,10 @@ def _run_deepseek_text_tokens_cpu(token_ids, config, tensors, states, run_layers
     """Embed tiny text tokens and apply the selected MLA/MoE layer reference."""
     width = _value(config, "hidden_size")
     vocab = _value(config, "vocab_size")
-    if (not isinstance(width, int) or width < 1
-            or not isinstance(vocab, int) or vocab < 1
-            or not torch.is_tensor(token_ids) or token_ids.ndim != 2
+    if (type(width) is not int or width < 1
+            or type(vocab) is not int or vocab < 1
+            or not torch.is_tensor(token_ids) or token_ids.device.type != "cpu"
+            or token_ids.ndim != 2 or token_ids.shape[0] < 1
             or token_ids.dtype != torch.long or token_ids.shape[1] < 1
             or bool(((token_ids < 0) | (token_ids >= vocab)).any())):
         raise ValueError("DeepSeek text token IDs are invalid")

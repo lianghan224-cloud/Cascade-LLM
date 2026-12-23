@@ -27,7 +27,7 @@ def deepseek_requirements(config, *, grouped):
     if grouped:
         for name in ("n_group", "topk_group"):
             value = _value(config, name)
-            if not isinstance(value, int) or value <= 0:
+            if type(value) is not int or value <= 0:
                 raise ValueError("deepseek_v3 requires positive {}".format(name))
         requirements.append("grouped routing")
         quant = _value(config, "quantization_config") or {}
@@ -36,7 +36,7 @@ def deepseek_requirements(config, *, grouped):
         if quant.get("quant_method") == "fp8":
             block = quant.get("weight_block_size")
             if not isinstance(block, (list, tuple)) or len(block) != 2 or any(
-                not isinstance(size, int) or size <= 0 for size in block
+                type(size) is not int or size <= 0 for size in block
             ):
                 raise ValueError("deepseek_v3 FP8 requires a two-dimensional positive weight_block_size")
             requirements.append("block FP8")

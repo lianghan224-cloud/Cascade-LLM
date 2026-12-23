@@ -36,7 +36,14 @@ class CPUReferenceEntryTest(unittest.TestCase):
                 else:
                     config = LlamaConfig(**common)
                     model = LlamaForCausalLM(config)
-                model.to(torch.bfloat16).save_pretrained(checkpoint, safe_serialization=True)
+                # Direct immutable HF fixture serialization (avoid unwrap_model importing
+                # torch._dynamo while the independent CPU guard blocks CUDA Event classes).
+                from safetensors.torch import save_file
+                model.to(torch.bfloat16)
+                config.architectures = [type(model).__name__]
+                config.save_pretrained(checkpoint)
+                save_file(model.state_dict(), str(checkpoint / "model.safetensors"),
+                          metadata={"format":"pt"})
                 backend = Tokenizer(WordLevel({"<unk>": 0, "hello": 1},
                                               unk_token="<unk>"))
                 backend.pre_tokenizer = Whitespace()

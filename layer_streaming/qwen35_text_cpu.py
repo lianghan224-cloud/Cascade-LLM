@@ -53,9 +53,10 @@ def run_qwen35_text_tokens_cpu(token_ids, config, tensors, state, *, cos, sin):
     text = _value(config, "text_config") or config
     hidden_size = _value(text, "hidden_size")
     vocab = _value(text, "vocab_size")
-    if (not isinstance(hidden_size, int) or hidden_size < 1
-            or not isinstance(vocab, int) or vocab < 1
-            or not torch.is_tensor(token_ids) or token_ids.ndim != 2
+    if (type(hidden_size) is not int or hidden_size < 1
+            or type(vocab) is not int or vocab < 1
+            or not torch.is_tensor(token_ids) or token_ids.device.type != "cpu"
+            or token_ids.ndim != 2 or token_ids.shape[0] < 1
             or token_ids.dtype != torch.long or token_ids.shape[1] < 1
             or bool(((token_ids < 0) | (token_ids >= vocab)).any())):
         raise ValueError("Qwen3.5 token IDs are invalid")

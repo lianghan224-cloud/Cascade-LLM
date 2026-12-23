@@ -17,12 +17,17 @@ def run_cpu_reference(checkpoint, config, tokenizer, prompt, *, max_new_tokens,
     policy = ExecutionPolicy.from_config(config)
     plan = adapter.build_execution_plan(config, policy)
     adapter.validate_checkpoint(checkpoint, config, policy).raise_for_error()
-    if not 1 <= top_k <= plan.geometry.vocab_size:
+    if type(max_new_tokens) is not int or max_new_tokens <= 0:
+        raise ValueError("max_new_tokens must be a positive token count")
+    if type(top_k) is not int or not 1 <= top_k <= plan.geometry.vocab_size:
         raise ValueError("top_k is outside vocabulary range")
     encoded = tokenizer(prompt, return_tensors="pt")
     input_ids = encoded.input_ids
-    if input_ids.numel() < 1:
-        raise ValueError("tokenizer produced an empty prompt")
+    if (not isinstance(input_ids, torch.Tensor) or input_ids.device.type != "cpu"
+            or input_ids.dtype != torch.long or input_ids.ndim != 2
+            or input_ids.shape[0] != 1 or input_ids.shape[1] == 0
+            or bool(((input_ids < 0) | (input_ids >= plan.geometry.vocab_size)).any())):
+        raise ValueError("expected one nonempty CPU int64 tokenizer row within vocabulary")
     if input_ids.shape[1] + max_new_tokens > plan.geometry.max_position_embeddings:
         raise ValueError("CPU reference request exceeds model context")
     if model_type == "qwen3":
