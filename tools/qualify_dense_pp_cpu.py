@@ -101,8 +101,16 @@ def run(args, facts, n, rid):
                 rt.admit_request(i,48); owners[i]=kv.create_request(48,request_id=i); hist[i]=[]; shadow[i]=serial.create_request(48,request_id=i)
             def release(i):
                 rt.release_request(i); kv.quiesce(); kv.release(owners.pop(i)); serial.release(shadow.pop(i))
+            facts["work_item_widths"] = []
             def submit(payload):
+                # Same frozen owner histories, independent PP process groups. The
+                # one-owner arm is a control, never counted as a ragged batch.
+                groups = ({i: x} for i, x in payload.items()) if args.one_owner_steps else (payload,)
+                for group in groups:
+                    submit_group(group)
+            def submit_group(payload):
                 ids=tuple(payload)
+                facts["work_item_widths"].append(len(ids))
                 ex.kv_cache=RaggedBatchKVCache(kv,[owners[i] for i in ids])
                 pos=[list(range(len(hist[i]),len(hist[i])+len(payload[i]))) for i in ids]
                 scores=rt.run_batch_work_item(ex,ids,list(payload.values()),pos)
@@ -121,6 +129,7 @@ def run(args, facts, n, rid):
                     if not torch.isfinite(actual).all() or not torch.allclose(actual,ref,atol=.05,rtol=.05):
                         raise AssertionError("full-vocabulary mismatch")
                     facts["rows"].append(dict(owner=i,tokens=hist[i].copy(),vocab=actual.numel(),
+                        logits_sha256=hashlib.sha256(actual.detach().cpu().contiguous().numpy().tobytes()).hexdigest(),
                         serial_bitwise=True,max_abs=(actual-ref).abs().max().item(), greedy=actual.argmax().item()==ref.argmax().item(),
                         ordered_top10=torch.topk(actual,10).indices.tolist()==torch.topk(ref,10).indices.tolist()))
             try:
@@ -153,6 +162,8 @@ def main():
     p.add_argument("--out",required=True,type=Path)
     p.add_argument("--fixture",required=True,type=Path)
     p.add_argument("--model",choices=["llama","qwen3"],required=True)
+    p.add_argument("--one-owner-steps", action="store_true",
+                   help="control: run identical owner histories in physical PP work items of width one")
     p.add_argument("--fault",choices=["none","stage","order","timeout"],default="none")
     p.add_argument("--timeout",type=int,default=8)
     a=p.parse_args()
