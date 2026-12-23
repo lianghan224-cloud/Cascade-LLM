@@ -49,7 +49,12 @@
       "test_hc_expert_ticket",
       "test_d2_reference_placement",
       "test_generic_separate_panel",
-      "test_deployment_manifest_preflight"
+      "test_deployment_manifest_preflight",
+      "test_hc11_real_dynamic_widths",
+      "test_hc_v11_kv_sites",
+      "test_v11_runtime_boundaries",
+      "test_hc11_operator_evidence",
+      "test_olmoe_dynamic_semantics"
     ],
     "dense_fake": [
       "test_dense_decode_execution",
