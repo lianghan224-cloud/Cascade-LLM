@@ -54,7 +54,8 @@
       "test_hc_v11_kv_sites",
       "test_v11_runtime_boundaries",
       "test_hc11_operator_evidence",
-      "test_olmoe_dynamic_semantics"
+      "test_olmoe_dynamic_semantics",
+      "test_hc_v11_reference"
     ],
     "dense_fake": [
       "test_dense_decode_execution",
