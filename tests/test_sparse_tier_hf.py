@@ -71,6 +71,12 @@ class IndependentHFQuality(unittest.TestCase):
         # A measured strict discrepancy is evidence, not a condition to skip the quality test.
         self.assertEqual(list(actual.shape),[96,97])
         self.assertEqual(ref.shape,actual.shape)
+        from tools.qualify_sparse_tier_cpu import strict_receipt
+        scored=strict_receipt(actual,ref,result["rows"])
+        self.assertEqual(scored["status"],"STRICT_FAIL")
+        self.assertFalse(scored["production_qualified"])
+        self.assertEqual(scored["real_gpu"],"NOT_RUN")
+        self.assertTrue(scored["failures"])
         self.assertEqual(len(result["selections"]),96)
         self.assertTrue(all(x["allclose"] for x in result["rows"] if x["query_len"]>1))
     def test_quest(self): self.check("quest_headmean_research")
