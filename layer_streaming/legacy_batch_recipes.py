@@ -64,3 +64,32 @@ def qwen3_legacy_recipe(self, config):
         (g.num_attention_heads, g.num_key_value_heads, g.head_dim), "bf16", (SERIAL, SHORT4),
         DenseBatchNumerics(Qwen3DecodeExecutor, stream_lm_head=True, linear_backend="bf16_linear"),
     )
+
+
+def olmoe_0924_legacy_recipe(self, config):
+    """Bounded OLMoE execution semantics; not a hardware qualification."""
+    import torch
+    from transformers import OlmoeConfig
+    from .batch_service_plan import BatchServiceModel
+    from .attention.paged.native_flash_sdpa_b2 import NativeFlashSDPAMHASerialRowsBackend
+
+    g = self.build_geometry(config)
+    m = self.build_moe_config(config)
+    if (getattr(config, "model_type", None) != "olmoe"
+            or (g.hidden_size, g.intermediate_size, g.num_hidden_layers, g.vocab_size,
+                g.num_attention_heads, g.num_key_value_heads, g.head_dim, m.num_experts, m.experts_per_token)
+            != (2048, 1024, 16, 50304, 16, 16, 128, 64, 8)
+            or g.hidden_act != "silu" or g.tie_word_embeddings or g.rope_scaling is not None
+            or config.torch_dtype != torch.bfloat16 or getattr(config, "quantization_config", None) is not None
+            or getattr(config, "clip_qkv", None) is not None or m.normalize_topk is not False
+            or g.max_position_embeddings != 4096 or g.rope_theta != 10000.0
+            or g.rms_norm_eps != OlmoeConfig().rms_norm_eps
+            or getattr(config, "partial_rotary_factor", None) is not None
+            or getattr(config, "use_sliding_window", False)
+            or getattr(config, "architectures", None) not in (None, ["OlmoeForCausalLM"])
+            or getattr(config, "sliding_window", None) is not None or getattr(config, "attention_bias", False)
+            or getattr(config, "attention_dropout", 0.0) != 0.0 or getattr(config, "mlp_bias", False)
+            or getattr(config, "use_cache", True) is not True):
+        raise ValueError("phased OLMoE requires the unquantized BF16 0924 MHA / 64-expert top-8 profile")
+    return BatchServiceModel((g.num_attention_heads, g.num_key_value_heads, g.head_dim), "bf16",
+                             (NativeFlashSDPAMHASerialRowsBackend.name,))

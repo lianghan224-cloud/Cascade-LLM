@@ -1,5 +1,6 @@
 """MoE model adapters and additive execution-plan sidecars."""
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Mapping
@@ -143,7 +144,18 @@ def _append_linear_specs(specs, name, shape, role, policy):
     return tuple(names)
 
 
-class OlmoeModelAdapter(ModelAdapter):
+class SparsePlanAdapter(ModelAdapter, ABC):
+    """Trusted adapter contract for generic sparse plan discovery, not execution."""
+    @abstractmethod
+    def build_moe_config(self, config, policy=None):
+        """Describe expert routing and tensor layout."""
+
+    @abstractmethod
+    def build_moe_plan(self, config, policy=None):
+        """Bind real weight roles to sparse units."""
+
+
+class OlmoeModelAdapter(SparsePlanAdapter):
     """Adapter for Hugging Face ``olmoe`` checkpoints.
 
     Model-specific names terminate here; Router, Dispatcher and ExpertBackend
@@ -151,39 +163,44 @@ class OlmoeModelAdapter(ModelAdapter):
     """
 
     def declare_research_batch_model(self, config):
-        # Reuse the original expert semantics/weight-layout checks. A new Decode
-        # operator is explicitly research-only even for the original checkpoint.
-        prior = self.declare_phased_batch_model(config)
+        """Declare supported equations, not an authorization for a CUDA leaf."""
+        from math import isfinite
         from ..batch_service_plan import BatchServiceModel
-        return BatchServiceModel(prior.geometry, prior.dtype, ("native_flash_sdpa_decode_varlen_research",))
+        from ..model_registry import resolve_model
+        from ..specs import normalize_dtype
+
+        g=self.build_geometry(config)
+        m=self.build_moe_config(config)
+        layers=resolve_model(config).layers
+        geometry=(g.num_attention_heads,g.num_key_value_heads,g.head_dim)
+        if (not layers or len(layers)!=g.num_hidden_layers or not all(
+                layer.attention=="mha" and layer.ffn=="routed_moe"
+                and layer.qk_norm=="projection_width" and layer.rope=="rotary"
+                and layer.residual=="residual_add" and layer.state_kinds==("paged_kv",)
+                and (layer.heads.query_heads,layer.heads.key_value_heads,layer.heads.head_dim)==geometry
+                for layer in layers)):
+            raise ValueError("research OLMoE requires MHA, projection-wide QK normalization and routed experts")
+        if (g.num_attention_heads!=g.num_key_value_heads or g.head_dim%2 or
+                not all(isfinite(n) and n>0 for n in (g.rms_norm_eps,g.rope_theta)) or
+                g.hidden_act!="silu" or g.tie_word_embeddings or g.rope_scaling is not None or
+                _config_value(config,"partial_rotary_factor") is not None or
+                _config_value(config,"use_cache",True) is not True or
+                _config_value(config,"clip_qkv") is not None or
+                _config_value(config,"quantization_config") is not None or
+                normalize_dtype(_config_value(config,"torch_dtype"))!="bfloat16" or
+                any(_config_value(config,k) for k in ("use_sliding_window","sliding_window",
+                       "attention_bias","attention_dropout","mlp_bias","attn_logit_softcapping",
+                       "final_logit_softcapping"))):
+            raise ValueError("research OLMoE requires untied BF16, plain RoPE, causal full attention and SiLU")
+        if (m.router_type!="linear_topk" or m.normalize_topk is not False or
+                m.routed_scaling_factor!=1 or m.has_shared_expert or m.num_shared_experts!=0
+                or m.expert_weight_layout!="gate_up_down" or not 0 < m.experts_per_token <= m.num_experts):
+            raise ValueError("research OLMoE requires unnormalized linear top-k and separate gate/up/down weights")
+        return BatchServiceModel(geometry, "bf16", ("native_flash_sdpa_decode_varlen_research",))
 
     def declare_phased_batch_model(self, config):
-        """Bounded OLMoE execution semantics; not a hardware qualification."""
-        import torch
-        from transformers import OlmoeConfig
-        from ..batch_service_plan import BatchServiceModel
-        from ..attention.paged.native_flash_sdpa_b2 import NativeFlashSDPAMHASerialRowsBackend
-
-        g = self.build_geometry(config)
-        m = self.build_moe_config(config)
-        if (getattr(config, "model_type", None) != "olmoe"
-                or (g.hidden_size, g.intermediate_size, g.num_hidden_layers, g.vocab_size,
-                    g.num_attention_heads, g.num_key_value_heads, g.head_dim, m.num_experts, m.experts_per_token)
-                != (2048, 1024, 16, 50304, 16, 16, 128, 64, 8)
-                or g.hidden_act != "silu" or g.tie_word_embeddings or g.rope_scaling is not None
-                or config.torch_dtype != torch.bfloat16 or getattr(config, "quantization_config", None) is not None
-                or getattr(config, "clip_qkv", None) is not None or m.normalize_topk is not False
-                or g.max_position_embeddings != 4096 or g.rope_theta != 10000.0
-                or g.rms_norm_eps != OlmoeConfig().rms_norm_eps
-                or getattr(config, "partial_rotary_factor", None) is not None
-                or getattr(config, "use_sliding_window", False)
-                or getattr(config, "architectures", None) not in (None, ["OlmoeForCausalLM"])
-                or getattr(config, "sliding_window", None) is not None or getattr(config, "attention_bias", False)
-                or getattr(config, "attention_dropout", 0.0) != 0.0 or getattr(config, "mlp_bias", False)
-                or getattr(config, "use_cache", True) is not True):
-            raise ValueError("phased OLMoE requires the unquantized BF16 0924 MHA / 64-expert top-8 profile")
-        return BatchServiceModel((g.num_attention_heads, g.num_key_value_heads, g.head_dim), "bf16",
-                                 (NativeFlashSDPAMHASerialRowsBackend.name,))
+        from ..legacy_batch_recipes import olmoe_0924_legacy_recipe
+        return olmoe_0924_legacy_recipe(self, config)
 
     def validate_phased_batch_executor(self, config, executor, *, device, kv_runtime):
         from .olmoe_engine import OlmoeAttentionExecutor
@@ -759,6 +776,6 @@ def moe_adapter_for_config(config):
         raise ValueError("no MoE adapter is registered for {!r}".format(model_type)) from error
     if spec.family.factory is not None:
         adapter = spec.adapter()
-        if isinstance(adapter, OlmoeModelAdapter):
+        if isinstance(adapter, SparsePlanAdapter):
             return adapter
     raise ValueError("no MoE adapter is registered for {!r}".format(model_type))
