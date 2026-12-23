@@ -32,6 +32,7 @@ class BatchRequest:
     status: str = "queued"
     remote_released: bool = False
     cleanup_uncertain: str | None = None
+    remote_admission_receipt: object = None
 
     @property
     def capacity_tokens(self):
@@ -271,7 +272,7 @@ class ContinuousBatchScheduler:
                 remote_admit = getattr(self.model_runtime, "admit_request", None)
                 if remote_admit is not None:
                     try:
-                        remote_admit(head.request_id, head.capacity_tokens)
+                        head.remote_admission_receipt=remote_admit(head.request_id, head.capacity_tokens)
                     except BaseException:
                         state_runtime.release(state)
                         raise
@@ -325,7 +326,10 @@ class ContinuousBatchScheduler:
                 raise
             if remote_release is not None and not request.remote_released:
                 try:
-                    remote_release(request.request_id)
+                    if getattr(self.model_runtime,"requires_remote_admission_receipt",False):
+                        remote_release(request.request_id,receipt=request.remote_admission_receipt)
+                    else:
+                        remote_release(request.request_id)
                 except BaseException as error:
                     # Sending another release after an uncertain ACK can repeat a
                     # committed operation. The transport lacks a retry receipt.

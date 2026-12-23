@@ -1,5 +1,6 @@
 """Sequential N-rank PP work items for the continuous batch scheduler."""
 
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import torch
@@ -60,10 +61,16 @@ def _bind_received_work(descriptor, ids, lengths, positions, owners, epochs, pha
     return meta
 
 
+@dataclass(frozen=True,eq=False)
+class _RemoteAdmission:
+    request_id: int
+    epoch: int
+
 class PipelineBatchRuntime:
     """Rank-zero scheduler hooks; each work item visits every rank once."""
 
     requires_explicit_phase = True
+    requires_remote_admission_receipt = True
 
     def __init__(self, transport, controls, acks, forwards, result, rank, plan,
                  executor, weights, kv_runtime, *, streaming_runtime=None,
@@ -109,7 +116,7 @@ class PipelineBatchRuntime:
     def _command(self, opcode, request_id=0, capacity=0, *, descriptor=None):
         if self.closed or self.close_error is not None or (self.closing and opcode!=4):
             raise RuntimeError("PP runtime no longer accepts commands")
-        if self.quarantined and opcode not in (2,4):
+        if self.quarantined and opcode not in (2,4,5):
             raise RuntimeError("PP model step failed: restart the isolated group")
         if self.transport.broken:
             raise RuntimeError("PP transport is broken; command cannot be sent")
@@ -149,15 +156,28 @@ class PipelineBatchRuntime:
         try:
             self._acks(step)
         except Exception:
-            # A failed admission may have succeeded on earlier ranks.
-            self.release_request(request_id)
+            # Only roll back the generation actually attempted. A peer that did
+            # not install it may acknowledge absence; a different live owner may not.
+            try:
+                self._acks(self._command(5,request_id,step))
+            except BaseException:
+                self.quarantined=True
+                raise
             raise
-        self._owner_epochs[request_id] = step
+        lease=_RemoteAdmission(request_id,step)
+        self._owner_epochs[request_id]=lease
+        return lease
 
-    def release_request(self, request_id):
-        step = self._command(2, request_id)
-        self._acks(step)
-        self._owner_epochs.pop(request_id,None)
+    def release_request(self, request_id, *, receipt):
+        current=self._owner_epochs.get(request_id)
+        if type(receipt) is not _RemoteAdmission or current is not receipt or receipt.request_id!=request_id:
+            raise ValueError("stale or foreign PP admission receipt")
+        try:
+            self._acks(self._command(2,request_id,receipt.epoch))
+        except BaseException:
+            self.quarantined=True
+            raise
+        del self._owner_epochs[request_id]
 
     def run_batch_work_item(self, executor, request_ids, tokens, positions):
         request_ids = tuple(request_ids)
@@ -187,7 +207,7 @@ class PipelineBatchRuntime:
         meta.check_positions(positions)
         if any(i not in self._owner_epochs for i in request_ids):
             raise ValueError("PP owner has not been admitted")
-        rows = torch.tensor([(self._owner_epochs[i],start,n) for i,start,n in zip(request_ids,meta.starts,lengths)],
+        rows = torch.tensor([(self._owner_epochs[i].epoch,start,n) for i,start,n in zip(request_ids,meta.starts,lengths)],
                             dtype=torch.long,device=self.device)
         step = self._command(3, _PHASE_TO_WIRE[meta.phase], _WORK_ABI, descriptor=(request_ids,rows))
         original = executor.kv_cache
@@ -279,7 +299,7 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
             if opcode == 4:
                 stop_step=step
                 return failures
-            if opcode in (1, 2):
+            if opcode in (1, 2, 5):
                 accepted = 1
                 try:
                     if opcode == 1:
@@ -289,7 +309,11 @@ def serve_pipeline_batch_rank(transport, controls, acks, forwards, result,
                         epochs[request_id] = step
                     else:
                         state = states.get(request_id)
+                        if state is None and opcode!=5:
+                            raise ValueError("PP release has no live admission")
                         if state is not None:
+                            if epochs.get(request_id)!=capacity:
+                                raise ValueError("PP release/rollback admission epoch differs")
                             kv_runtime.quiesce()
                             kv_runtime.release(state)
                             del states[request_id]

@@ -100,11 +100,11 @@ def run(args, facts, n, rid):
             sole=plan_pipeline_ranks(plan,("cpu:0",))[0]
             serial_ex=exe(config,full,kv_cache=SimpleNamespace(sequence_length=lambda:0),
                     top_k=config.vocab_size,requestwise_linear=True)
-            owners={}; shadow={}; hist={}
+            owners={}; shadow={}; hist={}; remote_lease={}
             def admit(i):
-                rt.admit_request(i,48); owners[i]=kv.create_request(48,request_id=i); hist[i]=[]; shadow[i]=serial.create_request(48,request_id=i)
+                remote_lease[i]=rt.admit_request(i,48); owners[i]=kv.create_request(48,request_id=i); hist[i]=[]; shadow[i]=serial.create_request(48,request_id=i)
             def release(i):
-                rt.release_request(i); kv.quiesce(); kv.release(owners.pop(i)); serial.release(shadow.pop(i))
+                rt.release_request(i,receipt=remote_lease[i]); del remote_lease[i]; kv.quiesce(); kv.release(owners.pop(i)); serial.release(shadow.pop(i))
             facts["work_item_widths"] = []
             from layer_streaming.batch_schedule import WorkItemMeta
             def submit(phase,payload):
