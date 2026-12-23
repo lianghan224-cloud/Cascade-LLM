@@ -559,8 +559,8 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                        else prefill_cap if native_batch else args.max_batch_size * args.prefill_chunk_tokens)
     requestwise_linear = args.requestwise_numerics or args.aligned_bf16 or native_batch is not None
     safety_bytes = safety_margin_mib * 1024 ** 2
-    if native_batch:
-        safety_bytes += native_batch.decode_workspace_bytes + native_batch.prefill_workspace_bytes
+    phase_workspace_bytes = ((native_batch.decode_workspace_bytes + native_batch.prefill_workspace_bytes)
+                             if native_batch else 0)
     if args.device == "cuda":
         for rank in ranks:
             _, budget = plan_dense_rank_budget(
@@ -570,7 +570,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                 gpu_weight_budget_bytes=args.gpu_weight_budget_mib * 1024 ** 2,
                 pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
                 host_budget_bytes=args.host_budget_mib * 1024 ** 2,
-                safety_margin_bytes=safety_bytes,
+                safety_margin_bytes=safety_bytes, attention_workspace_bytes=phase_workspace_bytes,
                 requestwise_linear=requestwise_linear,
                 numerics=numerics,
             )
@@ -736,7 +736,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                     pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
                     host_budget_bytes=args.host_budget_mib * 1024 ** 2,
                     gpu_free_bytes=free_bytes,
-                    safety_margin_bytes=safety_bytes,
+                    safety_margin_bytes=safety_bytes, attention_workspace_bytes=phase_workspace_bytes,
                     requestwise_linear=requestwise_linear,
                     numerics=numerics,
                     backend_plan=decision,

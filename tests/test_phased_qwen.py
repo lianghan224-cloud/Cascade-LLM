@@ -121,7 +121,7 @@ class PublicPhasedQwen(unittest.TestCase):
         # Establish the real model class / host RoPE / streaming vocabulary ABI.
         # No checkpoint read. Avoid substituting either the executor or rank engine.
         opened = SimpleNamespace(store=object(), resident=SimpleNamespace(device=torch.device("cpu")),
-                                 runtime=object(), vocab_runtime=SimpleNamespace(stream_lm_head=True,
+                                 runtime=SimpleNamespace(), vocab_runtime=SimpleNamespace(stream_lm_head=True,
                                  requestwise_projection=False), timings_seconds={})
         limits = dict(slots=2, prefetch_depth=2, top_k=10, max_batch_tokens=2048,
                       page_count=258, page_size=16, gpu_weight_budget_bytes=4 << 30,
@@ -129,6 +129,8 @@ class PublicPhasedQwen(unittest.TestCase):
         with patch("layer_streaming.engine.open_dense_streaming_resources",return_value=opened) as loader:
             with DenseRankStreamingEngine(cfg,self.directory,plan,rank,"cuda:0",kv,**limits) as engine:
                 self.assertIs(type(engine.executor),Qwen3DecodeExecutor)
+                self.assertEqual(opened.runtime.resource_envelope.phase_workspace,
+                                 service.prefill_workspace_bytes + service.decode_workspace_bytes)
                 self.assertIs(engine.executor.resident,opened.resident)
                 self.assertIs(engine.executor.vocab_runtime,opened.vocab_runtime)
                 self.assertIs(engine.executor.kv_cache,kv)
@@ -137,6 +139,10 @@ class PublicPhasedQwen(unittest.TestCase):
                 freq = engine.executor.rotary.inv_freq
                 self.assertEqual((freq.device.type,freq.dtype),("cpu",torch.float32))
                 self.assertIs(engine.executor.rotary.original_inv_freq,freq)
+            self.assertEqual(loader.call_count,1)
+            with self.assertRaisesRegex(ValueError, "attention workspace"):
+                DenseRankStreamingEngine(cfg,self.directory,plan,rank,"cuda:0",kv,
+                    attention_workspace_bytes=service.prefill_workspace_bytes+service.decode_workspace_bytes-1,**limits)
             self.assertEqual(loader.call_count,1)
             self.assertFalse(loader.call_args.kwargs["allow_extra"])
             loader.reset_mock()
@@ -164,7 +170,7 @@ class PublicPhasedQwen(unittest.TestCase):
             vocab_chunk_bytes=4<<20, linear_backend=receipt.dense_numerics.linear_backend))
         rank,=plan_pipeline_ranks(storage,["cuda:0"])
         opened=SimpleNamespace(store=object(),resident=SimpleNamespace(device=torch.device("cpu")),
-            runtime=object(),vocab_runtime=SimpleNamespace(stream_lm_head=True,requestwise_projection=False),timings_seconds={})
+            runtime=SimpleNamespace(),vocab_runtime=SimpleNamespace(stream_lm_head=True,requestwise_projection=False),timings_seconds={})
         limits=dict(slots=2,prefetch_depth=2,top_k=10,max_batch_tokens=2048,page_count=258,page_size=16,
             gpu_weight_budget_bytes=4<<30,pinned_budget_bytes=1<<30,requestwise_linear=True,phased_model=receipt)
         with patch("layer_streaming.backend_capability._sm_for_device",return_value=86), \

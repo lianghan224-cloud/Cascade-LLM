@@ -84,7 +84,7 @@ def plan_dense_rank_budget(plan, rank, config, *, slots, page_count, page_size,
                            pinned_budget_bytes, host_budget_bytes=None,
                            gpu_free_bytes=None,
                            safety_margin_bytes=0, requestwise_linear=False,
-                           numerics="native"):
+                           numerics="native", attention_workspace_bytes=0):
     """Reject impossible minimum slots before any host or GPU allocation."""
     local = slice_pipeline_execution_plan(plan, rank)
     if numerics not in {"native", "aligned_bf16"}:
@@ -126,7 +126,9 @@ def plan_dense_rank_budget(plan, rank, config, *, slots, page_count, page_size,
         activation += max_batch_tokens * config.intermediate_size * 4
         activation += Flash2PagedBF16.scratch_limit
         activation += config.max_position_embeddings * 128 * 2
-    total = gpu_weight + kv + activation + int(safety_margin_bytes)
+    if type(attention_workspace_bytes) is not int or attention_workspace_bytes < 0:
+        raise ValueError("attention workspace reservation must be a nonnegative integer byte count")
+    total = gpu_weight + kv + activation + int(safety_margin_bytes) + attention_workspace_bytes
     loading_temp = max((spec.storage_nbytes for spec in local.weights.values()
                         if spec.alias_of is None), default=0)
     host_total = local.host_arena_bytes + pinned + loading_temp
@@ -154,16 +156,7 @@ class DenseRankStreamingEngine:
                  gpu_free_bytes=None,
                  safety_margin_bytes=0, requestwise_linear=False,
                  profile=False, logits_observer=None, numerics="native", phased_model=None,
-                 backend_plan=None):
-        self.local_plan, self.budget = plan_dense_rank_budget(
-            plan, rank, config, slots=slots, page_count=page_count,
-            page_size=page_size, max_batch_tokens=max_batch_tokens,
-            gpu_weight_budget_bytes=gpu_weight_budget_bytes,
-            pinned_budget_bytes=pinned_budget_bytes,
-            host_budget_bytes=host_budget_bytes, gpu_free_bytes=gpu_free_bytes,
-            safety_margin_bytes=safety_margin_bytes,
-            requestwise_linear=requestwise_linear, numerics=numerics,
-        )
+                 backend_plan=None, attention_workspace_bytes=None):
         self.device = torch.device(device)
         if phased_model is not None:
             # Use the trusted adapter receipt, not a caller-supplied executor class.
@@ -182,6 +175,25 @@ class DenseRankStreamingEngine:
             executor_type = rank_entry.legacy_rank_factory(config, device=self.device, numerics=numerics)
         if self.device.type != "cuda":
             raise ValueError("DenseRankStreamingEngine requires CUDA")
+        # This is a distinct provider requirement, not an implicit part of caller
+        # safety margin. Direct bindings and service/plan-only compute it once.
+        if phased_model is not None:
+            phase = phased_model._service
+            required = phase.prefill_workspace_bytes + phase.decode_workspace_bytes
+            if attention_workspace_bytes is not None and attention_workspace_bytes != required:
+                raise ValueError("attention workspace does not match the qualified service")
+            attention_workspace_bytes = required
+        elif attention_workspace_bytes is None:
+            attention_workspace_bytes = 0
+        self.local_plan, self.budget = plan_dense_rank_budget(
+            plan, rank, config, slots=slots, page_count=page_count,
+            page_size=page_size, max_batch_tokens=max_batch_tokens,
+            gpu_weight_budget_bytes=gpu_weight_budget_bytes,
+            pinned_budget_bytes=pinned_budget_bytes,
+            host_budget_bytes=host_budget_bytes, gpu_free_bytes=gpu_free_bytes,
+            safety_margin_bytes=safety_margin_bytes, attention_workspace_bytes=attention_workspace_bytes,
+            requestwise_linear=requestwise_linear, numerics=numerics,
+        )
         # Only the explicitly selected phased service installs this sidecar.
         # The qualified model receipt and actual rank-local storage are unchanged.
         self.backend_plan = backend_plan
