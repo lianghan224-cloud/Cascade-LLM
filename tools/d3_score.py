@@ -114,6 +114,10 @@ def inspect_diag(t,device,arm,nlayers,providers):
     gemm=[{"phase":x["phase"],"op":a["op"],"m":a["lhs"][-2],"calls":a["calls"]}
           for x in ticks for a in x["aten"] if a["op"] in ("aten::mm","aten::addmm","aten::bmm") and len(a["lhs"])>=2]
     marks={"gemm":gemm,"physical_decode_widths":[],"selected_decode_widths":[x["selected_width"] for x in ticks if x["phase"]=="decode"]}
+    marks.update(physical_prefill_widths=[],observed_http_concurrency=t.get("observed_http_concurrency"),
+        selected_prefill_widths=[x["selected_width"] for x in ticks if x["phase"]=="prefill"],
+        physical_width_evidence="NOT_OBSERVED" if device!="cuda" else "route+ATen+completion",
+        gemm_m_definition="left-operand row dimension; not HTTP request or Attention width")
     if device!="cuda":return marks
     require(bool(gemm),"no observed GEMM shapes")
     require(nlayers>0 and len(routes)==len(ticks)*nlayers and t["cuda_events_completed"]==len(routes),"per-layer completion receipts missing")
@@ -142,6 +146,8 @@ def inspect_diag(t,device,arm,nlayers,providers):
                 if a["op"] in LEAVES|{VARLEN_OP}:counts[a["op"]]+=a["calls"]
             require(sum(counts[n] for n in LEAVES)==x["selected_width"]*nlayers and
                     counts[VARLEN_OP]<=counts["aten::_scaled_dot_product_flash_attention"],"missing actual per-row Gather SDPA")
+            # Only AFTER matching actual Gather calls to layers/owners, record per-call width=1.
+            marks["physical_prefill_widths"].extend([1]*(x["selected_width"]*nlayers))
         if physical:
             aten={a["op"]:a["calls"] for a in x["aten"]}
             require(all(aten.get(name)==count for name,count in physical.items()),"ATen/operator receipt mismatch")

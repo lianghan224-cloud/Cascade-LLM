@@ -69,7 +69,7 @@ class StreamingBatchService:
         self._cleanup_retries = {}
         self._fatal_error = None
         self.last_request_id = None
-        self.peak_batch_width = 0
+        self.peak_emitted_rows = 0
         self.timing = timing
         self.timing_sink = timing_sink
         self.request_timings = {}
@@ -99,6 +99,11 @@ class StreamingBatchService:
         self._pump_thread = None
         self._stop = Event()
         self._wake = Event()
+
+    @property
+    def peak_batch_width(self):
+        """Legacy service output-row count. Not a physical Attention batch width."""
+        return self.peak_emitted_rows
 
     def submit(self, request_id, prompt_tokens, *, _borrow_for_http=False, **kwargs):
         with self.lock:
@@ -490,7 +495,7 @@ class StreamingBatchService:
                 return
             result = self.scheduler.step()
         emitted = getattr(result, "emitted", result)
-        self.peak_batch_width = max(self.peak_batch_width, len(emitted))
+        self.peak_emitted_rows = max(self.peak_emitted_rows, len(emitted))
         failures = getattr(result, "failures", {})
         for request_id, token in emitted.items():
             queue = self.streams.get(request_id)

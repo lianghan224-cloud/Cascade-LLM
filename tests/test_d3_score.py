@@ -52,6 +52,20 @@ class D3Contracts(unittest.TestCase):
         for field,val in (("token_ids",[1,3]),("status","OOM"),("end",.2),("queue_seconds",None)):
             x=fixtures();x[-1]["trial"]["requests"][0][field]=val
             with self.assertRaises(ValueError):score(x)
+    def test_missing_operator_evidence_never_uses_width_of_other_observations(self):
+        from tools.d3_score import inspect_diag
+        from layer_streaming.service import StreamingBatchService
+        svc=object.__new__(StreamingBatchService);svc.peak_emitted_rows=7
+        self.assertEqual(svc.peak_batch_width,7)
+        x=inspect_diag({"observed_http_concurrency":8,"ticks":[{"phase":"decode","selected_width":3,
+             "aten":[{"op":"aten::mm","lhs":[9,4],"calls":1}]}],"routes":[]},"cpu","batch",1,{})
+        self.assertEqual((x["observed_http_concurrency"],x["selected_decode_widths"],x["gemm"][0]["m"]),(8,[3],9))
+        self.assertEqual(x["physical_width_evidence"],"NOT_OBSERVED")
+        self.assertEqual(x["physical_decode_widths"],[])
+        with self.assertRaises(ValueError):
+            inspect_diag({"observed_http_concurrency":8,"ticks":[{"phase":"decode","selected_width":3,"aten":[]}],
+                          "routes":[]},"cuda","batch",1,{})
+
     def test_guarded_copy_counter_failure_and_scope(self):
         a={"cumulative_completed_copy_payload_bytes":2,"failed_or_quarantined":False}
         b=dict(a,cumulative_completed_copy_payload_bytes=12)

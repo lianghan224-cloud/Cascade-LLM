@@ -56,7 +56,7 @@ def case(name, panel, req, lim, assertions):
 
 def freeze_matrix(*, geometry, vocab, model_context, target_sm, max_active,
                   max_width, page_size, max_context, max_chunk, max_batch_tokens,
-                  workspace_bytes, seed=SEED, include_fa2=False):
+                  workspace_bytes, seed=SEED, include_fa2=False, probe_widths=()):
     from layer_streaming.attention_target import AttentionTarget
     from layer_streaming.attention.paged.native_varlen_research import NativeVarlenResearchPlan
     positive(model_context,max_context,max_width,vocab,workspace_bytes)
@@ -77,7 +77,15 @@ def freeze_matrix(*, geometry, vocab, model_context, target_sm, max_active,
            "status":"PLAN_ONLY_NOT_QUALIFIED"}
     out,unavailable=[],[]
     primary=requests(vocab,[16]*8,[32]*8,seed)
-    for n in sorted({1,3,4,5,max_width}):
+    positive(*probe_widths)
+    if len(set(probe_widths))!=len(probe_widths): raise ValueError("duplicate probe width")
+    # Keep historical panels intact; add representative/boundary points of THIS declared domain.
+    # Same planner is used for odd or previously unseen widths, never another width-specific executor.
+    representative={1,min(2,max_width),(1+max_width)//2,max(1,max_width-1),max_width}
+    selected=sorted({1,3,4,5,*representative,*probe_widths})
+    scope["width_probes"]={"capability_representatives":sorted(representative),
+                           "additional_explicit":list(probe_widths),"selected":selected}
+    for n in selected:
         if n>max_width:
             unavailable.append({"id":f"width-{n}","expected":"REJECT_OR_QUEUE","reason":"OUTSIDE_SCOPE"})
             continue
@@ -143,7 +151,7 @@ def freeze_matrix(*, geometry, vocab, model_context, target_sm, max_active,
     performance=[]
     for length in (128,2048):
         actual=min(length,max_context-64)
-        for n in sorted({1,max_width,min(3,max_width)}):
+        for n in sorted({1,max_width,min(3,max_width),*(n for n in probe_widths if n<=max_width)}):
             desc={"id":f"performance-L{length}-N{n}","requested_prompt_tokens":length,
                   "actual_prompt_tokens":actual if actual>=1 else None,"generated_tokens":64,
                   "simultaneous_requests":n,"warmup_rounds":2,"paired_rounds":3,
@@ -187,6 +195,7 @@ def main(argv=None):
                  "max-batch-tokens","workspace-mib"):
         p.add_argument("--"+name,type=int,required=True)
     p.add_argument("--include-fa2",action="store_true")
+    p.add_argument("--probe-width",type=int,action="append",default=[],help="additional explicit D2/D3 width (repeatable); out-of-domain is recorded, never admitted")
     a=p.parse_args(argv)
     from layer_streaming.model_registry import resolve_model
     from layer_streaming.model_config import load_local_model_config, check_entry_discovery
@@ -201,7 +210,7 @@ def main(argv=None):
     matrix=freeze_matrix(geometry=(geom.num_attention_heads,geom.num_key_value_heads,geom.head_dim),
        vocab=config.vocab_size,model_context=model_context,target_sm=a.target_sm,max_active=a.max_active,
        max_width=a.max_width,page_size=a.page_size,max_context=a.max_context,max_chunk=a.max_chunk,
-       max_batch_tokens=a.max_batch_tokens,workspace_bytes=a.workspace_mib<<20,include_fa2=a.include_fa2)
+       max_batch_tokens=a.max_batch_tokens,workspace_bytes=a.workspace_mib<<20,include_fa2=a.include_fa2,probe_widths=a.probe_width)
     add_live_case(matrix)
     names=("config.json","model.safetensors.index.json","tokenizer.json","tokenizer_config.json",
            "special_tokens_map.json","tokenizer.model","generation_config.json","vocab.json","merges.txt")

@@ -21,7 +21,7 @@ class AcceptanceMatrix(TestCase):
     def test_fixed_panel_and_separate_visible_and_reservation(self):
         a=matrix(); add_live_case(a)
         p=[x for x in a["cases"] if x["panel"]=="primary"]
-        self.assertEqual([x["limits"]["max_batch_requests"] for x in p],[1,3,4,5])
+        self.assertEqual([x["limits"]["max_batch_requests"] for x in p],[1,2,3,4,5])
         self.assertTrue(all(len(x["requests"])==8 and
             all(len(r["prompt_ids"])==16 and len(r["forced_ids"])==32 for r in x["requests"]) for x in p))
         self.assertTrue(all(x["requests"]==p[0]["requests"] for x in p))
@@ -38,6 +38,20 @@ class AcceptanceMatrix(TestCase):
         live=next(x for x in a["cases"] if x["case_id"]=="live-join-cancel")
         self.assertEqual(live["requests"][-1]["cancel_tick"],6)
         self.assertTrue(live["assertions"]["require_post_cancel"])
+
+    def test_capability_widths_keep_primary_rows_and_record_overflow(self):
+        a=matrix(max_width=13,max_active=16,probe_widths=(6,9,11,14),max_batch_tokens=32)
+        widths={c["case_id"]:c for c in a["cases"]}
+        for n in (2,6,7,9,11,12,13):
+            primary=widths[f"primary-N{n}"]
+            self.assertEqual((sum(len(r["prompt_ids"]) for r in primary["requests"]),
+                              sum(len(r["forced_ids"]) for r in primary["requests"])),(128,256))
+            c=widths[f"width-N{n}"] if n>8 else primary
+            self.assertEqual(c["assertions"]["required_widths"],[n])
+        self.assertTrue(any(x["id"]=="width-14" and x["reason"]=="OUTSIDE_SCOPE" for x in a["unavailable"]))
+        self.assertNotIn("primary-N14",widths)
+        self.assertRaises(ValueError,matrix,probe_widths=(True,))
+        self.assertRaises(ValueError,matrix,probe_widths=(3,3))
 
     def test_scope_rejects_not_silently_shrinks(self):
         a=matrix(max_width=2,max_active=2,max_context=32,max_chunk=8,max_batch_tokens=12)

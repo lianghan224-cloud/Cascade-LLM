@@ -147,7 +147,10 @@ def observation(svc):
     with svc.lock:
         kv=svc.scheduler.kv_runtime.profile_stats()
         return {"actual_attention":kv["actual_attention_execution_summary"],"dispatch":kv["provider_routing_summary"],
-                "peak_batch_width":svc.peak_batch_width,"ready":svc.is_ready()}
+                "peak_batch_width":svc.peak_batch_width,"peak_emitted_rows":svc.peak_emitted_rows,
+                "peak_batch_width_semantics":"legacy alias: scheduler-result mapping size, including non-emitting rows",
+                "physical_attention_width":None,"physical_width_source":"see per-operator completed evidence; not inferred from emitted rows",
+                "ready":svc.is_ready()}
 def execute_requests(svc,identity,bodies):
     if not isinstance(bodies,list) or not bodies:raise ValueError("expected nonempty JSON request list")
     if len(bodies)>svc.scheduler.max_queued:raise ValueError("workload exceeds queue budget")
