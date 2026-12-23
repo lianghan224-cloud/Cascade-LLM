@@ -12,6 +12,7 @@
       "test_single_token_prefill",
       "test_llama_reference",
       "test_tiny_ragged_batch_e2e",
+      "test_requestwise_linear",
       "test_kv_retirement_contract",
       "test_stability"
     ],

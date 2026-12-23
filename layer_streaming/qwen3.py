@@ -5,7 +5,7 @@ from .adapter import (
     _required_int,
 )
 from .specs import WeightSpec, normalize_dtype
-from .llama31 import Llama31DecodeExecutor, _rms_norm
+from .llama31 import Llama31DecodeExecutor
 
 
 class Qwen3ModelAdapter(LlamaModelAdapter):
@@ -111,7 +111,7 @@ class Qwen3DecodeExecutor(Llama31DecodeExecutor):
         ):
             tensor = values[name]
             shape = tensor.shape
-            values[name] = _rms_norm(
+            values[name] = self._requestwise_rms_norm(
                 tensor.reshape(shape[0], shape[1], count, self.head_dim),
                 self.resident[f"{prefix}.{name}_norm.weight"],
                 self.config.rms_norm_eps,

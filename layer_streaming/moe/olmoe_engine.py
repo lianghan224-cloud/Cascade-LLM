@@ -17,7 +17,7 @@ from ..attention.paged.workspace import PagedWorkspaceShape
 from ..engine import open_dense_streaming_resources
 from ..kv.errors import KVUnsupportedError
 from ..kv.policy import KVPolicy
-from ..llama31 import Llama31DecodeExecutor, _rms_norm
+from ..llama31 import Llama31DecodeExecutor
 from ..specs import DTYPE_BYTES
 from .adapters import OlmoeModelAdapter
 from .cache import ExpertCache, UnifiedResidentWeightBudget
@@ -186,7 +186,7 @@ class OlmoeAttentionExecutor(Llama31DecodeExecutor):
                         layer_index, name,
                     )
                 ]
-                value = _rms_norm(value, norm, self.config.rms_norm_eps)
+                value = self._requestwise_rms_norm(value, norm, self.config.rms_norm_eps)
             clip = getattr(self.config, "clip_qkv", None)
             if clip is not None:
                 value = value.clamp(min=-float(clip), max=float(clip))
@@ -430,7 +430,7 @@ def execute_sparse_layers(executor, state, attention_units, run_units, resident,
     for layer, units in enumerate(attention_units):
         state = run_units(executor, state, units=units)
         residual = state.hidden_states
-        normalized = _rms_norm(
+        normalized = executor._requestwise_rms_norm(
             residual,
             resident["model.layers.{}.post_attention_layernorm.weight".format(layer)],
             executor.config.rms_norm_eps,

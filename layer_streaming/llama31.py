@@ -211,6 +211,23 @@ class Llama31DecodeExecutor:
         if self.stage_profile_callback is not None:
             self.stage_profile_callback(phase, stage, layer_index)
 
+    def _requestwise_rms_norm(self, value, weight, epsilon):
+        """Use the same RMS reduction shape as one request without slicing heads."""
+        cache = self.kv_cache
+        if not self.requestwise_linear or not isinstance(cache, RaggedBatchKVCache):
+            return _rms_norm(value, weight, epsilon)
+        lengths = cache.query_lengths
+        if (lengths is None or len(lengths) != len(cache.states)
+                or any(type(n) is not int or n < 1 for n in lengths)
+                or value.ndim not in (3, 4) or value.shape[:2] != (1, sum(lengths))):
+            raise ValueError("request-wise RMSNorm needs positive packed token lengths per request")
+        if len(lengths) == 1:
+            return _rms_norm(value, weight, epsilon)
+        # Input is [1,T,D] or [1,T,H,D]. Keep the resident weight and original
+        # FP32 reduction/BF16 cast; CUDA may otherwise pick a width-dependent reduction.
+        return torch.cat([_rms_norm(chunk, weight, epsilon)
+                          for chunk in value.split(lengths, dim=1)], dim=1)
+
     def _linear(self, layer_index, operation, hidden_states, weight):
         key = self._matrix_key(layer_index, operation)
         if self.linear_profile_callback is not None:
@@ -348,7 +365,7 @@ class Llama31DecodeExecutor:
         prefix = "model.layers.{}".format(layer_index)
         state.layer_values = {
             "residual": state.hidden_states,
-            "normalized": _rms_norm(
+            "normalized": self._requestwise_rms_norm(
                 state.hidden_states,
                 self.resident[
                     "{}.input_layernorm.weight".format(prefix)
@@ -473,7 +490,7 @@ class Llama31DecodeExecutor:
             prefix = "model.layers.{}".format(layer_index)
             state.layer_values = {
                 "residual": state.hidden_states,
-                "normalized": _rms_norm(
+                "normalized": self._requestwise_rms_norm(
                     state.hidden_states,
                     self.resident[
                         "{}.post_attention_layernorm.weight".format(prefix)
@@ -555,7 +572,7 @@ class Llama31DecodeExecutor:
         )
 
     def _final_norm(self, state):
-        return _rms_norm(
+        return self._requestwise_rms_norm(
             state.hidden_states,
             self.resident["model.norm.weight"],
             self.config.rms_norm_eps,
