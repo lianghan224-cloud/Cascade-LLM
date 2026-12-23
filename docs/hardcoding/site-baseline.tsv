@@ -35,7 +35,6 @@ layer_streaming/adapter.py	LlamaModelAdapter.declare_research_batch_model	model-
 layer_streaming/advanced_text_cpu.py	load_tiny_advanced_text_checkpoint_cpu	model-routing	545602d9995ac33b93c1759c	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/advanced_text_cpu.py	load_tiny_advanced_text_checkpoint_cpu	model-routing	c0714d0ff0f19af3269d1af1	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/advanced_text_cpu.py	load_tiny_advanced_text_checkpoint_cpu	model-routing	e22cba09924e157055c4ae74	1	12	model/factory/route mapping; shared calls must consume explicit contract
-layer_streaming/aligned_bf16.py	AlignedLlamaBF16.__init__	device-domain	e67726ac82861eaee0f08c67	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/aligned_bf16.py	AlignedLlamaBF16._norm	token-page-bound	ed36f88c33a6f02705d32046	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/aligned_bf16.py	check_plan	batch-bound	d37a070735632379a97d90c0	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/aligned_bf16.py	check_plan	model-routing	fb7025e34c783767c9dfd274	1	12	model/factory/route mapping; shared calls must consume explicit contract
@@ -49,7 +48,6 @@ layer_streaming/attention/paged/capability.py	PagedAttentionCapability.unsupport
 layer_streaming/attention/paged/capability.py	PagedAttentionCapability.unsupported_reason	batch-bound	e536863cfdd4114dc68a6473	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16._check_dimensions	batch-bound	d1c65e2db6c5515ad3b930b1	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16._check_dimensions	token-page-bound	614ef3fc28bd67e23c56ff52	1	10	token/page shape or legacy length guard; verify representation and boundary
-layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.capability	device-declaration	8f0e9da626310c886117c796	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16.prepare_rows	batch-bound	6f23544b05920e83731439a9	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16Research.admit_append	batch-bound	d1c65e2db6c5515ad3b930b1	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	Flash2PagedBF16Research.admit_append	token-page-bound	28ea666ca71e2529c7e46460	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -61,10 +59,8 @@ layer_streaming/attention/paged/flash2_bf16.py	dense_ranges	batch-bound	242c5b32
 layer_streaming/attention/paged/flash2_bf16.py	dense_ranges	batch-bound	454b65e8836333d1648f10be	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	dense_ranges	batch-bound	6b3cfec98938c6eaa3e3268a	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/flash2_bf16.py	dense_ranges	batch-bound	f07bdfc7c9ff86cc388ec980	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
-layer_streaming/attention/paged/flash2_physical.py	<module>	device-declaration	b6f4148a82ed3494fadda737	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/attention/paged/flash2_physical.py	Flash2PagedResearchPlan.__post_init__	token-page-bound	6d29dc6fab8f4d64ef185c90	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/attention/paged/flash2_physical.py	Flash2PagedResearchPlan.registry	device-domain	481d33686aa62e2a0773465e	1	03	physical architecture, implementation or entry policy; do not expand admission
-layer_streaming/attention/paged/flash2_physical.py	Flash2PagedResearchPlan.registry	device-domain	511fdf3d95bef5646d4d068b	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/attention/paged/native_batch_research.py	NativeBatchResearchPlan.verify_registry	provider-route	7ae3672757b87fdcc4d3d033	1	05	provider identity or route compatibility; selection must not imply approval
 layer_streaming/attention/paged/native_flash_sdpa.py	NativeFlashSDPADecodeBackend._visible_lengths	batch-bound	1e3ce261303d88cc62af692c	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/attention/paged/native_flash_sdpa.py	NativeFlashSDPADecodeBackend._visible_lengths	token-page-bound	6e454db91d6818c885264ad5	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -176,7 +172,6 @@ layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.next_single_request_
 layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.next_single_request_id	batch-bound	80886e23d355c4e02d0cc42f	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.submit	token-page-bound	db8ca75b8c46b6d8034318f9	1	10	token/page shape or legacy length guard; verify representation and boundary
 layer_streaming/batch_service_plan.py	_PhasedBatchService._model_facts	batch-bound	7cd37080937cf0fed68b704a	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
-layer_streaming/batch_service_plan.py	resolve_phased_batch_service	device-declaration	f41bc35fab6c73f9002d50de	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/batch_service_plan.py	resolve_phased_batch_service	device-domain	1862597c438ec8400b98f10f	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/batch_service_plan.py	resolve_phased_batch_service	device-domain	6b500f5ab73da135f81ebf20	1	03	physical architecture, implementation or entry policy; do not expand admission
 layer_streaming/batch_service_plan.py	resolve_phased_batch_service	device-domain	8b640f2ddc2cfd28ed5ca413	1	03	physical architecture, implementation or entry policy; do not expand admission
@@ -314,7 +309,6 @@ layer_streaming/model_families.py	<module>	route-table	52c85e37102b51b767ed5e30	
 layer_streaming/model_families.py	<module>	route-table	568a869a8a0d84c96999bc68	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/model_families.py	<module>	route-table	bec208de2b1ffa472ff98e23	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/model_families.py	<module>	route-table	d4279fd3b3c5626806cf1954	1	12	model/factory/route mapping; shared calls must consume explicit contract
-layer_streaming/model_families.py	<module>	route-table	ebae1522a86613ca16aaee6a	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/model_families.py	qwen4_wrapper	model-routing	b09f49ddf4833b987c36b69c	1	12	model/factory/route mapping; shared calls must consume explicit contract
 layer_streaming/model_registry.py	ModelSpec.layers	batch-bound	9a0b7d3dac0c8e04ce8e3c4b	1	08	row count, shape invariant or historical width gate; distinguish budget and recipe
 layer_streaming/moe/__init__.py	<module>	route-table	7a4db3945f6110b5242225f9	1	12	model/factory/route mapping; shared calls must consume explicit contract
@@ -365,9 +359,6 @@ layer_streaming/providers/cutlass/_build/libcascade_cutlass_sm86.so.metadata.jso
 layer_streaming/providers/cutlass/binding.h	<text>	text-reference	998fbe6a3f1d028a4b4b21ff	1	15	ABI, scale/layout or compiled target; loaded-object proof required
 layer_streaming/providers/cutlass/build.py	main	route-table	c39986936868d408179dbde2	1	15	ABI, scale/layout or compiled target; loaded-object proof required
 layer_streaming/providers/cutlass/kernels.cu	<text>	text-reference	61f3d75c6a5be4f01335a7a0	1	15	ABI, scale/layout or compiled target; loaded-object proof required
-layer_streaming/providers/cutlass/provider.py	CutlassW8A16Provider	device-declaration	8ae82da650f375f803989504	1	15	ABI, scale/layout or compiled target; loaded-object proof required
-layer_streaming/providers/cutlass/provider.py	CutlassW8A16Provider	device-declaration	abda95e095d72318b18a0185	1	15	ABI, scale/layout or compiled target; loaded-object proof required
-layer_streaming/providers/cutlass/provider.py	CutlassW8A16Provider	device-declaration	d4036a5fdc1a75f25380a10c	1	15	ABI, scale/layout or compiled target; loaded-object proof required
 layer_streaming/providers/cutlass/provider.py	CutlassW8A16Provider.execute	batch-bound	67e30067969ba4887ccd9707	1	15	ABI, scale/layout or compiled target; loaded-object proof required
 layer_streaming/providers/cutlass/provider.py	CutlassW8A16Provider.execute	device-domain	88a0fe8688c78a8d9669d724	1	15	ABI, scale/layout or compiled target; loaded-object proof required
 layer_streaming/providers/generic_cuda/lm_head.py	DeterministicCUDALMHead.execute	token-page-bound	cd0f09bff6e83c25adbb3d85	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -821,7 +812,6 @@ tools/soak_dense_release.py	_exercise	token-page-bound	4d560bab3b4ef229fa0312bc	
 tools/soak_kv_lifecycle_v1.py	main	token-page-bound	fbd36f87b63cc561f0a3d9aa	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/soak_kv_v1.py	main	token-page-bound	68a78f1da8709528d9d6a666	2	10	token/page shape or legacy length guard; verify representation and boundary
 tools/soak_kv_v1.py	main	token-page-bound	bc6ab7c06c0cab50b0b92d27	1	10	token/page shape or legacy length guard; verify representation and boundary
-tools/soak_kv_v1.py	parse_args	device-declaration	75b957147e707b3b308f88d9	1	03	physical architecture, implementation or entry policy; do not expand admission
 tools/soak_tiny.py	main	token-page-bound	dd327d5ae93727408fc07cfc	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/soak_tiny.py	run_tokens	token-page-bound	4be16d84fc6c8f5f08f983bf	1	10	token/page shape or legacy length guard; verify representation and boundary
 tools/soak_tiny.py	run_tokens	token-page-bound	f87b362eb3391bfb01fe4a43	1	10	token/page shape or legacy length guard; verify representation and boundary
@@ -874,7 +864,6 @@ layer_streaming/attention_target.py	AttentionTarget.check_capture	indirect-devic
 layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	01a484e54dec175e1a5c6daa	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
 layer_streaming/batch_schedule_compat.py	_project_batch_capability	indirect-provider	e31cdf54f79b6aa6e890448b	1	07	width-specific old markers and strict_names aliases; verify explicit-only reachability
 layer_streaming/batch_scheduler.py	ContinuousBatchScheduler.__init__	indirect-batch-bound	4813bd75887801e4cc4bd1f2	1	08	start=step=1 means contiguous dynamic decode width domain
-layer_streaming/batch_service_plan.py	resolve_phased_batch_service	indirect-device-domain	ddaeb3dadca4e188c42a1c3d	1	03	expected SM and explicit legacy fallback profile; witness tied to target
 layer_streaming/benchmarking.py	compare_benchmark_reports	indirect-token-bound	7e07d5464bbf32e35eddaf48	1	24	metric name/quantity selection, not model support
 layer_streaming/kv/device_metadata.py	DeviceKVPageMetadata.__post_init__	indirect-token-bound	9f97683e51e88e9732bf4064	1	10	one device per group of view arrays
 layer_streaming/kv/page_view.py	SelectedPageView.__post_init__	indirect-token-bound	1217ec9a9318f181f12135d4	1	10	device identity of page views
@@ -922,3 +911,10 @@ layer_streaming/attention/paged/native_flash_sdpa_b2_2k_serial.py	NativeFlashSDP
 layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend	named-width-implementation	89e41ab5a3163f5d75ddc426	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
 layer_streaming/attention/paged/native_flash_sdpa_b4_short.py	NativeFlashSDPAB4ShortBackend._b4_batch	named-width-implementation	15482205adc1a2ab79c1c328	1	07	Explicit frozen legacy B2/B4 class or internal method; no width-specific implementation in shared path.
 tools/kv_validation_cases.py	run_phase_a2_b1_suite	named-width-implementation	09b27c23f704771bef9368e4	1	07	B1 qualification case name, not runtime execution.
+layer_streaming/attention/paged/flash2_physical.py	<module>	device-declaration	7b3ff5b74390100f148b61cf	1	04/11	Concrete direct paged FA2 writer/operator target; Flash2PagedBF16 capability and plan registry share the typed constraint; hardware_domains verifies other SM rejected, not a GPU qualification.
+layer_streaming/model_families.py	<module>	route-table	20ac5d47d7bdbff7905664ed	1	12	Explicit Qwen single_dense legacy service binding; serve entry dereferences registered factory, not a model-name test on the shared phased path. Wrong assembly refused; tests/test_manifest_model_mapping.py.
+layer_streaming/model_families.py	<module>	route-table	bbe9be9b9846724fc1001021	1	12	Explicit OLMoE single_expert assembly for router/expert semantics; shared service resolves the trusted family declaration and ignores checkpoint-provided callables. tests/test_olmoe_service_batch.py.
+layer_streaming/model_families.py	<module>	route-table	ffd459c2f2bfe172c1bc4be8	1	12	Trusted family descriptors feed ModelSpec; public Dense phased uses common rank assembly. External renamed weights execute without family-specific scheduler branches; test_manifest_model_mapping and test_hc_public_entry_loopback.
+layer_streaming/providers/cutlass/artifact.py	<module>	device-declaration	35f7a73fb22930affef593ea	1	15	Single immutable legacy SM86 filename default for build/provider; actual selected artifact must match SASS/target and binary identity before dlopen. tests/test_cutlass_artifact_selection.py.
+layer_streaming/providers/cutlass/artifact.py	target_library	indirect-device-domain	9915d2a27f514f9105e3f8be	1	15	Target-specific filename validates against the centralized CUTLASS build domain; not an entry-wide SM list or numerical qualification. tests/test_cutlass_artifact_selection.py.
+tools/soak_kv_v1.py	parse_args	route-table	3e57cb8668b4ace1ecf9d83e	1	04/28	Explicit legacy soak CLI choices derive from the same named-backend registry as dispatcher; no duplicated SM list; Generic here is not release qualification. tests/test_hardcode_hardware_domains.py.
