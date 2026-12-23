@@ -103,15 +103,8 @@ class BoundProfile:
 
 def require_hybrid_service(binding, executor, runtime, *, mode):
     if mode == "research":
-        from .qwen4_state_adapter import Qwen4ResearchCPU
-        from .qwen4_streaming_binding import Qwen4ResearchCUDA, Qwen4ResearchSim
-        from .qwen4_group_binding import Qwen4GroupResearchCUDA, Qwen4GroupResearchSim
-        streaming=(Qwen4ResearchCUDA,Qwen4ResearchSim,Qwen4GroupResearchSim,Qwen4GroupResearchCUDA)
-        if (type(binding) not in (Qwen4ResearchCPU,*streaming)
-                or executor is not binding or runtime is not binding):
-            raise ValueError("research path has no registered bound executor")
-        if type(binding) in streaming:
-            binding.check_contract()
+        from .research_entry import check_bound_research_state
+        check_bound_research_state(binding, executor, runtime)
         return None
     if mode != "production":
         raise ValueError("unknown hybrid service mode")

@@ -60,6 +60,8 @@ class _RequestState:
 
 class Qwen4ResearchCPU:
     """One verified interface to the existing CPU math; never selected by default."""
+    state_layout_abi = 1
+
     def __init__(self, config, weights, *, dtype, capacity, workspace_bytes, state_host_bytes, page_size=16, top_k=1):
         self._c = _config(config)
         if type(weights) is Qwen4TextTensorStore:

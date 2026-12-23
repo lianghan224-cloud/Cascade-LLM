@@ -130,10 +130,10 @@ class BackendPlan:
 
     def with_hybrid_budget(self, budget):
         """Bind an explicit hybrid group research factory to its checked resource envelope."""
-        from .qwen4_streaming_binding import StreamingBudget
+        from .research_entry import matches_group_budget
         from .benchmarking import comparison_fingerprint
         self.require()
-        if (self.binding.task != "qwen4_private_group" or type(budget) is not StreamingBudget
+        if (not matches_group_budget(self.binding.task, budget)
                 or budget.config_identity != comparison_fingerprint(self.spec.config)
                 or not budget.group_budget() or budget.max_batch_requests != self.width):
             raise ValueError("hybrid backend plan scope or budget does not match")
@@ -142,9 +142,10 @@ class BackendPlan:
 
     def require_hybrid_budget(self, config, budget, device):
         from .benchmarking import comparison_fingerprint
+        from .research_entry import matches_group_budget
         self.require_config(config)
         self._check_device(device)
-        if (self.binding.task != "qwen4_private_group" or self.plan_only or self._execution_plan is not budget
+        if (not matches_group_budget(self.binding.task, budget) or self.plan_only or self._execution_plan is not budget
                 or self._storage_fingerprint != comparison_fingerprint(budget.as_dict())):
             raise ValueError("live hybrid group requires its exact resource-bound backend plan")
 

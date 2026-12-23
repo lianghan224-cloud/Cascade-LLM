@@ -40,3 +40,32 @@ class TypedResourceEnvelope(unittest.TestCase):
         finally:
             binding.coordinator.groups=original
             scheduler.close()
+
+class DeclaredPrivateStateABI(unittest.TestCase):
+    def test_exact_factory_identity_and_state_version_required(self):
+        from layer_streaming.qualification import require_hybrid_service
+        from layer_streaming.qwen4_group_binding import Qwen4GroupResearchSim
+        fake = type(Qwen4GroupResearchSim.__name__, (), {"__module__":Qwen4GroupResearchSim.__module__})()
+        with self.assertRaisesRegex(ValueError,"no registered"):
+            require_hybrid_service(fake,fake,fake,mode="research")
+        config,w=fixture()
+        b,s=group(config,w)
+        try:
+            with self.assertRaisesRegex(ValueError,"no registered"):
+                require_hybrid_service(b,b,object(),mode="research")
+            for version in (True, 0, 2, "1"):
+                b.state_layout_abi=version
+                with self.assertRaisesRegex(ValueError,"ABI/version"):
+                    require_hybrid_service(b,b,b,mode="research")
+            del b.state_layout_abi
+            specs=b.coordinator.specs
+            try:
+                b.coordinator.specs=tuple(reversed(specs))
+                with self.assertRaisesRegex(ValueError,"kinds or units"):
+                    require_hybrid_service(b,b,b,mode="research")
+            finally: b.coordinator.specs=specs
+            self.assertIsNone(require_hybrid_service(b,b,b,mode="research"))
+            with self.assertRaisesRegex(ValueError,"no exact production"):
+                require_hybrid_service(b,b,b,mode="production")
+        finally:
+            s.close()

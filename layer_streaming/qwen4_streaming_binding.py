@@ -209,6 +209,8 @@ class _StreamingBinding:
     _mode = None
     _group_mode = False
 
+    state_layout_abi = 1
+
     def __init__(self, config, store, budget, *, device, top_k=10, trace=None,
                  logits_sink=None):
         from .qwen4_streaming import Qwen4StreamingExecutor
