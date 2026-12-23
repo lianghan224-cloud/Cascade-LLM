@@ -36,6 +36,8 @@ class DynamicSparse(unittest.TestCase):
             self.assertEqual(r.geometry,(16,16,128))
             self.assertEqual(r.decode_providers,("native_flash_sdpa_decode_varlen_research",))
         for k,v in (("norm_topk_prob",True),("num_key_value_heads",8),("clip_qkv",1.),
+                    ("router_type","sigmoid"),("routed_scaling_factor",2.),("has_shared_expert",True),
+                    ("num_shared_experts",1),("expert_weight_layout","packed_gate_up"),
                     ("architectures",["MixtralForCausalLM"]),("torch_dtype",torch.float16),
                     ("rope_scaling",{"rope_type":"linear","factor":2}),("tie_word_embeddings",True)):
             bad=deepcopy(base);setattr(bad,k,v)

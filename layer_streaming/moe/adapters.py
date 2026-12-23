@@ -192,6 +192,14 @@ class OlmoeModelAdapter(SparsePlanAdapter):
                        "attention_bias","attention_dropout","mlp_bias","attn_logit_softcapping",
                        "final_logit_softcapping"))):
             raise ValueError("research OLMoE requires untied BF16, plain RoPE, causal full attention and SiLU")
+        # The HF family has fixed expert equations. Some extended configs carry
+        # explicit overrides: do not normalize contradictory semantics away.
+        for field in ("router_type", "routed_scaling_factor", "has_shared_expert",
+                      "num_shared_experts", "expert_weight_layout"):
+            expected = getattr(m, field)
+            declared = _config_value(config, field, expected)
+            if declared != expected or isinstance(declared, bool) != isinstance(expected, bool):
+                raise ValueError("research OLMoE: unsupported explicit " + field)
         if (m.router_type!="linear_topk" or m.normalize_topk is not False or
                 m.routed_scaling_factor!=1 or m.has_shared_expert or m.num_shared_experts!=0
                 or m.expert_weight_layout!="gate_up_down" or not 0 < m.experts_per_token <= m.num_experts):
