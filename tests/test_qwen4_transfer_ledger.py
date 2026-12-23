@@ -137,11 +137,16 @@ class TransferLedgerTests(unittest.TestCase):
             with tr.consume(first): pass
         self.assertFalse(second.record['consumed'])
         with tr.consume(second): pass
-        class Broken:
-            def __getitem__(self,_): return self
-            def copy_(self,*a,**k): raise RuntimeError('copy failed')
-        tr._slots[0].dev=Broken()
-        with self.assertRaisesRegex(RuntimeError,'copy failed'): tr.submit([('x',torch.ones(1))],'fixture')
+        # Fault the actual copy call, not the allocation identity. Replacing the
+        # whole slot is now rejected before any data-copy attempt is recorded.
+        dest=tr._slots[0].dev.data_ptr()
+        original=torch.Tensor.copy_
+        def failing_copy(target, *args, **kwargs):
+            if target.data_ptr()==dest: raise RuntimeError('copy failed')
+            return original(target,*args,**kwargs)
+        with patch.object(torch.Tensor,"copy_",failing_copy):
+            with self.assertRaisesRegex(RuntimeError,'copy failed'):
+                tr.submit([('x',torch.ones(1))],'fixture')
         self.assertTrue(tr.quarantined)
         lg.finish(False)
         receipt=lg.summary()['groups'][0]

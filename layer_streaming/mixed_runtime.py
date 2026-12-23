@@ -393,6 +393,7 @@ class MixedDtypeRuntime:
             prefetch_depth=max(1, self.prefetch_depth),
             source_timeout_seconds=self.source_timeout_seconds,
             submit_copy=self._submit_copy,
+            slot_reader=lambda i: self.transfer_slots[i],
         )
 
     def _run_without_prefetch(self, compute_unit, state, units=None):
@@ -1089,6 +1090,7 @@ class MixedDtypeRuntime:
             self._step_lock.release()
         _QUARANTINED_WEIGHT_RUNTIMES.pop(id(self), None)
         self._transfer_ledger = None
+        self.pipeline.forget_drained_slots()
         self.transfer_slots = []
         self.workspace_slots = []
         self.ready_events = []

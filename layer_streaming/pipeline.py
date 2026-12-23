@@ -11,6 +11,9 @@ import time
 _STOP = object()
 
 
+from .transfer_owner import TransferSlotOwner
+
+
 class PipelineError(RuntimeError):
     pass
 
@@ -57,6 +60,7 @@ class ReadyTransfer:
     unit: object
     device_slot_index: int
     ready_event: object
+    ownership: object = None
 
 
 @dataclass
@@ -226,6 +230,7 @@ class H2DScheduler:
         stop_event,
         submit_copy,
         staging_requires_event,
+        owners, slot_reader,
     ):
         self.source_queue = source_queue
         self.ready_queue = ready_queue
@@ -234,6 +239,7 @@ class H2DScheduler:
         self.stop_event = stop_event
         self.submit_copy = submit_copy
         self.staging_requires_event = bool(staging_requires_event)
+        self.owners, self.slot_reader = owners, slot_reader
         self.free_slot_wait_ms = 0.0
         self.max_ready_queue_depth = 0
         self.slot_reuse_counts = [0] * int(self.free_slot_queue.maxsize)
@@ -279,6 +285,7 @@ class H2DScheduler:
             prepared = item
             job = prepared.job
             lease = None
+            token = None
             try:
                 started = time.perf_counter()
                 lease = _queue_get(
@@ -289,7 +296,10 @@ class H2DScheduler:
                 self.free_slot_wait_ms += (
                     time.perf_counter() - started
                 ) * 1000.0
+                owner = self.owners[lease.slot_index]
+                token = owner.begin(self.slot_reader(lease.slot_index), lease.reuse_event)
                 ready_event = self.submit_copy(prepared, lease)
+                owner.submitted(token,ready_event)
                 stage_event = (
                     ready_event if self.staging_requires_event else None
                 )
@@ -305,12 +315,14 @@ class H2DScheduler:
                         index=prepared.index,
                         unit=prepared.unit,
                         device_slot_index=lease.slot_index,
-                        ready_event=ready_event,
+                        ready_event=ready_event, ownership=token,
                     ),
                     job,
                 )
             except BaseException as error:
                 job.cancel.set()
+                if token is not None:
+                    owner.quarantine(token)
                 # Submission may have written partial payload. Never return the old
                 # lease: its fence predates this failed copy. Close drains or quarantines.
                 try:
@@ -386,6 +398,7 @@ class PipelineRuntimeCore:
         prefetch_depth,
         source_timeout_seconds,
         submit_copy,
+        slot_reader=None,
     ):
         self.plan = plan
         self.store = store
@@ -397,6 +410,11 @@ class PipelineRuntimeCore:
         self.source_queue = queue.Queue(maxsize=self.prefetch_depth)
         self.ready_queue = queue.Queue(maxsize=self.prefetch_depth)
         self.free_slot_queue = queue.Queue(maxsize=self.slot_count)
+        # CPU-only injected callbacks may not expose a physical buffer. Every
+        # production CUDA caller supplies its allocation accessor.
+        self.slot_reader = slot_reader or (lambda _: None)
+        self.owners = tuple(TransferSlotOwner(self.slot_reader(i), synchronous=slot_reader is None)
+                            for i in range(self.slot_count))
         for slot_index in range(self.slot_count):
             self.free_slot_queue.put(DeviceLease(slot_index))
         staging_count = int(
@@ -422,6 +440,7 @@ class PipelineRuntimeCore:
             stop_event=self.stop_event,
             submit_copy=submit_copy,
             staging_requires_event=(mode == "pinned_staging"),
+            owners=self.owners, slot_reader=self.slot_reader,
         )
         self.consumer = ComputeConsumer(
             self.ready_queue, self.free_slot_queue, self.stop_event
@@ -490,9 +509,13 @@ class PipelineRuntimeCore:
                     self.consumer.ready_queue_empty_count += 1
                 if isinstance(item, PipelineEnd):
                     break
+                owner = self.owners[item.device_slot_index]
                 try:
+                    owner.consume(item.ownership,self.slot_reader(item.device_slot_index),item.ready_event)
                     state, free_event = consume(item, state)
+                    owner.release(item.ownership,free_event)
                 except BaseException:
+                    owner.quarantine(item.ownership)
                     job.cancel.set()
                     raise
                 self.consumer.release(item, free_event)
@@ -522,7 +545,21 @@ class PipelineRuntimeCore:
         finally:
             self._run_lock.release()
 
+    def forget_drained_slots(self):
+        if not self._closed:
+            raise PipelineError("cannot detach allocations before stopping transfer workers")
+        self.owners=self.scheduler.owners=()
+        self.slot_reader=self.scheduler.slot_reader=None
+
     def close(self):
+        if not self._run_lock.acquire(blocking=False):
+            raise PipelineError("cannot close a pipeline with a running model step")
+        try:
+            self._close_workers()
+        finally:
+            self._run_lock.release()
+
+    def _close_workers(self):
         if self._closed:
             return
         self.stop_event.set()

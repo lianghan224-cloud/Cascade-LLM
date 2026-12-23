@@ -193,6 +193,10 @@ class _Ticket:
     layout: tuple
     record: object = None
     destination: object = None
+    ownership: object = None
+
+
+from .transfer_owner import TransferSlotOwner
 
 
 class _Transport:
@@ -233,6 +237,7 @@ class _Transport:
                 host=torch.empty(n,dtype=torch.uint8,device='cpu',pin_memory=real),
                 dev=torch.empty(n,dtype=torch.uint8,device=self.device),
                 ready=None,reuse=None,busy=False,generation=0,ticket=None,consuming=False))
+        self._owners = tuple(TransferSlotOwner(s.dev,synchronous=not real) for s in self._slots)
         # Fixed backing prevents cache eviction from growing the live set.
         self.cache_buffers=[torch.empty(plan.expert_bytes,dtype=torch.uint8,device=self.device)
                             for _ in range(plan.expert_cache_entries)]
@@ -293,6 +298,7 @@ class _Transport:
                 raise RuntimeError('cannot close while transfer tickets are active')
             self.synchronize()   # no release if either stream has unknown completion
             self.closed=True
+            self._owners=()
             self.cache.clear(); self._slots.clear(); self.cache_buffers.clear()
             if self.quarantined:
                 self._head_unknown_on_release=sum(n for status,n in self._head_states.values()
@@ -374,7 +380,13 @@ class _Transport:
                 idx=(self._cursor+j)%len(self._slots); s=self._slots[idx]
                 if not s.busy: break
             else: raise RuntimeError("no free transfer slot")
-            self._cursor=(idx+1)%len(self._slots); s.busy=True; s.generation+=1
+            owner=self._owners[idx]
+            try:
+                ownership=owner.begin(s.dev,s.reuse)
+            except BaseException:
+                self.quarantined=True
+                raise
+            self._cursor=(idx+1)%len(self._slots); s.busy=True; s.generation=ownership.generation
         offset=0; layout=[]
         try:
             target=s.dev if head_start is None else self._head_destination(head_start,items,n)
@@ -414,10 +426,12 @@ class _Transport:
             else: enqueue(False)
             self.counters[group+"_planned_bytes"]+=n
             self.counters["h2d_submitted_bytes" if self.copy else "simulated_copy_bytes"]+=n
-            ticket=_Ticket(self,s,s.generation,tuple(layout),record,target if head_start is not None else None)
+            owner.submitted(ownership,s.ready)
+            ticket=_Ticket(self,s,s.generation,tuple(layout),record,target if head_start is not None else None,ownership)
             s.ticket=ticket
             return ticket
         except BaseException:
+            owner.quarantine(ownership)
             self.quarantined=True
             raise
 
@@ -430,6 +444,15 @@ class _Transport:
             s=ticket.slot; layout=ticket.layout
             if not s.busy or s.ticket is not ticket or s.generation!=ticket.generation or s.consuming:
                 raise RuntimeError("stale or consumed transfer ticket")
+            owner=next((o for slot,o in zip(self._slots,self._owners) if slot is s),None)
+            if owner is None:
+                raise RuntimeError("foreign transfer slot")
+            try:
+                owner.consume(ticket.ownership,s.dev,s.ready)
+            except BaseException:
+                self.quarantined=True
+                owner.quarantine(ticket.ownership)
+                raise
             s.consuming=True
         try:
             if self.compute is not None: self.compute.wait_event(s.ready)
@@ -439,9 +462,11 @@ class _Transport:
             if ticket.record is not None: self.ledger.use(ticket.record)
             yield views
             s.reuse=self.fence(self.compute)
+            owner.release(ticket.ownership,s.reuse)
             with self._lock:
                 s.busy=False; s.ticket=None; s.consuming=False
         except BaseException:
+            owner.quarantine(ticket.ownership)
             s.consuming=False
             self.quarantined=True
             raise
