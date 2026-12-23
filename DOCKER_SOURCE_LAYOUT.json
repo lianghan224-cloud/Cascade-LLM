@@ -66,6 +66,9 @@
     "deployment/docker/preflight.sh": {
       "executable": true
     },
+    "deployment/docker/preflight_manifest.py": {
+      "executable": false
+    },
     "deployment/docker/requirements.lock": {
       "executable": false
     },
@@ -1149,6 +1152,9 @@
     "tests/test_cutlass_provider.py": {
       "executable": false
     },
+    "tests/test_d2_reference_placement.py": {
+      "executable": false
+    },
     "tests/test_d3_loopback.py": {
       "executable": false
     },
@@ -1204,6 +1210,9 @@
       "executable": false
     },
     "tests/test_dense_side_stream_contract.py": {
+      "executable": false
+    },
+    "tests/test_deployment_manifest_preflight.py": {
       "executable": false
     },
     "tests/test_device_kv_metadata.py": {
@@ -1267,6 +1276,9 @@
       "executable": false
     },
     "tests/test_generic_decode_route.py": {
+      "executable": false
+    },
+    "tests/test_generic_separate_panel.py": {
       "executable": false
     },
     "tests/test_gloo_batch_service.py": {
@@ -1962,6 +1974,9 @@
     "tools/d1_http_clients.py": {
       "executable": false
     },
+    "tools/d2_reference_execution.py": {
+      "executable": false
+    },
     "tools/d3_benchmark.py": {
       "executable": false
     },
@@ -1978,6 +1993,9 @@
       "executable": false
     },
     "tools/d3_observe.py": {
+      "executable": false
+    },
+    "tools/d3_operand_proof.py": {
       "executable": false
     },
     "tools/d3_score.py": {
@@ -2001,10 +2019,16 @@
     "tools/generate_tiny_checkpoint.py": {
       "executable": false
     },
+    "tools/generic_d2_panel.py": {
+      "executable": false
+    },
     "tools/generic_decode_route.py": {
       "executable": false
     },
     "tools/generic_decode_trace.py": {
+      "executable": false
+    },
+    "tools/generic_qkv_holdout_cpu.py": {
       "executable": false
     },
     "tools/inspect_hardware.py": {
@@ -2026,6 +2050,9 @@
       "executable": false
     },
     "tools/olmoe_single_cuda_service.py": {
+      "executable": false
+    },
+    "tools/over_vram_qualification.py": {
       "executable": false
     },
     "tools/plan_kv_exclusive_qualification.py": {
@@ -2068,6 +2095,9 @@
       "executable": false
     },
     "tools/qualification_common.py": {
+      "executable": false
+    },
+    "tools/qualification_targets.py": {
       "executable": false
     },
     "tools/qualify_backend.py": {
