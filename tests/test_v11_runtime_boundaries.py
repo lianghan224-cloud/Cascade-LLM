@@ -127,6 +127,22 @@ class RuntimeBoundaries(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'unknown'):
             plan_hybrid_state_owners(dict(c,model_type='qwen3_5',layer_types=['bad','full_attention']),ranks)
 
+    def test_ep_receiver_checks_metadata_before_payload_allocation(self):
+        import torch.distributed as dist
+        from layer_streaming.expert_parallel import execute_expert_parallel_gloo
+        for count,width in ((1,1_000_001),(1,0)):
+            # Local receiving-rank unit; no malformed frame sent to a peer.
+            def receive(header,src):
+                header.copy_(torch.tensor([count,width,0]))
+            run=Mock(); tx=Mock();recv=Mock(side_effect=receive)
+            with patch.multiple(dist,is_initialized=lambda:True,get_backend=lambda:"gloo",
+                                get_rank=lambda:1,get_world_size=lambda:2,
+                                all_reduce=lambda t,op:None,recv=recv,send=tx):
+                with self.assertRaisesRegex(ValueError,'invalid EP dispatch header'):
+                    execute_expert_parallel_gloo(None,run)
+                self.assertEqual(recv.call_count,1)
+                tx.assert_not_called();run.assert_not_called()
+
     def test_handler_body_contract_before_read_or_dispatch(self):
         from layer_streaming.reference_server import make_server,MAX_BODY_BYTES
         from layer_streaming.service import make_http_server
