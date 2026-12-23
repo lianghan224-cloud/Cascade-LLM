@@ -6,6 +6,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from layer_streaming import Llama31DecodeExecutor, run_batch_work_item
 from layer_streaming.attention.paged.tiered_ragged_research import TieredDenseRaggedPlan
+from layer_streaming.batch_schedule import WorkItemMeta
 from layer_streaming.kv import RaggedBatchKVCache
 from tests.test_sparse_tier_requests import fixture
 from tests.test_tiny_ragged_batch_e2e import ResidentWeights, ResidentCPUModelRuntime
@@ -27,10 +28,11 @@ def compare(name):
             result=select(*args,**kw)
             selections.append(result.provider_metrics["selected_request_pages"])
             return result
-        def run(ids,states,tokens):
+        def run(phase,ids,states,tokens):
             old=[hist.get(i,[]) for i in ids]
             pos=[list(range(len(x),len(x)+len(row))) for x,row in zip(old,tokens)]
-            e.kv_cache=RaggedBatchKVCache.legacy(r,states)
+            e.kv_cache=RaggedBatchKVCache(r,states)
+            e.kv_cache.work_item_meta=WorkItemMeta.capture(phase,states,tuple(map(len,tokens)),pos)
             out=run_batch_work_item(e,engine,ids,tokens,pos)
             for i,row,x in zip(ids,tokens,old):
                 hist[i]=x+row
@@ -51,9 +53,9 @@ def compare(name):
             for panel in range(4):
                 ids=[p+panel*10 for p in (1,2)]
                 states=[r.create_request(100,request_id=i) for i in ids]
-                for lens in [(16,13)]*4+[(1,1)]*8:
+                for phase,lens in [("prefill",(16,13))]*4+[("decode",(1,1))]*8:
                     rows=[[int((i*7+(j+len(hist.get(i,[])))*13)%96+1) for j in range(n)] for i,n in zip(ids,lens)]
-                    run(ids,states,rows)
+                    run(phase,ids,states,rows)
                 for state in states:r.release(state)
         s=r.profile_stats()
         assert s["total_pin_count"]==0 and not r.page_pool.allocated_pages and s["prefetch_count"]>0
