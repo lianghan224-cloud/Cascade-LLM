@@ -115,7 +115,15 @@ class ContinuousBatchScheduler:
                 raise RuntimeError("batch scheduler is closed")
             self._check_schedule_limits()
             request_id = int(request_id)
-            prompt = tuple(int(token) for token in prompt_tokens)
+            # Exact Python integers need no conversion. A tuple built from a
+            # generator has no final size hint: for repeated ragged prompts,
+            # those resized tuples can fill CPython's small-tuple freelists.
+            prompt = tuple(prompt_tokens) if type(prompt_tokens) is list or type(prompt_tokens) is tuple else None
+            if prompt is None or not all(type(token) is int for token in prompt):
+                # Keep coercion order/iterator semantics for subclasses,
+                # booleans, numeric strings, and objects implementing __int__.
+                prompt = None
+                prompt = tuple(int(token) for token in prompt_tokens)
             config = SamplingConfig(**(sampling or SamplingConfig()).as_dict()).validate()
             if not prompt:
                 raise ValueError("batch prompt must not be empty")

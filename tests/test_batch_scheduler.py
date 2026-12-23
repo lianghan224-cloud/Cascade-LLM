@@ -36,6 +36,36 @@ class FakeKVRuntime:
 
 
 class BatchSchedulerTest(unittest.TestCase):
+
+    def test_prompt_snapshot_exact_ints_and_legacy_iterable_coercions(self):
+        runtime = SimpleNamespace(device=torch.device("cpu"))
+        sm = SamplingConfig(top_k=1,max_new_tokens=1)
+        def new():
+            return ContinuousBatchScheduler(FakeKVRuntime(pages=32),
+                SimpleNamespace(top_k=1,kv_cache=None),runtime)
+        source=[1,2,3]
+        s=new();got=s.submit(1,source,sm)
+        source[:] = [9]
+        self.assertEqual(got.prompt,(1,2,3))
+        for obj,want in ((tuple([4,5]),(4,5)),([True,"6"],(1,6)),((str(n) for n in [7,8]),(7,8)),
+                         (torch.tensor([2,3],device="cpu"),(2,3)), (range(2,5),(2,3,4))):
+            with self.subTest(want=want):
+                self.assertEqual(new().submit(1,obj,sm).prompt,want)
+        source=[]
+        class MutatingInt:
+            def __int__(self):source.append("9");return 8
+        source.append(MutatingInt())
+        self.assertEqual(new().submit(1,source,sm).prompt,(8,9))
+        class InputList(list):
+            def __iter__(self):
+                yield "3"
+                yield "2"
+        self.assertEqual(new().submit(1,InputList([7]),sm).prompt,(3,2))
+        for bad in ([],["x"],[None]):
+            r=new()
+            with self.assertRaises((ValueError,TypeError)):r.submit(1,bad,sm)
+            self.assertFalse(r.requests);self.assertFalse(r.queued)
+
     def test_close_releases_active_and_queued_then_stops_runtime(self):
         events = []
         runtime = SimpleNamespace(
