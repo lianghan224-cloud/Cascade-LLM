@@ -25,6 +25,14 @@ def run_batch_work_item(executor, runtime, request_ids, token_ids, positions):
         meta.check_positions(positions)
         if request_ids != meta.request_ids or tuple(map(len, token_ids)) != meta.query_lengths:
             raise ValueError("packed rows disagree with scheduler work item")
+    envelope = getattr(runtime, "resource_envelope", None)
+    if envelope is not None:
+        if meta is None or meta.phase not in ("prefill", "decode"):
+            raise ValueError("budget-bound rank needs an authoritative phase")
+        bounds = runtime.phase_workspace_bounds
+        if len(bounds) != 2 or sum(bounds) != envelope.phase_workspace:
+            raise ValueError("rank phase workspace reservations changed after planning")
+        envelope.check_step(sum(meta.query_lengths), bounds[0 if meta.phase == "prefill" else 1])
     tokens = tuple(
         torch.as_tensor(item, dtype=torch.long, device=runtime.device)
         for item in token_ids

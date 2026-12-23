@@ -202,6 +202,13 @@ class DenseRankStreamingEngine:
                 decode_widths=cap.decode_widths, requestwise_linear=requestwise_linear,
             )
             linear_phase_plan = self.backend_plan.linear_for(self.local_plan, device=self.device)
+        # Validate both phase reservations in the frozen budget before any rank weight allocation.
+        envelope = None
+        if phased_model is not None:
+            from .resource_accounting import RankEnvelope
+            phase = phased_model._service
+            envelope = RankEnvelope(self.budget, page_size, max_batch_tokens,
+                                    phase.prefill_workspace_bytes + phase.decode_workspace_bytes)
         self.stack = ExitStack()
         self.closed = False
         self.timings_seconds = {}
@@ -220,6 +227,9 @@ class DenseRankStreamingEngine:
                 transformer_placement=placement, allow_extra=phased_model is None, profile=profile,
                 **({"backend_phase_plan": linear_phase_plan} if linear_phase_plan is not None else {}),
             )
+            if envelope is not None:
+                opened.runtime.resource_envelope = envelope
+                opened.runtime.phase_workspace_bounds = (phase.prefill_workspace_bytes,phase.decode_workspace_bytes)
             self.store = opened.store
             self.resident = opened.resident
             self.runtime = opened.runtime
