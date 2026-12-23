@@ -2,9 +2,12 @@
 from dataclasses import dataclass
 import torch
 from ...kv.errors import KVUnsupportedError
+from ...attention_target import AttentionTarget
 
 INT32=(1<<31)-1
-SM=(8,6)
+# Pinned third-party operator build; NOT the generic paged physical domain.
+DIRECT_FA2_TARGET=AttentionTarget("sm86")
+SM=DIRECT_FA2_TARGET.capability
 VLLM="0.10.1"
 TORCH_CUDA={"2.7.1+cu126":"12.6","2.7.1+cu128":"12.8"}
 OP="_vllm_fa2_C::varlen_fwd"
@@ -70,7 +73,7 @@ class Flash2PagedResearchPlan:
         from ...providers.base import PagedProviderBundle
         kv=TorchPagedKVKernelBackend()
         cap=kv.capability()
-        bound(self.page_size in cap.page_sizes and "bf16" in cap.dtypes and "sm86" in cap.architectures
+        bound(self.page_size in cap.page_sizes and "bf16" in cap.dtypes and DIRECT_FA2_TARGET.sm in cap.architectures
               and (not cap.head_dims or self.geometry[-1] in cap.head_dims) and cap.supports_append,
               "direct FA2 plan exceeds paired KV writer compatibility")
         reg=PagedAttentionRegistry();att=Flash2PagedBF16Research(self)

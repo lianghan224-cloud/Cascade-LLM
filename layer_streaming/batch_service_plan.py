@@ -275,7 +275,8 @@ def resolve_phased_batch_service(registry, *, decode, prefill, research_plan=Non
     head_mode = ("supports_mha" if q_heads == kv_heads else
                  "supports_mqa" if kv_heads == 1 else "supports_gqa")
     scope = getattr(backend, "_research_scope", None)
-    expected_sm = "sm86"
+    from .attention_target import LEGACY_SM
+    expected_sm = LEGACY_SM
     if research_plan is not None:
         from .research_entry import trusted_batch_research_plan
         if not trusted_batch_research_plan(research_plan) or scope is None:

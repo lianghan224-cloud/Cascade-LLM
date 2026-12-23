@@ -35,6 +35,7 @@ from layer_streaming import (  # noqa: E402
 
 
 def parse_args():
+    from layer_streaming.attention.paged.dispatcher import legacy_named_paged_backends
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -53,7 +54,7 @@ def parse_args():
     parser.add_argument("--page-size", type=int, choices=(16, 32), default=16)
     parser.add_argument(
         "--provider",
-        choices=("generic_cuda", "sm80", "sm86", "sm89", "sm90"),
+        choices=("generic_cuda", *(op.name for op, _ in legacy_named_paged_backends())),
         default="generic_cuda",
     )
     parser.add_argument(

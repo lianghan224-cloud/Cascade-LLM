@@ -12,7 +12,7 @@ from .capability import PagedAttentionCapability
 from .workspace import PagedWorkspaceEstimate
 
 
-from .flash2_physical import (Flash2PagedResearchPlan, INT32, SM, bound,
+from .flash2_physical import (Flash2PagedResearchPlan, DIRECT_FA2_TARGET, INT32, SM, bound,
                               verify_build, verify_operator)
 from .routing import classify_paged_workload
 
@@ -116,7 +116,7 @@ class Flash2PagedBF16(PagedAttentionBackend):
     def capability(self):
         return PagedAttentionCapability(
             provider_name=self.name, provider_version="1", provider_abi=1,
-            architectures=("sm86",), dtypes=("bf16",), page_sizes=(16,), head_dims=(128,),
+            architectures=(DIRECT_FA2_TARGET.sm,), dtypes=("bf16",), page_sizes=(16,), head_dims=(128,),
             supports_mha=False, supports_gqa=True, supports_mqa=False,
             supports_decode=True, supports_prefill=True, supports_ragged_batch=True,
             supports_partial_tail=True, supports_cuda_graph=False,

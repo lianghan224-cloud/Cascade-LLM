@@ -149,3 +149,27 @@ class HardwareDomains(unittest.TestCase):
             with self.assertRaisesRegex(nvrtc.NVRTCError,'cuCtxGetId'):
                 module_cache.context_identity(0)
         module_cache._context_driver.cache_clear()
+
+    def test_pinned_fa2_and_explicit_legacy_soak_domains(self):
+        # Physical NVRTC SM89 support must not broaden the pinned third-party FA2 path.
+        from layer_streaming.attention.paged.flash2_physical import DIRECT_FA2_TARGET
+        from layer_streaming.attention.paged.flash2_bf16 import Flash2PagedBF16
+        from layer_streaming.attention.paged.dispatcher import default_paged_registry,legacy_named_paged_backends
+        from layer_streaming.device_domains import device_decision
+        from tools.soak_kv_v1 import parse_args
+        import contextlib,io,sys
+        self.assertTrue(device_decision("sm89","paged_operator").allowed)
+        self.assertTrue(DIRECT_FA2_TARGET.matches((8,6)))
+        self.assertFalse(DIRECT_FA2_TARGET.matches((8,9)))
+        self.assertEqual(Flash2PagedBF16().capability().architectures,(DIRECT_FA2_TARGET.sm,))
+        rows=legacy_named_paged_backends(); reg=default_paged_registry()
+        for attn,kv in rows:
+            receipt=reg.get(attn.name)
+            self.assertIs(type(receipt.attention_backend),attn)
+            self.assertIs(type(receipt.kv_kernel_backend),kv)
+            self.assertNotIn(attn().capability().qualification_status,('production','verified'))
+        args=['soak','--checkpoint','fake','--output','unused','--provider']
+        with patch.object(sys,'argv',args+[rows[0][0].name]):
+            self.assertEqual(parse_args().provider,rows[0][0].name)
+        with patch.object(sys,'argv',args+['sm75']),contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+            parse_args()

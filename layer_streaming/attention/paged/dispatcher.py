@@ -382,6 +382,32 @@ class PagedAttentionDispatcher:
         return result
 
 
+def legacy_named_paged_backends():
+    """Historical explicit aliases, not detected device types or release qualifications."""
+    from ...providers.sm80.paged_attention import (
+        SM80PagedAttentionBackend,
+        SM80PagedKVKernelBackend,
+    )
+    from ...providers.sm86.paged_attention import (
+        SM86PagedAttentionBackend,
+        SM86PagedKVKernelBackend,
+    )
+    from ...providers.sm89.paged_attention import (
+        SM89PagedAttentionBackend,
+        SM89PagedKVKernelBackend,
+    )
+    from ...providers.sm90.paged_attention import (
+        SM90PagedAttentionBackend,
+        SM90PagedKVKernelBackend,
+    )
+    return (
+        (SM80PagedAttentionBackend, SM80PagedKVKernelBackend),
+        (SM86PagedAttentionBackend, SM86PagedKVKernelBackend),
+        (SM89PagedAttentionBackend, SM89PagedKVKernelBackend),
+        (SM90PagedAttentionBackend, SM90PagedKVKernelBackend),
+    )
+
+
 def default_paged_registry(load_cuda=True, *, native_b1_target=None):
     registry = PagedAttentionRegistry()
     registry.register(
@@ -450,29 +476,8 @@ def default_paged_registry(load_cuda=True, *, native_b1_target=None):
                     ),
                     kv_kernel_backend=GenericCUDAPagedKVKernelBackend(),
                 ))
-            from ...providers.sm80.paged_attention import (
-                SM80PagedAttentionBackend,
-                SM80PagedKVKernelBackend,
-            )
-            from ...providers.sm86.paged_attention import (
-                SM86PagedAttentionBackend,
-                SM86PagedKVKernelBackend,
-            )
-            from ...providers.sm89.paged_attention import (
-                SM89PagedAttentionBackend,
-                SM89PagedKVKernelBackend,
-            )
-            from ...providers.sm90.paged_attention import (
-                SM90PagedAttentionBackend,
-                SM90PagedKVKernelBackend,
-            )
-
-            for name, attention_type, kv_kernel_type in (
-                ("sm80", SM80PagedAttentionBackend, SM80PagedKVKernelBackend),
-                ("sm86", SM86PagedAttentionBackend, SM86PagedKVKernelBackend),
-                ("sm89", SM89PagedAttentionBackend, SM89PagedKVKernelBackend),
-                ("sm90", SM90PagedAttentionBackend, SM90PagedKVKernelBackend),
-            ):
+            for attention_type, kv_kernel_type in legacy_named_paged_backends():
+                name = attention_type.name
                 registry.register(
                     PagedProviderBundle(
                         name=name,
