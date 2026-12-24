@@ -9,6 +9,40 @@ from unittest.mock import patch
 from urllib.request import Request,ProxyHandler,build_opener
 from .d3_observe import Peaks,digest,h2d,software_snapshot,LinkRates
 
+class CudaCompletionWitnesses:
+    """Measurement-only retention of original events for one finite burst."""
+    def __init__(self, event_type, device):
+        self.event_type = event_type
+        self.device = device
+        self.records = {}
+        self.event_ids = set()
+
+    def capture(self, fence):
+        opid = getattr(fence, "operation_id", None)
+        event = getattr(fence, "cuda_event", None)
+        if (not opid or opid in self.records or id(event) in self.event_ids
+                or getattr(fence, "status", None) != "submitted"
+                or not isinstance(event, self.event_type)
+                or event.device != self.device):
+            return False
+        self.records[opid] = (fence, event)
+        self.event_ids.add(id(event))
+        return True
+
+    def completed_count(self):
+        try:
+            for opid, (fence, event) in self.records.items():
+                # KVMetrics confirmation clears the mutable event slot.
+                if (fence.operation_id != opid or fence.status != "completed"
+                        or fence.cuda_event is not None or fence.cancelled
+                        or fence.error is not None or fence.query_error is not None
+                        or event.device != self.device or not event.query()):
+                    return 0
+        except Exception:
+            return 0
+        return len(self.records)
+
+
 def diagnostic_profiler(device_type):
     # Collect the host-side *actual ATen dispatch* on the service worker itself.
     # This is not a CUDA activity trace. Device binding and completion are
@@ -92,7 +126,8 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
     serial=threading.Lock();mux=threading.Lock();tl=threading.local()
     tally=Counter();work_count=[0];bad_count=[0]; proof_ids=set();
     owner_work={};work_widths=Counter();width_receipt=[None]
-    entered={};dispatched={};peak=[0,0];ticks=[];vocab=Counter();current=[None];routes=[];fences=[]
+    entered={};dispatched={};peak=[0,0];ticks=[];vocab=Counter();current=[None];routes=[]; witnesses=(CudaCompletionWitnesses(torch.cuda.Event,
+        torch.device(identity["entry_identity"]["device"])) if identity["device_type"]=="cuda" else None)
     orig_http=server.RequestHandlerClass.do_POST;orig_submit=svc.submit_body;work=bs.run_batch_work_item
     def handle(handler):
         tl.arrived=time.perf_counter()
@@ -172,10 +207,11 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
                     opid=getattr(f,"operation_id",None); wr=width_receipt[0]
                     if (not b or len(b)!=13 or b[4]!="cuda_event" or kw.get("status")!="submitted"
                         or kw.get("execution_path")!="paged_dispatcher" or kw.get("fallback_reason") is not None
-                        or opid is None or opid in proof_ids or wr is None or list(b[7:9])!=wr[:2]):
+                        or opid is None or opid in proof_ids or wr is None or list(b[7:9])!=wr[:2]
+                        or not witnesses.capture(f)):
                         bad_count[0]+=1
                     else:
-                        proof_ids.add(opid);tally[tuple(b)]+=1;fences.append(f); wr[2]+=1
+                        proof_ids.add(opid);tally[tuple(b)]+=1; wr[2]+=1
                 if current[0] is not None:
                     ctx=kw.get("route_context") or {}
                     routes.append({"tick":current[0],"layer":ctx.get("layer"),"request_ids":ctx.get("request_ids"),
@@ -208,6 +244,5 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
       "offered_concurrency":len(req),"observed_http_concurrency":peak[1],"ticks":ticks,"routes":routes,
       "work_owners":[dict(request_id=k,**v) for k,v in owner_work.items()],
       "route_counter":{"work_items":work_count[0],"phase_widths":[[*k,n] for k,n in work_widths.items()],"invalid":bad_count[0],"rows":[[*k,v] for k,v in tally.items()]},
-      "cuda_events_completed":len(fences) if fences and all(isinstance(getattr(f,"cuda_event",None),torch.cuda.Event) and
-            f.cuda_event.device==torch.device(identity["entry_identity"]["device"]) and f.cuda_event.query() for f in fences) else 0,
+      "cuda_events_completed":witnesses.completed_count() if witnesses is not None else 0,
       "resources":peaks.result,"pcie_link_observation":link.result,"ledger":h2d(before,after,vocab,counts,steps=work_count[0]),"service_cleanup_errors":list(svc.cleanup_errors)}

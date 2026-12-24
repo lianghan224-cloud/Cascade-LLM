@@ -24,6 +24,46 @@ def fixtures():
     return rec
 
 class D3Contracts(unittest.TestCase):
+    def test_completion_witness_survives_real_metrics_lifetime_cpu(self):
+        from tools.d3_capture import CudaCompletionWitnesses
+        from layer_streaming.kv.fence import KVOperationFence
+        from layer_streaming.kv.metrics import KVMetrics
+        class Event:
+            device = "test-device"
+            def query(self): return True
+        m=KVMetrics(); w=CudaCompletionWitnesses(Event,"test-device")
+        f=KVOperationFence("op1",1,"attention",cuda_event=Event())
+        self.assertTrue(w.capture(f)); self.assertEqual(w.completed_count(),0)
+        m.record_attention_execution(engine="native",workload="decode",
+            execution_path="paged_dispatcher",status="submitted",completion_fence=f)
+        self.assertTrue(m.confirm_attention_execution("op1"))
+        self.assertIsNone(f.cuda_event)
+        self.assertEqual(w.completed_count(),1)
+
+    def test_completion_witness_rejects_missing_duplicate_and_failed_cpu(self):
+        from tools.d3_capture import CudaCompletionWitnesses
+        from layer_streaming.kv.fence import KVOperationFence
+        class Event:
+            device = "test-device"
+            ready = True
+            def query(self): return self.ready
+        w=CudaCompletionWitnesses(Event,"test-device")
+        e=Event(); f=KVOperationFence("op1",1,"attention",cuda_event=e)
+        self.assertTrue(w.capture(f))
+        self.assertFalse(w.capture(f))
+        self.assertFalse(w.capture(KVOperationFence("op2",1,"attention",cuda_event=e)))
+        for val in (None,object()):
+            self.assertFalse(w.capture(KVOperationFence("op3",1,"attention",cuda_event=val)))
+        wrong=Event();wrong.device="wrong"
+        self.assertFalse(w.capture(KVOperationFence("op4",1,"attention",cuda_event=wrong)))
+        f.mark_completed(); self.assertEqual(w.completed_count(),0)
+        f.cuda_event=None; e.ready=False; self.assertEqual(w.completed_count(),0)
+        e.ready=True
+        for attr,val in (("cancelled",True),("query_error",ValueError()),("error",ValueError()),("status","failed"),("operation_id","changed")):
+            original=getattr(f,attr);setattr(f,attr,val)
+            self.assertEqual(w.completed_count(),0);setattr(f,attr,original)
+        self.assertEqual(w.completed_count(),1)
+
     def test_over_vram_gate_independent_payloads_and_physical_capacity(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
