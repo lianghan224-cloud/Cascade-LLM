@@ -1344,6 +1344,9 @@
     "tests/test_hc_v11_reference.py": {
       "executable": false
     },
+    "tests/test_hf_prefill_partition_probe.py": {
+      "executable": false
+    },
     "tests/test_humaneval_isolation.py": {
       "executable": false
     },
@@ -2050,6 +2053,9 @@
       "executable": false
     },
     "tools/generic_qkv_holdout_cpu.py": {
+      "executable": false
+    },
+    "tools/hf_prefill_partition_probe.py": {
       "executable": false
     },
     "tools/inspect_hardware.py": {
