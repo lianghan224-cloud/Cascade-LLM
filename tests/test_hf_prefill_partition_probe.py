@@ -19,4 +19,3 @@ class HFPartitionCPU(unittest.TestCase):
                 self.assertEqual(compare(full,part)["element_outliers"],0)
                 torch.testing.assert_close(full["logits"],part["logits"],atol=2e-6,rtol=2e-5)
                 with self.assertRaises(ValueError): partition_capture(model,ids,forced,0,[0],device="cpu")
-

@@ -129,4 +129,3 @@ def main():
     result.update(scope="HF_PARTITION_DIAGNOSTIC_NOT_ACCEPTANCE",hardware=hw,case_sha=a.case_sha,config_sha=a.config_sha,owner=a.owner,chunk=a.chunk,calls_full=full["calls"],calls_chunk=partial["calls"])
     (a.out/"report.json").write_text(json.dumps(result,indent=2))
 if __name__=="__main__":main()
-
