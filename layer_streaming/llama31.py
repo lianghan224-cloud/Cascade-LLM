@@ -1,18 +1,23 @@
 """Llama-3.1 8B/70B matrix-wise decode executor."""
 
 from collections.abc import Mapping
+from itertools import accumulate
 from .dense_state import DenseExecutionState as DecodeState
-import math
 
 import torch
 import torch.nn.functional as F
 
+from . import diagnostic_taps as taps
+from . import dense_fusion
+from .dense_compute import (rms_order, gate_tiles, gemm_receiver, grouped_projection, input_projection, linear_shape, output_bmm,
+                            output_projection, packed_mode, tiled_gate, use_output_bmm)
+from .kv.allocator import pages_for_tokens
 from .kv.api import RequestKVCacheV1
 from .kv.ready import capture_query_readiness
-from .kv.ragged_api import RaggedBatchKVCache
+from .kv.ragged_api import is_ragged_adapter
 from .kv.runtime import PagedKVRuntime
 from .providers.generic_cuda import deterministic_lm_head
-from .vocab import deterministic_topk
+from .vocab import deterministic_topk, ordered_vocab_topk
 
 
 MATRIX_ORDER = (
@@ -37,6 +42,25 @@ def _linear(hidden_states, weight):
     return F.linear(hidden_states.to(weight.dtype), weight)
 
 
+def _selected_positions(cache):
+    """Map scheduler-selected owners to their final packed rows on the host."""
+    meta = cache.work_item_meta
+    if getattr(cache, "_pipeline_head_rows", None) is not None:
+        from .parallel_topology import pipeline_head_selection
+        rows, expected = pipeline_head_selection(meta, cache._pipeline_head_rows)
+        if cache.output_request_indices != expected:
+            raise ValueError("changed rank-local output owners")
+        return rows
+    owners = getattr(cache, "output_request_indices", tuple(range(meta.width)))
+    if (type(owners) is not tuple or any(type(i) is not int or not 0 <= i < meta.width
+                                         for i in owners)
+            or any(a >= b for a, b in zip(owners, owners[1:]))
+            or (meta.phase == "decode" and len(owners) != meta.width)):
+        raise ValueError("invalid output owner selection")
+    ends = tuple(accumulate(meta.query_lengths))
+    return tuple(ends[i] - 1 for i in owners)
+
+
 def _repeat_kv(hidden_states, groups):
     if groups == 1:
         return hidden_states
@@ -48,8 +72,8 @@ def _repeat_kv(hidden_states, groups):
 class Llama31DecodeExecutor:
     """Stateful callbacks consumed by :class:`DoubleBufferRuntime`.
 
-    This implementation targets an unpadded batch whose requests have the
-    same sequence length. It supports an initial prefill, paged chunked/suffix
+    This implementation supports single requests, equal-length batches
+    and packed ragged work items. It supports an initial prefill, paged chunked/suffix
     prefill, and subsequent one-token decode calls.
     """
 
@@ -57,6 +81,8 @@ class Llama31DecodeExecutor:
     # projection width. Model subclasses own the semantic differences.
     _independent_attention_width = False
     _host_llama3_rope = True
+    causal_window = None
+    dense_compute_mode = None
 
     def __init__(
         self,
@@ -78,7 +104,18 @@ class Llama31DecodeExecutor:
         kv_prefetch_timeout_ms=10000,
         requestwise_linear=False,
         logits_observer=None,
+        dense_compute_mode=None,
+        dense_decode_bytes=0,
+        prompt_projection=None,
     ):
+        if prompt_projection is not None:
+            from .grouped_projection import PromptProjection
+            if (type(prompt_projection) is not PromptProjection or kv_cache is None
+                    or dense_compute_mode is not None or requestwise_linear):
+                raise ValueError("incompatible prompt projection binding")
+        self._prompt_projection = prompt_projection
+        packed_mode(dense_compute_mode, requestwise_linear)
+        self.dense_compute_mode = dense_compute_mode
         try:
             from transformers.models.llama.modeling_llama import (
                 LlamaRotaryEmbedding,
@@ -89,6 +126,11 @@ class Llama31DecodeExecutor:
                 "transformers is required for the Llama executor"
             ) from error
 
+        from .model_registry import registered_family
+        from .model_contracts import LLAMA_DENSE
+        family = registered_family(getattr(config, "model_type", None))
+        if family and family.dense_math is LLAMA_DENSE:
+            config = LLAMA_DENSE.normalize(config)
         if (
             not self._independent_attention_width
             and config.hidden_size % config.num_attention_heads
@@ -96,6 +138,10 @@ class Llama31DecodeExecutor:
             raise ValueError("hidden size is not divisible by attention heads")
         if config.num_attention_heads % config.num_key_value_heads:
             raise ValueError("attention heads are not divisible by KV heads")
+        # All subclasses use these bias-free projection operations. An external
+        # family name cannot change what the shared executor actually computes.
+        if getattr(config, "attention_bias", False) or getattr(config, "mlp_bias", False):
+            raise ValueError("projection bias is unsupported by this executor")
         self.config = config
         try:
             from transformers.activations import ACT2FN
@@ -120,9 +166,7 @@ class Llama31DecodeExecutor:
                 raise ValueError(
                     "max_cache_length is required when kv_cache is omitted"
                 )
-            block_count = int(
-                math.ceil(int(max_cache_length) / float(kv_block_size))
-            )
+            block_count = pages_for_tokens(max_cache_length, kv_block_size)
             cache_dtype = kv_dtype or getattr(config, "torch_dtype", None)
             if cache_dtype not in {torch.bfloat16, torch.float16}:
                 cache_dtype = torch.bfloat16
@@ -145,6 +189,7 @@ class Llama31DecodeExecutor:
                 policy=kv_policy,
                 allow_reference=allow_kv_reference,
                 prefill_backend=kv_prefill_backend,
+                dense_decode_bytes=dense_decode_bytes,
                 prefetch_timeout_seconds=(
                     10.0
                     if int(kv_prefetch_timeout_ms) == 0
@@ -162,6 +207,8 @@ class Llama31DecodeExecutor:
         self.requestwise_linear = bool(requestwise_linear)
         self.trace_callback = trace_callback
         self.linear_trace_callback = linear_trace_callback
+        self._diagnostic_weight_consumer = None
+        self._diagnostic_head_projection = None
         self.linear_profile_callback = None
         self.stage_profile_callback = None
         self.head_dim = getattr(
@@ -211,30 +258,101 @@ class Llama31DecodeExecutor:
         if self.stage_profile_callback is not None:
             self.stage_profile_callback(phase, stage, layer_index)
 
-    def _requestwise_rms_norm(self, value, weight, epsilon):
-        """Use the same RMS reduction shape as one request without slicing heads."""
+    def _packed_compute(self):
+        if self.dense_compute_mode is None:
+            return False
+        packed_mode(self.dense_compute_mode, self.requestwise_linear)
         cache = self.kv_cache
-        if not self.requestwise_linear or not isinstance(cache, RaggedBatchKVCache):
-            return _rms_norm(value, weight, epsilon)
+        if (not is_ragged_adapter(cache) or cache.work_item_meta is None
+                or getattr(cache, "use_sdpa_projection", False) is not True):
+            raise ValueError("packed_live_rows requires scheduled compact ragged execution")
+        cache.check_partition()
+        return True
+
+    def _request_chunks(self, value, *, with_heads=False):
+        """Validate the same owner partition before consuming any resident or streamed weight."""
+        cache = self.kv_cache
+        packed = self._packed_compute()
+        if not packed and (not self.requestwise_linear or not is_ragged_adapter(cache)):
+            return (value,)
         lengths = cache.query_lengths
-        if (lengths is None or len(lengths) != len(cache.states)
+        if (type(lengths) is not tuple or not lengths or len(lengths) != len(cache.states)
                 or any(type(n) is not int or n < 1 for n in lengths)
-                or value.ndim not in (3, 4) or value.shape[:2] != (1, sum(lengths))):
-            raise ValueError("request-wise RMSNorm needs positive packed token lengths per request")
-        if len(lengths) == 1:
+                or value.ndim not in ((3, 4) if with_heads else (3,))
+                or value.shape[:2] != (1, sum(lengths))):
+            raise ValueError("request-wise math needs positive packed token lengths per request")
+        if packed:
+            return (value,)
+        cache.check_partition()
+        # [1,T,D] for each GEMM and ordinary norm; [1,T,H,D] for per-head norms.
+        return (value,) if len(lengths) == 1 else value.split(lengths, dim=1)
+
+    def _requestwise_rms_norm(self, value, weight, epsilon):
+        chunks = self._request_chunks(value, with_heads=True)
+        if len(chunks) == 1:
             return _rms_norm(value, weight, epsilon)
-        # Input is [1,T,D] or [1,T,H,D]. Keep the resident weight and original
-        # FP32 reduction/BF16 cast; CUDA may otherwise pick a width-dependent reduction.
-        return torch.cat([_rms_norm(chunk, weight, epsilon)
-                          for chunk in value.split(lengths, dim=1)], dim=1)
+        return torch.cat([_rms_norm(chunk, weight, epsilon) for chunk in chunks], dim=1)
 
     def _linear(self, layer_index, operation, hidden_states, weight):
         key = self._matrix_key(layer_index, operation)
+        chunks = self._request_chunks(hidden_states)
         if self.linear_profile_callback is not None:
             self.linear_profile_callback("start", key)
         execute = getattr(weight, "execute", None)
+        capture = gemm_receiver() if not callable(execute) else None
+        receipt = {}
+        # Preserve an explicitly admitted Gate/Up tile. Only the original
+        # dense input path can select a complete-owner graph.
+        tiles = None if callable(execute) else gate_tiles(self, operation, hidden_states, weight.size(0))
+        grouped = grouped_projection(self, operation) if tiles is None else None
+        if grouped is not None and (callable(execute) or len(chunks) != 1 or not self._packed_compute()
+                                    or hidden_states.size(1) != sum(grouped[1])):
+            raise ValueError("grouped projection requires one complete live matrix")
+        incoming = input_projection(self, operation)
+        use_bmm = grouped is None and use_output_bmm(self, operation)
+        outgoing = output_projection(self, operation) if grouped is None else None
+        if outgoing is not None and not use_bmm:
+            raise ValueError("Decode output policy and projection binding disagree")
+        if (use_bmm or incoming is not None) and (
+                callable(execute) or not self._packed_compute() or not hidden_states.is_cuda
+                or hidden_states.size(1) != self.kv_cache.work_item_meta.width):
+            raise ValueError("Decode BMM requires packed CUDA weights and one row per owner")
+        projection_plan = getattr(self, "_prompt_projection", None)
+        if projection_plan is not None and (callable(execute) or len(chunks) != 1 or grouped is not None
+                                            or incoming is not None or use_bmm or tiles is not None):
+            raise ValueError("incompatible logical projection or execution layout")
         if not callable(execute):
             def execute(value):
+                if projection_plan is not None:
+                    projected = projection_plan.project(self.kv_cache, value, weight)
+                    if projected is not None:
+                        output, detail = projected
+                        receipt.update(detail)
+                        return output
+                if grouped is not None:
+                    projection, lengths, *prompts = grouped
+                    if prompts and operation == "down_proj":
+                        output, detail = projection.down_slice(value, weight, lengths, prompts[0])
+                    elif prompts:
+                        output, detail = projection.input_slice(value, weight, lengths, prompts[0])
+                    elif operation != "down_proj":
+                        output, detail = projection.input_group(value, weight, lengths)
+                    else:
+                        output, detail = projection.project(value, weight, lengths)
+                    receipt.update(detail)
+                    return output
+                if incoming is not None:
+                    output, detail = incoming.project(operation, value, weight)
+                    receipt.update(detail)
+                    return output
+                if outgoing is not None:
+                    output, detail = outgoing.project(value, weight)
+                    receipt.update(detail)
+                    return output
+                if use_bmm or tiles is not None:
+                    output, detail = output_bmm(value, weight) if use_bmm else tiled_gate(value, weight, tiles)
+                    receipt.update(detail)
+                    return output
                 return _linear(value, weight)
 
         checker = getattr(self, "_linear_contract", None)
@@ -245,29 +363,34 @@ class Llama31DecodeExecutor:
                 return perform(value)
 
         cache = self.kv_cache
-        lengths = (cache.query_lengths
-                   if self.requestwise_linear and isinstance(cache, RaggedBatchKVCache)
-                   else None)
-        if lengths is not None and len(lengths) > 1:
-            # Keep each request's GEMM shape independent of the other requests.
-            # The current streaming slot holds the weights for all these calls.
-            if hidden_states.ndim != 3 or hidden_states.shape[:2] != (1, sum(lengths)):
-                raise ValueError("request-wise GEMM needs packed ragged activations")
-            observer = getattr(self, "_weight_consumer_observer", None)
-            chunks = hidden_states.split(lengths, dim=-2)
-            outputs = []
-            for i, chunk in enumerate(chunks):
-                outputs.append(execute(chunk))
+        observer = getattr(self, "_weight_consumer_observer", None)
+        diagnostic = getattr(self, "_diagnostic_weight_consumer", None)
+        outputs = []
+        for i, chunk in enumerate(chunks):
+            rows = chunk.numel() // chunk.shape[-1]
+            outputs.append(execute(chunk))
+            if observer is not None or diagnostic is not None or capture is not None:
+                if len(chunks) > 1:
+                    owners = (cache.states[i].request_id,)
+                else:
+                    base = getattr(cache, "cache", cache)
+                    states = getattr(base, "states", ()) or ((base.state,) if hasattr(base, "state") else ())
+                    owners = tuple(s.request_id for s in states)
+                if capture is not None:
+                    meta = getattr(cache, "work_item_meta", None)
+                    if meta is None:
+                        raise ValueError("GEMM capture requires scheduled work metadata")
+                    lengths = (meta.query_lengths[i],) if len(chunks) > 1 else meta.query_lengths
+                    shape = linear_shape(chunk, weight, outputs[-1], meta=meta, owners=owners,
+                                         lengths=lengths, layer=layer_index, operation=operation,
+                                         mode=self.dense_compute_mode or
+                                         ("requestwise" if self.requestwise_linear else "native"))
+                    capture({**shape, **receipt})
                 if observer is not None:
-                    observer(key, (cache.states[i].request_id,), chunk.numel() // chunk.shape[-1])
-            output = torch.cat(outputs, dim=-2)
-        else:
-            output = execute(hidden_states)
-            observer = getattr(self, "_weight_consumer_observer", None)
-            if observer is not None:
-                base = getattr(cache, "cache", cache)
-                states = getattr(base, "states", ()) or ((base.state,) if hasattr(base, "state") else ())
-                observer(key, tuple(s.request_id for s in states), hidden_states.numel() // hidden_states.shape[-1])
+                    observer(key, owners, rows)
+                if diagnostic is not None:
+                    diagnostic(key, owners, rows)
+        output = outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=1)
         if self.linear_profile_callback is not None:
             self.linear_profile_callback("end", key)
         if self.linear_trace_callback is not None:
@@ -287,6 +410,13 @@ class Llama31DecodeExecutor:
             raise ValueError(
                 "runtime expects a non-empty [batch, sequence] tensor"
             )
+        packed = self._packed_compute()
+        if dense_fusion.selected() and not packed:
+            raise ValueError("Dense fusion requires explicit packed_live_rows")
+        if dense_fusion.enabled("silu_mul") and getattr(self.config, "hidden_act", "silu") != "silu":
+            raise ValueError("silu_mul requires the SiLU activation")
+        if packed and tuple(input_ids.shape) != (1, sum(self.kv_cache.query_lengths)):
+            raise ValueError("packed input rows disagree with scheduled owners")
         past = self.kv_cache.sequence_length()
         batch = input_ids.shape[0]
         sequence = input_ids.shape[1]
@@ -298,6 +428,9 @@ class Llama31DecodeExecutor:
             raise ValueError(
                 "multi-token continuation requires the paged KV runtime"
             )
+        if ((isinstance(self.kv_cache, RequestKVCacheV1) or is_ragged_adapter(self.kv_cache))
+                and self.kv_cache.work_item_meta is not None):
+            position_ids = self.kv_cache.scheduled_step().positions(input_ids.device, position_ids)
         if position_ids is None:
             position_ids = torch.arange(
                 past,
@@ -313,6 +446,7 @@ class Llama31DecodeExecutor:
                 "position_ids must have shape [1, sequence] or "
                 "[batch, sequence]"
             )
+        head_version = None
         if output_positions is not None:
             if self.return_full_logits or batch != 1:
                 raise ValueError(
@@ -321,16 +455,28 @@ class Llama31DecodeExecutor:
             output_positions = torch.as_tensor(
                 output_positions, dtype=torch.long, device="cpu"
             )
+            practical = getattr(self.kv_cache, "use_sdpa_projection", False)
+            if practical and (output_positions.ndim != 1 or
+                              tuple(output_positions.tolist()) != _selected_positions(self.kv_cache)):
+                raise ValueError("selected output positions differ from scheduled owners")
             if (
                 output_positions.ndim != 1
-                or output_positions.numel() == 0
+                or (not practical and output_positions.numel() == 0)
                 or bool((output_positions < 0).any())
                 or bool((output_positions >= sequence).any())
             ):
                 raise ValueError(
                     "selected output positions must index packed tokens"
                 )
-            output_positions = output_positions.to(input_ids.device)
+            if dense_fusion.enabled("final_head"):
+                # Own a regular Long tensor with a version counter, including
+                # under inference_mode. Avoid reading positions back from CUDA.
+                with torch.inference_mode(False):
+                    output_positions = output_positions.to(
+                        input_ids.device, copy=True, memory_format=torch.contiguous_format)
+                head_version = output_positions._version
+            else:
+                output_positions = output_positions.to(input_ids.device)
         if (
             self.vocab_runtime is None
             or not self.vocab_runtime.vocab.stream_embedding
@@ -342,11 +488,23 @@ class Llama31DecodeExecutor:
         else:
             hidden = self.vocab_runtime.embedding(input_ids)
         self._trace("embedding", None, hidden)
-        return DecodeState(
+        state = DecodeState(
             hidden_states=hidden,
             position_ids=position_ids,
             output_positions=output_positions,
         )
+        if dense_fusion.selected():
+            state._dense_fusion = dense_fusion.current()
+        if dense_fusion.enabled("final_head"):
+            state._head_binding = (self.kv_cache.work_item_meta, output_positions, head_version,
+                                   _selected_positions(self.kv_cache) if output_positions is not None else ())
+        return state
+
+    @staticmethod
+    def _check_fusion(state):
+        expected = dense_fusion.current() if dense_fusion.selected() else None
+        if getattr(state, "_dense_fusion", None) is not expected:
+            raise ValueError("Dense fusion scope changed during work item")
 
     def _matrix_key(self, layer_index, operation):
         block = "self_attn" if operation in {
@@ -354,6 +512,7 @@ class Llama31DecodeExecutor:
             "k_proj",
             "v_proj",
             "o_proj",
+            "qkv",
         } else "mlp"
         return "model.layers.{}.{}.{}.weight".format(
             layer_index,
@@ -363,16 +522,26 @@ class Llama31DecodeExecutor:
 
     def _start_attention(self, layer_index, state):
         prefix = "model.layers.{}".format(layer_index)
-        state.layer_values = {
-            "residual": state.hidden_states,
-            "normalized": self._requestwise_rms_norm(
-                state.hidden_states,
-                self.resident[
-                    "{}.input_layernorm.weight".format(prefix)
-                ],
-                self.config.rms_norm_eps,
-            ),
-        }
+        if dense_fusion.enabled("residual_rms") and layer_index and layer_index != getattr(state, "_rank_start", 0):
+            if state.layer_values.get("next_layer") != layer_index:
+                raise ValueError("missing previous residual/RMS result")
+            normalized = state.layer_values["next_input"]
+        else:
+            normalized = self._requestwise_rms_norm(
+                state.hidden_states, self.resident[prefix+".input_layernorm.weight"], self.config.rms_norm_eps)
+        state.layer_values = dict(residual=state.hidden_states, normalized=normalized)
+
+    def _start_mlp(self, layer_index, state):
+        self._profile_stage("start", "mlp", layer_index)
+        if dense_fusion.enabled("residual_rms"):
+            if state.layer_values.get("post_layer") != layer_index:
+                raise ValueError("missing post-attention residual/RMS result")
+            normalized = state.layer_values["post_attention"]
+        else:
+            normalized = self._requestwise_rms_norm(
+                state.hidden_states, self.resident[f"model.layers.{layer_index}.post_attention_layernorm.weight"],
+                self.config.rms_norm_eps)
+        state.layer_values = dict(residual=state.hidden_states, normalized=normalized)
 
     def _rotate(self, state, query, key, value):
         cos, sin = self.rotary(value, state.position_ids)
@@ -402,14 +571,39 @@ class Llama31DecodeExecutor:
             self.config.num_key_value_heads,
             self.head_dim,
         ).transpose(1, 2)
-        query, key = self._rotate(state, query, key, value)
-        had_past = self.kv_cache.sequence_length() > 0
-        if callable(getattr(self.kv_cache, "attend", None)):
+        if ((isinstance(self.kv_cache, RequestKVCacheV1) or is_ragged_adapter(self.kv_cache))
+                and self.kv_cache.work_item_meta is not None):
+            # Reject replaced positions before RoPE can contaminate even one committed layer.
+            self.kv_cache.scheduled_step().check_positions(state.position_ids, query.device)
+        if taps.enabled():
+            taps.begin_layer(self.kv_cache.work_item_meta, layer_index)
+            taps.tensor_point("q_pre_rope", query, layout="BHTD")
+            taps.tensor_point("k_pre_rope", key, layout="BHTD")
+            taps.tensor_point("v", value, layout="BHTD")
+        rotary_append = dense_fusion.enabled("rope_kv")
+        if rotary_append:
+            if not is_ragged_adapter(self.kv_cache):
+                raise ValueError("rope_kv requires scheduled paged KV")
+            from .kv.rope_kv import append_rotary
             self._profile_stage("start", "kv_append", layer_index)
             try:
-                self.kv_cache.append_only(layer_index, key, value)
+                query, key = append_rotary(self.kv_cache, layer_index, query, key, value,
+                                            self.rotary, state.position_ids)
             finally:
                 self._profile_stage("end", "kv_append", layer_index)
+        else:
+            query, key = self._rotate(state, query, key, value)
+        if taps.enabled():
+            taps.tensor_point("q_post_rope", query, layout="BHTD")
+            taps.tensor_point("k_post_rope", key, layout="BHTD")
+        had_past = self.kv_cache.sequence_length() > 0
+        if callable(getattr(self.kv_cache, "attend", None)):
+            if not rotary_append:
+                self._profile_stage("start", "kv_append", layer_index)
+                try:
+                    self.kv_cache.append_only(layer_index, key, value)
+                finally:
+                    self._profile_stage("end", "kv_append", layer_index)
             self._profile_stage("start", "kv_attention", layer_index)
             try:
                 # R6.8 U-1: capture ready-Q at the actual Q-producing site.
@@ -421,6 +615,8 @@ class Llama31DecodeExecutor:
                     "kv_groups": self.kv_groups,
                     "position_ids": state.position_ids,
                 }
+                if self.causal_window is not None:
+                    attend_kwargs["causal_window"] = self.causal_window
                 # Narrow capability check (no per-layer signature introspection).
                 # Legacy cache callables without the capability keep their old
                 # signature and receive no ticket (Dense stays ineligible).
@@ -433,6 +629,8 @@ class Llama31DecodeExecutor:
             finally:
                 self._profile_stage("end", "kv_attention", layer_index)
         else:
+            if self.causal_window is not None and self.kv_cache.sequence_length() + query_length > self.causal_window:
+                raise ValueError("windowed attention requires the paged KV runtime")
             if had_past and query_length != 1:
                 raise ValueError(
                     "multi-token continuation requires the paged KV runtime"
@@ -451,6 +649,8 @@ class Llama31DecodeExecutor:
                 dropout_p=0.0,
                 is_causal=(not had_past and query_length > 1),
             )
+        if taps.enabled():
+            taps.tensor_point("attention_out", attention, layout="BHTD")
         return attention.transpose(1, 2).contiguous().view(
             batch,
             query_length,
@@ -481,31 +681,20 @@ class Llama31DecodeExecutor:
                 layer_index, operation, attention, weight
             )
             self._trace("attention", layer_index, attention_output)
-            state.hidden_states = (
-                values["residual"].to(attention_output.dtype) + attention_output
-            )
+            if dense_fusion.enabled("residual_rms"):
+                from .fusion_math import residual_rms
+                weight = self.resident[f"model.layers.{layer_index}.post_attention_layernorm.weight"]
+                state.hidden_states, normalized = residual_rms(
+                    values["residual"], attention_output, weight, self.config.rms_norm_eps,
+                    layer=layer_index, site="post_attention", order=rms_order(self))
+                state.layer_values = dict(post_layer=layer_index, post_attention=normalized)
+            else:
+                state.hidden_states = values["residual"].to(attention_output.dtype) + attention_output
             self._trace("attention_hidden", layer_index, state.hidden_states)
         elif operation == "gate_proj":
-            self._profile_stage("start", "mlp", layer_index)
-            prefix = "model.layers.{}".format(layer_index)
-            state.layer_values = {
-                "residual": state.hidden_states,
-                "normalized": self._requestwise_rms_norm(
-                    state.hidden_states,
-                    self.resident[
-                        "{}.post_attention_layernorm.weight".format(prefix)
-                    ],
-                    self.config.rms_norm_eps,
-                ),
-            }
-            state.layer_values["gate"] = self.activation(
-                self._linear(
-                    layer_index,
-                    operation,
-                    state.layer_values["normalized"],
-                    weight,
-                )
-            )
+            self._start_mlp(layer_index, state)
+            gate = self._linear(layer_index, operation, state.layer_values["normalized"], weight)
+            state.layer_values["gate"] = gate if dense_fusion.enabled("silu_mul") else self.activation(gate)
         elif operation == "up_proj":
             state.layer_values["up"] = self._linear(
                 layer_index,
@@ -514,62 +703,59 @@ class Llama31DecodeExecutor:
                 weight,
             )
         elif operation == "down_proj":
-            intermediate = (
-                state.layer_values["gate"] * state.layer_values["up"]
-            )
+            if dense_fusion.enabled("silu_mul"):
+                from .fusion_math import silu_mul
+                intermediate = silu_mul(values["gate"], values["up"], layer=layer_index)
+            else:
+                intermediate = values["gate"] * values["up"]
             mlp_output = self._linear(
                 layer_index, operation, intermediate, weight
             )
             self._trace("mlp", layer_index, mlp_output)
-            state.hidden_states = (
-                state.layer_values["residual"].to(mlp_output.dtype)
-                + mlp_output
-            )
+            if (dense_fusion.enabled("residual_rms")
+                    and layer_index+1 < getattr(state, "_rank_stop", self.config.num_hidden_layers)):
+                from .fusion_math import residual_rms
+                weight = self.resident[f"model.layers.{layer_index+1}.input_layernorm.weight"]
+                state.hidden_states, normalized = residual_rms(
+                    values["residual"], mlp_output, weight, self.config.rms_norm_eps,
+                    layer=layer_index, site="next_input", order=rms_order(self))
+                state.layer_values = dict(next_layer=layer_index+1, next_input=normalized)
+            else:
+                state.hidden_states = values["residual"].to(mlp_output.dtype) + mlp_output
+                state.layer_values = {}
             self._trace("hidden", layer_index, state.hidden_states)
-            state.layer_values = {}
+            if taps.enabled():
+                taps.tensor_point("hidden", state.hidden_states.squeeze(0), layout="TH")
             self._profile_stage("end", "mlp", layer_index)
         else:
             raise ValueError("unknown Llama operation {}".format(operation))
         return state
 
     def __call__(self, unit, weights, state):
-        if unit.operation == "layer":
-            for operation in MATRIX_ORDER:
-                key = self._matrix_key(unit.layer_index, operation)
-                state = self._execute_matrix(
-                    unit.layer_index,
-                    operation,
-                    weights[key],
-                    state,
-                )
-            return state
-        if unit.operation == "qkv":
-            for operation in ("q_proj", "k_proj", "v_proj"):
-                key = self._matrix_key(unit.layer_index, operation)
-                state = self._execute_matrix(
-                    unit.layer_index,
-                    operation,
-                    weights[key],
-                    state,
-                )
-            return state
-        if unit.operation == "gate_up":
-            for operation in ("gate_proj", "up_proj"):
-                key = self._matrix_key(unit.layer_index, operation)
-                state = self._execute_matrix(
-                    unit.layer_index,
-                    operation,
-                    weights[key],
-                    state,
-                )
-            return state
-        key = self._matrix_key(unit.layer_index, unit.operation)
-        return self._execute_matrix(
-            unit.layer_index,
-            unit.operation,
-            weights[key],
-            state,
-        )
+        self._check_fusion(state)
+        layer, op = unit.layer_index, unit.operation
+        groups = ("qkv", "o_proj", "gate_up", "down_proj") if op == "layer" else (op,)
+        for group in groups:
+            if group in ("qkv", "gate_up") and dense_fusion.enabled(group):
+                from .projection_fusion import project_group
+                if group == "qkv":
+                    self._start_attention(layer, state)
+                    values = state.layer_values
+                    values["q"], values["k"], values["v"] = project_group(
+                        self, layer, group, weights, values["normalized"])
+                else:
+                    self._start_mlp(layer, state)
+                    values = state.layer_values
+                    gate, values["up"] = project_group(self, layer, group, weights, values["normalized"])
+                    values["gate"] = gate if dense_fusion.enabled("silu_mul") else self.activation(gate)
+                continue
+            if ((group in MATRIX_ORDER[:3] and dense_fusion.enabled("qkv"))
+                    or (group in MATRIX_ORDER[4:6] and dense_fusion.enabled("gate_up"))):
+                raise ValueError("fused projections require a grouped or full-layer transfer unit")
+            members = MATRIX_ORDER[:3] if group == "qkv" else MATRIX_ORDER[4:6] if group == "gate_up" else (group,)
+            for operation in members:
+                state = self._execute_matrix(layer, operation, weights[self._matrix_key(layer, operation)], state)
+        return state
 
     def _final_norm(self, state):
         return self._requestwise_rms_norm(
@@ -578,39 +764,156 @@ class Llama31DecodeExecutor:
             self.config.rms_norm_eps,
         )
 
-    def _resident_logits(self, hidden):
+    def _resident_logits(self, hidden, geometry=None, **projection_options):
         weight = self.resident["lm_head.weight"]
+        if geometry is not None:
+            from .mixed_vocab import project_by_request
+            return project_by_request(hidden, weight, geometry, "resident", 0, len(weight),
+                                      getattr(self, "_diagnostic_head_projection", None),
+                                      **projection_options)
         if hidden.is_cuda:
-            return deterministic_lm_head(hidden, weight)
-        return _linear(hidden, weight).float()
+            logits = deterministic_lm_head(hidden, weight)
+            backend = "deterministic_cuda_fp32_accum_native_output"
+        else:
+            logits = _linear(hidden, weight).float()
+            backend = "torch_linear_cpu"
+        observer = getattr(self, "_diagnostic_head_projection", None)
+        if observer is not None:
+            observer(dict(storage="resident", backend=backend,
+                          row_start=0, row_end=hidden.numel() // hidden.shape[-1],
+                          vocab_start=0, vocab_end=weight.shape[0]))
+        return logits
+
+    def _practical_head_input(self, state):
+        cache = self.kv_cache
+        if is_ragged_adapter(cache):
+            cache.check_partition()
+        lengths = cache.work_item_meta.query_lengths
+        positions = state.output_positions
+        if positions is None and not self.return_full_logits:
+            raise ValueError("packed head needs scheduled output positions")
+        if positions is None or positions.numel() == sum(lengths):
+            # Diagnostics may widen the ordinary selection to all packed rows.
+            return self._final_norm(state), lengths
+        if positions.numel() != len(_selected_positions(cache)):
+            raise ValueError("output count differs from scheduled owners")
+        if not positions.numel():
+            return None, ()
+        x = state.hidden_states.index_select(1, positions)
+        weight = self.resident["model.norm.weight"]
+        if self._packed_compute():
+            return _rms_norm(x, weight, self.config.rms_norm_eps), (1,) * x.size(1)
+        rows = [_rms_norm(row, weight, self.config.rms_norm_eps) for row in x.split(1, dim=1)]
+        return (rows[0] if len(rows) == 1 else torch.cat(rows, dim=1)), (1,) * len(rows)
+
+    def _finish_without_output(self, state):
+        # All owners continue Prefill. The Transformer and KV commits completed
+        # normally, but there is no next-token consumer or LM head transfer.
+        device = state.hidden_states.device
+        k = min(self.top_k, self.config.vocab_size)
+        state.topk_values = torch.empty((1, 0, k), device=device, dtype=torch.float32)
+        state.topk_indices = torch.empty((1, 0, k), device=device, dtype=torch.long)
+        state.logits = None
+        if self.vocab_runtime is not None and self.vocab_runtime.vocab.stream_lm_head:
+            self.vocab_runtime.last_profile = None
+        if self.logits_observer is not None:
+            self.logits_observer(torch.empty((1, 0, self.config.vocab_size), device=device,
+                                             dtype=torch.float32))
+        return state
 
     def finish(self, state):
-        normalized = self._final_norm(state)
-        self._trace("final_norm", None, normalized)
+        self._check_fusion(state)
         selected = state.output_positions is not None
-        lm_head_input = (
-            normalized.index_select(1, state.output_positions)
-            if selected
-            else normalized if self.return_full_logits
-            else normalized[:, -1:, :]
-        )
+        geometry = None
+        packed = self._packed_compute()
+        projection_options = {}
+        final_work = None
+        if getattr(getattr(self, "kv_cache", None), "use_sdpa_projection", False):
+            if dense_fusion.enabled("final_head"):
+                from .final_fusion import selected_input
+                if state._head_binding is None:
+                    raise ValueError("final projection already consumed")
+                meta, positions, version, endpoints = state._head_binding
+                if (not packed or meta is not self.kv_cache.work_item_meta or positions is not state.output_positions
+                        or (positions is None and not self.return_full_logits)
+                        or (positions is not None and (positions._version != version
+                                                       or endpoints != _selected_positions(self.kv_cache)))):
+                    raise ValueError("changed scheduled final rows")
+                state._head_binding = None
+                lm_head_input, counts, final_work = selected_input(
+                    state.hidden_states, positions, self.resident["model.norm.weight"], self.config.rms_norm_eps,
+                    meta.query_lengths, endpoints, self.config.vocab_size)
+            else:
+                lm_head_input, counts = self._practical_head_input(state)
+            if not counts:
+                return self._finish_without_output(state)
+            if final_work is not None:
+                from .dense_compute import prefill_head, vector_head
+                final_work.rms_order = rms_order(self, head=True)
+                final_work.prefill = prefill_head(self, tuple(counts), final_work.rms_order)
+                final_work.vector_handle = vector_head(self, tuple(counts))
+                if final_work.prefill is not None and final_work.prefill[1].interior is not None:
+                    from .final_fusion import EndpointRows
+                    selection = EndpointRows(self.kv_cache._pipeline_ticket, self.kv_cache._pipeline_prompts,
+                                             state.hidden_states.size(-1),
+                                             self._pipeline_binding.spec.preparation.selection_bytes,
+                                             state.hidden_states.device)
+                    state._head_selection = final_work.selection = selection
+                projection_options["final_work"] = final_work
+            else:
+                self._trace("final_norm", None, lm_head_input)
+            geometry = tuple((n, n) for n in counts)
+            if packed:
+                projection_options["packed_rows"] = True
+            binding = getattr(self, "_pipeline_binding", None)
+            head = grouped_projection(self, "lm_head", head_counts=tuple(counts))
+            if head is not None:
+                projection_options["head_graph"] = (*head, self.config.vocab_size)
+            if (getattr(getattr(binding, "spec", None), "decode_head_bmm", False) is True
+                    and self.kv_cache.work_item_meta.phase == "decode" and lm_head_input.size(1) > 1):
+                if (not packed or final_work is not None or getattr(binding, "head_bmm", None) is None
+                        or any(n != 1 for n in counts)):
+                    raise ValueError("missing or incompatible Decode head BMM binding")
+                projection_options["head_bmm"] = binding.head_bmm
+            if gemm_receiver() is not None:
+                meta = self.kv_cache.work_item_meta
+                owners = (meta.request_ids if counts == meta.query_lengths else
+                          tuple(meta.request_ids[i] for i in self.kv_cache.output_request_indices))
+                projection_options["projection_capture"] = (meta, owners)
+        else:
+            normalized = self._final_norm(state)
+            self._trace("final_norm", None, normalized)
+            lm_head_input = (
+                normalized.index_select(1, state.output_positions)
+                if selected
+                else normalized if self.return_full_logits
+                else normalized[:, -1:, :]
+            )
         self._profile_stage("start", "lm_head", None)
         try:
             if (
                 self.vocab_runtime is None
                 or not self.vocab_runtime.vocab.stream_lm_head
             ):
-                state.logits = self._resident_logits(lm_head_input)
-                state.topk_values, state.topk_indices = deterministic_topk(
+                state.logits = (self._resident_logits(lm_head_input) if geometry is None
+                                else self._resident_logits(lm_head_input, geometry, **projection_options))
+                select = ordered_vocab_topk if geometry is not None else deterministic_topk
+                state.topk_values, state.topk_indices = select(
                     state.logits if selected else state.logits[:, -1:, :],
                     min(self.top_k, self.config.vocab_size),
                 )
             else:
-                result = self.vocab_runtime.lm_head_topk(
-                    lm_head_input,
-                    top_k=self.top_k,
-                    return_full_logits=(self.return_full_logits or self.logits_observer is not None),
-                )
+                observer = getattr(self, "_diagnostic_head_projection", None)
+                options = dict(top_k=self.top_k, return_full_logits=(
+                    self.return_full_logits or self.logits_observer is not None
+                    or getattr(self, "_pipeline_return_logits", False)))
+                if observer is not None:
+                    options["projection_observer"] = observer
+                if geometry is not None:
+                    options.update(projection_options)
+                    options["projection_geometry"] = geometry
+                    options["projection_phase"] = self.kv_cache.work_item_meta.phase
+                result = self.vocab_runtime.lm_head_topk(lm_head_input, **options)
                 state.topk_values = (
                     result["values"] if selected else result["values"][:, -1:, :]
                 )
@@ -620,11 +923,26 @@ class Llama31DecodeExecutor:
                 state.logits = result["logits"]
         finally:
             self._profile_stage("end", "lm_head", None)
+        if final_work is not None:
+            final_work.verify()
+            self._trace("final_norm", None, lm_head_input)
+        if taps.enabled() and state.logits is not None:
+            meta = self.kv_cache.work_item_meta
+            rows = state.logits.squeeze(0)
+            selection = None
+            if rows.shape[0] != sum(meta.query_lengths):
+                selection = getattr(self.kv_cache, "output_request_indices", None)
+                if selection is None:
+                    selection = tuple(range(meta.width))
+                if len(selection) != rows.shape[0]:
+                    raise ValueError("logit rows disagree with scheduled output owners")
+            taps.tensor_point("logits", rows, layout="TH", meta=meta, selection=selection)
         if self.logits_observer is not None:
             if state.logits is None:
                 raise RuntimeError("selected logits missing from projection")
             self.logits_observer(state.logits.detach())
-            if not self.return_full_logits and self.vocab_runtime is not None and self.vocab_runtime.vocab.stream_lm_head:
+            if (not self.return_full_logits and not getattr(self, "_pipeline_return_logits", False)
+                    and self.vocab_runtime is not None and self.vocab_runtime.vocab.stream_lm_head):
                 state.logits = None
         if state.logits is not None:
             self._trace("logits", None, state.logits)

@@ -17,7 +17,7 @@ from .d3_observe import runtime_id
 from .d3_benchmark import source_hash
 
 
-def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
+def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many,manifest=None,binding=None,short=False):
     from time import monotonic
     requests = workload(spec)
     if (len(requests)<2 or len({len(r["input_ids"]) for r in requests})<2
@@ -39,14 +39,20 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
             dirty=subprocess.check_output(["git","status","--porcelain"],cwd=root,text=True).splitlines()
         except (subprocess.CalledProcessError,OSError):ids=dirty=None
         if gpu and (not ids or dirty):raise ValueError("real-card soak requires a clean frozen checkout")
+        files = [Path(__file__)]
+        if gpu:
+            files += [root/"tools"/name for name in (
+                "soak_route_proof.py","practical_device.py","over_vram_qualification.py","d1_http_clients.py")]
         return {"git":ids,"dirty":dirty,"source_sha256":source_hash(),
-                "driver_sha256":hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+                "driver_sha256":hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()}
     source=source_identity();entry=getattr(svc,"entry_identity",None)
-    live=None
+    live=proof=None
     if gpu:
         from layer_streaming.resource_accounting import _LiveGPURun
         from .d3_observe import card_identity
-        live=_LiveGPURun(sched,entry,source,source_identity,card_identity)
+        from .soak_route_proof import SoakRouteProof
+        proof=SoakRouteProof(svc,manifest,identity,binding,record,timeout)
+        live=_LiveGPURun(sched,entry,source,source_identity,card_identity,proof=proof)
     record({"event":"identity",**source,"runtime":identity,"entry":entry,"workload":spec})
     if sum(r["input_ids"]==requests[0]["input_ids"] for r in requests)!=1:
         raise ValueError("cancel victim needs a distinct prompt")
@@ -64,18 +70,41 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
     def arrival_paced_pump():
         # Shape arrivals outside the service lock. Never fabricate a token,
         # admission, completion or work-item size.
+        deadline=monotonic()+timeout
         while True:
             with svc.lock:
-                gate=inflight.arrival_gate() if inflight is not None else None
-                if gate is None or svc._stop.is_set():return pump()
-            if not gate.wait(timeout):raise TimeoutError("missing real HTTP arrival for overlap")
+                if inflight is None or svc._stop.is_set() or inflight.proof is not None:
+                    return pump()
+                gate=inflight.arrival_gate()
+                if gate is None:
+                    if svc.batch_demand_policy is None:
+                        return pump()
+                    # HTTP submission owns a queue before the handler grants
+                    # pull credit. Wait for actual readers, including the new
+                    # reader after cancellation. Never grant credit ourselves.
+                    if inflight.victim is None:
+                        waiting=set(inflight.initial)
+                    else:
+                        waiting=set(inflight.survivors()).intersection(inflight.at_cancel)
+                        if not waiting:
+                            raise ValueError("no live survivor waiting for replacement")
+                        waiting.add(inflight.refill)
+                    if waiting.issubset(svc._consumer_demand):
+                        return pump()
+            left=deadline-monotonic()
+            if left<=0:
+                raise TimeoutError("missing real HTTP arrival or stream credit for overlap")
+            if gate is None:
+                time.sleep(min(left,.002))
+            else:
+                gate.wait(left)
     def observed_admit(*args,**kw):
         ids=admit(*args,**kw)
         if inflight is not None:inflight.admitted(ids)
         return ids
     def completed_work(ex,rt,ids,tokens,positions):
         meta=getattr(ex.kv_cache,"work_item_meta",None)
-        out=work(ex,rt,ids,tokens,positions)
+        out=(proof.run(work,ex,rt,ids,tokens,positions) if proof else work(ex,rt,ids,tokens,positions))
         if inflight is not None:
             inflight.work_completed(ids,positions,getattr(meta,"phase","unspecified"))
         return out
@@ -105,11 +134,6 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
             time.sleep(.01)
         require_empty(s,gpu=gpu);record({"event":"drain","snapshot":s});return s
     expected={}
-    for r in requests:
-        v=send(r)
-        if v["status"]!="finished" or len(v["token_ids"])!=r["max_new_tokens"]:raise ValueError("serial reference incomplete")
-        expected[r["id"]]=v["token_ids"]
-    record({"event":"isolated_serial_reference","tokens":expected})
     c=dict(submitted=0,finished=0,cancelled=0,failed=0,replacements=0,cross_page=0,mixed_lengths=0)
     proven={"cross_page":False,"mixed_lengths":False}
     step=sched.step
@@ -152,6 +176,7 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
             if (terminal[v["request_id"]]!=want or v["status"]!=want or not tokens or
                     (tokens!=target if want=="finished" else len(tokens)>=len(target) or tokens!=target[:len(tokens)])):
                 raise ValueError("output owner, reference or terminal mismatch: "+str((i,v["status"],terminal[v["request_id"]],len(tokens))))
+        if proof:proof.finish_wave(output,requests)
         if live and hasattr(live,"_counts"):live.accept_wave(output,cut)
         record({"event":"wave","cut":cut,"refill_evidence":overlap,"requests":[(v["sample_id"],v["request_id"],v["status"],v["token_ids"]) for v in output]})
         return len(output)
@@ -163,12 +188,19 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
                                 (svc,"submit",observed_submit),(svc,"pump",arrival_paced_pump),
                                 (sched,"admit",observed_admit),(bs,"run_batch_work_item",completed_work)):
                 stack.enter_context(patch.object(obj,name,new=fn))
+            if proof:proof.install(stack)
+            for r in requests:
+                v=send(r)
+                if v["status"]!="finished" or len(v["token_ids"])!=r["max_new_tokens"]:raise ValueError("serial reference incomplete")
+                if proof:proof.finish_wave([v],[r])
+                expected[r["id"]]=v["token_ids"]
+            record({"event":"isolated_serial_reference","tokens":expected})
             # Warm both arms, and fill the fixed-size retirement/timing rings before
             # the first comparable drain. This depends only on declared capacities,
             # not on observed RSS or whether a run would pass the trend gate.
             history=max(sched.recent.maxlen,svc.completed_timings.maxlen)
             warm_count=0;warm_wave=0
-            while warm_count<history or warm_wave<2:
+            while (not short and warm_count<history) or warm_wave<2:
                 warm_count+=wave(warm_wave%2==0);warm_wave+=1
             record({"event":"warmup_complete","requests":warm_count,"waves":warm_wave,"history_capacity":history})
             if live:live.begin_waves(expected,[r["id"] for r in requests],svc.last_request_id)
@@ -184,23 +216,40 @@ def _exercise(server,svc,spec,*,gpu,cycles,timeout,record,send_many):
                 c["replacements"]+=int(cut);i+=1
                 for k in proven:c[k]=int(proven[k])
                 done=(monotonic()-origin>=8*3600 and c["finished"]>=1000) if gpu else i>=cycles
-                if done or (gpu and monotonic()-last>=3600) or (not gpu and i%100==0):
+                if short:
+                    done = i == 2
+                if done or (gpu and monotonic()-last>=3300) or (not gpu and i%100==0):
                     snap=drain();last=snap["time"];archive(snap);del snap
                 if done:break
         f.seek(0);samples=[json.loads(line) for line in f]
+    if short:
+        from layer_streaming.resource_accounting import check_short_observation
+        check_short_observation(samples,c,live)
+        return {"status":"D1_SHORT_DIAGNOSTIC_ONLY","counters":c,"drains":samples}
     return {"status":validate_soak(samples,c,gpu=gpu,live_run=live),"counters":c,"drains":samples}
 
 
-def exercise(server,svc,spec,*,gpu,cycles,timeout,record):
+def exercise(server,svc,spec,*,gpu,cycles,timeout,record,manifest=None,binding=None,short=False):
     with clients(server.server_port,timeout) as send:
-        return _exercise(server,svc,spec,gpu=gpu,cycles=cycles,timeout=timeout,record=record,send_many=send)
+        return _exercise(server,svc,spec,gpu=gpu,cycles=cycles,timeout=timeout,record=record,send_many=send,
+                         manifest=manifest,binding=binding,short=short)
 
 
-def drive(start_service,spec,*,gpu=False,cycles=2,timeout=120,record=lambda x:None):
+def drive(start_service,spec,*,gpu=False,cycles=2,timeout=120,record=lambda x:None,manifest=None,short=False):
+    binding=None
+    if short:
+        from layer_streaming.entry_manifest import SDPA
+        if not gpu or getattr(manifest,"profile",None)!=SDPA or cycles!=2:
+            raise ValueError("short diagnostic requires the explicit Native SDPA manifest")
+    if gpu:
+        from .soak_route_proof import authorize
+        if manifest is None:raise ValueError("D1 CUDA requires a live manifest")
+        binding=authorize(manifest)
     result=[]; errors=[]; threads=[]
     def ready(server,svc):
         def run():
-            try:result.append(exercise(server,svc,spec,gpu=gpu,cycles=cycles,timeout=timeout,record=record))
+            try:result.append(exercise(server,svc,spec,gpu=gpu,cycles=cycles,timeout=timeout,record=record,
+                                       manifest=manifest,binding=binding,short=short))
             except BaseException as e:errors.append(e);record({"event":"failure","detail":repr(e)})
             finally:server.shutdown()
         t=threading.Thread(target=run);threads.append(t);t.start()
@@ -217,6 +266,7 @@ def main(argv=None):
     p.add_argument("--manifest",required=True);p.add_argument("--workload",required=True)
     p.add_argument("--output",required=True,type=Path);p.add_argument("--allow-cuda",action="store_true")
     p.add_argument("--timeout",type=float,default=120);p.add_argument("--cpu-cycles",type=int,default=2)
+    p.add_argument("--short-diagnostic",action="store_true",help="two measured waves, no soak qualification")
     a=p.parse_args(argv);m=load_manifest(a.manifest);gpu=m.profile!=CPU
     if gpu and not a.allow_cuda:p.error("CUDA manifest requires explicit --allow-cuda")
     if gpu and a.cpu_cycles!=2 or a.cpu_cycles<2 or a.timeout<=0:p.error("invalid soak bounds")
@@ -224,7 +274,7 @@ def main(argv=None):
         def save(x):
             f.write(json.dumps(x,allow_nan=False)+"\n");f.flush()
         result=drive(lambda cb:serve_manifest(m,on_listening=cb),json.loads(Path(a.workload).read_text()),
-                     gpu=gpu,cycles=a.cpu_cycles,timeout=a.timeout,record=save)
+                     gpu=gpu,cycles=a.cpu_cycles,timeout=a.timeout,record=save,manifest=m,short=a.short_diagnostic)
         save({"event":"finished",**result})
 
 

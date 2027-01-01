@@ -1,10 +1,20 @@
 """Helpers shared by the interactive Llama 3.1 chat frontend."""
 
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from enum import IntEnum
+import json
 import math
+from pathlib import Path
 
 import torch
+
+
+class _Default(IntEnum):
+    # Keep the usual numeric value readable on an unbound SamplingConfig.
+    # Copies retain the marker. Explicitly assigning 10 replaces it.
+    TOP_K = 10
 
 
 @dataclass
@@ -12,7 +22,7 @@ class SamplingConfig:
     """Mutable per-session generation settings."""
 
     temperature: float = 0.0
-    top_k: int = 10
+    top_k: int = _Default.TOP_K
     top_p: float = 1.0
     min_p: float = 0.0
     repetition_penalty: float = 1.0
@@ -22,8 +32,47 @@ class SamplingConfig:
     min_new_tokens: int = 0
     max_new_tokens: int = 64
 
+    @classmethod
+    def resolve_top_k(cls, executor, top_k=_Default.TOP_K, *, vocab_size=None):
+        """Resolve only omitted values. A supplied top_k is a request, not a hint."""
+        limit = getattr(executor, "top_k", None)
+        vocab = getattr(getattr(executor, "config", None), "vocab_size", vocab_size)
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ValueError("executor top_k must be a positive integer")
+        if vocab is not None:
+            if type(vocab) is not int or vocab < 1:
+                raise ValueError("model vocabulary size must be a positive integer")
+            limit = vocab if limit is None else min(limit, vocab)
+        if top_k is _Default.TOP_K:
+            top_k = int(cls.top_k)
+            if limit is not None:
+                top_k = min(top_k, limit)
+        if limit is not None:
+            if type(top_k) is not int or not 1 <= top_k <= limit:
+                raise ValueError(f"request top_k must be an integer in [1, {limit}] for this executor")
+        elif type(top_k) is not int or top_k < 1:
+            raise ValueError("top_k must be a positive integer")
+        return top_k
+
+    @classmethod
+    def for_executor(cls, executor, **values):
+        values["top_k"] = cls.resolve_top_k(executor, values.get("top_k", _Default.TOP_K))
+        return cls(**values).validate()
+
+    def candidates(self, values, indices, banned=()):
+        # A plain greedy choice only needs the best legal token. Sampling or
+        # penalties can select any of the requested candidates. Check the
+        # physical projection before EOS filtering removes legitimate columns.
+        if (values.shape[-1] < self.top_k and
+                (self.temperature or self.repetition_penalty != 1 or
+                 self.presence_penalty or self.frequency_penalty)):
+            raise ValueError("executor returned fewer candidates than requested top_k")
+        return legal_candidates(values, indices, self.top_k, banned)
+
     def validate(self):
         for name in ("top_k", "repetition_window", "min_new_tokens", "max_new_tokens"):
+            if name == "top_k" and self.top_k is _Default.TOP_K:
+                continue
             if type(getattr(self, name)) is not int:
                 raise ValueError(f"{name} must be an integer")
         for name in ("temperature", "top_p", "min_p", "repetition_penalty",
@@ -56,7 +105,7 @@ class SamplingConfig:
     def as_dict(self):
         return {
             "temperature": self.temperature,
-            "top_k": self.top_k,
+            **({} if self.top_k is _Default.TOP_K else {"top_k": self.top_k}),
             "top_p": self.top_p,
             "min_p": self.min_p,
             "repetition_penalty": self.repetition_penalty,
@@ -77,29 +126,85 @@ class RenderedChat:
     dropped_messages: int
 
 
-def _normalize_token_ids(value):
+def _eos_ids(value, vocab_size, source):
     if value is None:
-        return ()
-    if isinstance(value, int):
-        return (value,)
-    return tuple(int(item) for item in value)
+        return frozenset()
+    ids = value if isinstance(value, (list, tuple)) else (value,)
+    if any(type(t) is not int or t < 0 or (vocab_size is not None and t >= vocab_size) for t in ids):
+        raise ValueError(f"{source} eos_token_id must be an integer or list of IDs in the model vocabulary")
+    return frozenset(ids)
 
 
-def collect_stop_token_ids(config, tokenizer):
-    """Return all configured Llama end-of-sequence/end-of-turn token IDs."""
+def validated_stop_ids(value, vocab_size, source="request"):
+    """Snapshot Python ID iterables before validation, deduplication or coercion."""
+    if isinstance(value, Iterable) and not isinstance(value, (str, bytes, bytearray, Mapping)):
+        value = tuple(value)
+    return _eos_ids(value, vocab_size, source)
 
-    token_ids = set(_normalize_token_ids(getattr(config, "eos_token_id", None)))
-    token_ids.update(
-        _normalize_token_ids(getattr(tokenizer, "eos_token_id", None))
-    )
-    for token in ("<|eot_id|>", "<|end_of_text|>", "<|eom_id|>"):
-        token_id = tokenizer.convert_tokens_to_ids(token)
-        if (
-            token_id is not None
-            and token_id != getattr(tokenizer, "unk_token_id", None)
-        ):
-            token_ids.add(int(token_id))
-    return frozenset(token_ids)
+
+def _checkpoint_eos(checkpoint, vocab_size):
+    """None means the key was absent. An explicit null or [] disables stopping."""
+    from .checkpoint import _unique_json_object
+
+    for name in ("generation_config.json", "config.json"):
+        path = Path(checkpoint) / name
+        try:
+            with path.open(encoding="utf8") as f:
+                payload = json.load(f, object_pairs_hook=_unique_json_object)
+        except FileNotFoundError:
+            continue
+        except ValueError as exc:
+            raise ValueError(f"invalid {name}: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise ValueError(f"{name} must contain a JSON object")
+        if "eos_token_id" in payload:
+            return _eos_ids(payload["eos_token_id"], vocab_size, name)
+    return None
+
+
+def collect_stop_token_ids(config, tokenizer, *, checkpoint=None):
+    """Use explicit checkpoint IDs before tokenizer and registered turn markers."""
+    from .model_registry import registered_family
+
+    vocab_size = getattr(config, "vocab_size", None)
+    if checkpoint is not None:
+        explicit = _checkpoint_eos(checkpoint, vocab_size)
+        if explicit is not None:
+            return explicit
+
+    # Never substitute AutoConfig's implicit EOS for a missing checkpoint field.
+    # The legacy two-argument helper has no raw config and keeps its supplied IDs.
+    ids = set(_eos_ids(getattr(tokenizer, "eos_token_id", None), vocab_size, "tokenizer"))
+    if checkpoint is None:
+        ids.update(_eos_ids(getattr(config, "eos_token_id", None), vocab_size, "model"))
+    family = registered_family(getattr(config, "model_type", None))
+    if family is not None and family.additional_eos_tokens:
+        special = getattr(tokenizer, "all_special_tokens", ()) or ()
+        for token in family.additional_eos_tokens:
+            if token not in special:
+                continue
+            token_id = tokenizer.convert_tokens_to_ids(token)
+            if (token_id is not None and token_id != getattr(tokenizer, "unk_token_id", None)
+                    and token_id in tokenizer.all_special_ids):
+                ids.update(_eos_ids(token_id, vocab_size, "special token"))
+    return frozenset(ids)
+
+
+def legal_candidates(values, indices, top_k, banned=()):
+    """Filter a single ordered candidate row before user top-k truncation."""
+    if values.shape != indices.shape:
+        raise ValueError("top-k values and indices must have the same shape")
+    if banned:
+        if any(n != 1 for n in indices.shape[:-1]):
+            raise ValueError("expected a single row of token candidates")
+        keep = torch.ones_like(indices, dtype=torch.bool)
+        for stop in banned:
+            keep &= indices != stop
+        shape = (*indices.shape[:-1], -1)
+        values, indices = values[keep].reshape(shape), indices[keep].reshape(shape)
+        if not indices.numel():
+            raise ValueError("all available top-k candidates were banned; increase top_k")
+    return values[..., :top_k], indices[..., :top_k]
 
 
 def select_next_token(

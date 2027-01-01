@@ -1,14 +1,17 @@
 """Exclusive owner of page references, pins, Fork and Copy-on-Write."""
 
-import math
 import time
 
 import torch
 
+from .. import diagnostic_taps as taps
+
+from .allocator import pages_for_tokens
 from .errors import KVCapacityError, KVLifecycleError
 from .fence import KVOperationFence
 from .request_state import PendingAppend
-from .types import PageState, RequestLifecycleState
+from .slot_mapping import bind_transaction
+from .types import PageState, RequestLifecycleState, host_index
 
 
 class OwnershipManager:
@@ -40,6 +43,12 @@ class OwnershipManager:
         )
         self.append_pins = [[] for _ in range(self.layer_count)]
         self.append_fences = [None for _ in range(self.layer_count)]
+        # A failed event record is not evidence of device completion. Keep
+        # borrowed pages pinned on the original stream until a fresh event
+        # can prove quiescence, including on a later abort/close retry.
+        self._unfenced_appends = {}
+        self._unfenced_copies = {}
+        self._attention_streams = {}
         self._operation_epoch = 0
         self._data_epoch = 0
 
@@ -117,6 +126,26 @@ class OwnershipManager:
         if hasattr(event, "synchronize"):
             event.synchronize()
 
+    def _wait_stream(self, stream, timeout_seconds, label):
+        event = torch.cuda.Event(enable_timing=False)
+        event.record(stream)
+        self._wait_event(event, timeout_seconds, label)
+
+    def _drain_unfenced(self, identities=None, timeout_seconds=5.0):
+        for layer, (handles, stream) in tuple(self._unfenced_appends.items()):
+            if identities is None or any(h.identity() in identities for h in handles):
+                self._wait_stream(stream, timeout_seconds, "failed append cleanup")
+                while handles:
+                    self.page_pool.unpin(handles[-1])
+                    handles.pop()
+                del self._unfenced_appends[layer]
+        for target, (source, mapping, stream) in tuple(self._unfenced_copies.items()):
+            if identities is None or source.identity() in identities:
+                self._wait_stream(stream, timeout_seconds, "failed COW cleanup")
+                self.page_pool.abort_copy(source, target)
+                self.page_pool.release(target, logical_mapping=mapping)
+                del self._unfenced_copies[target]
+
     def drain_layer_attention(self, layer, timeout_seconds=5.0):
         layer = int(layer)
         handles = self.attention_pins[layer]
@@ -124,12 +153,20 @@ class OwnershipManager:
         if not handles and fence is None:
             return
         if fence is None:
-            raise KVLifecycleError("attention pins have no operation fence")
-        fence.wait(timeout_seconds=timeout_seconds)
+            stream = self._attention_streams.get(layer)
+            if stream is None:
+                raise KVLifecycleError("attention pins have no operation fence")
+            self._wait_stream(stream, timeout_seconds, "failed attention cleanup")
+        else:
+            fence.wait(timeout_seconds=timeout_seconds)
         for handle in reversed(handles):
             self.page_pool.unpin(handle)
         self.attention_pins[layer] = []
+        self._attention_streams.pop(layer, None)
+        if fence is None:
+            return
         fence.mark_completed(self._next_operation_epoch())
+        taps.fence_point("kv_wait", self.page_pool, layer, fence)
         fence.cuda_event = None
         self.attention_fences[layer] = None
         self._attention_fence_layers.pop(fence.operation_id, None)
@@ -172,10 +209,12 @@ class OwnershipManager:
         fence = self.append_fences[layer]
         if fence is not None:
             fence.mark_completed(self._next_operation_epoch())
+            taps.fence_point("kv_wait", self.page_pool, layer, fence)
         self.append_fences[layer] = None
 
     def drain_handles(self, handles):
         identities = {item.identity() for item in handles}
+        self._drain_unfenced(identities)
         for layer, pinned in enumerate(self.append_pins):
             if any(item.identity() in identities for item in pinned):
                 self.drain_layer_append(layer)
@@ -201,6 +240,8 @@ class OwnershipManager:
         if self.device.type != "cuda":
             return ()
         self.drain_layer_append(layer)
+        if layer in self._unfenced_appends:
+            raise KVLifecycleError("failed append remains quarantined")
         handles = self.append_target_handles(
             requests,
             pending,
@@ -217,37 +258,44 @@ class OwnershipManager:
             raise
         return tuple(handles)
 
-    def abort_append_kernel(self, handles):
+    def abort_append_kernel(self, layer, handles, stream):
+        if handles and self.append_pins[layer]:
+            # An exception *after* publication still has the ordinary fence.
+            return
         if self.device.type == "cuda" and handles:
-            event = torch.cuda.Event(enable_timing=False)
-            event.record(torch.cuda.current_stream(self.device))
-            self._wait_event(event, 5.0, "failed append cleanup")
+            self._unfenced_appends[layer] = (list(handles), stream)
+            self._drain_unfenced({h.identity() for h in handles})
+            return
         for handle in reversed(tuple(handles)):
             self.page_pool.unpin(handle)
 
-    def record_append_kernel(self, layer, handles):
+    def record_append_kernel(self, layer, handles, stream=None):
         if self.device.type != "cuda":
             return self._fence("append").mark_completed(
                 self._next_operation_epoch()
             )
         layer = int(layer)
-        self.append_events[layer].record(torch.cuda.current_stream(self.device))
-        self.append_pins[layer] = list(handles)
+        if stream is None or stream != torch.cuda.current_stream(self.device):
+            raise KVLifecycleError("append stream changed before publication")
+        self.append_events[layer].record(stream)
         fence = self._fence(
             "append",
             source_handles=handles,
             cuda_event=self.append_events[layer],
         )
         self.append_fences[layer] = fence
+        self.append_pins[layer] = list(handles)
         return fence
 
     def begin_attention_kernel(self, layer, handles):
         layer = int(layer)
         if self.device.type == "cuda" and self.append_pins[layer]:
-            torch.cuda.current_stream(self.device).wait_event(
-                self.append_events[layer]
-            )
+            stream = torch.cuda.current_stream(self.device)
+            stream.wait_event(self.append_events[layer])
+            taps.stream_wait(self.append_fences[layer], stream)
         self.drain_layer_attention(layer)
+        if self.device.type == "cuda":
+            self._attention_streams[layer] = torch.cuda.current_stream(self.device)
         pinned = []
         try:
             for handle in handles:
@@ -264,7 +312,7 @@ class OwnershipManager:
         event = None
         if self.device.type == "cuda" and handles:
             event = torch.cuda.Event(enable_timing=False)
-            event.record(torch.cuda.current_stream(self.device))
+            event.record(self._attention_streams[layer])
             self._wait_event(event, 5.0, "failed attention cleanup")
         fence = self._fence(
             "attention_layer_{}_failed".format(layer),
@@ -274,6 +322,7 @@ class OwnershipManager:
         for handle in reversed(tuple(handles)):
             self.page_pool.unpin(handle)
         self.attention_pins[layer] = []
+        self._attention_streams.pop(layer, None)
         fence.mark_failed(error or RuntimeError("attention submission failed"))
         self._remember_fence(fence)
         return fence
@@ -282,10 +331,11 @@ class OwnershipManager:
         layer = int(layer)
         event = None
         if self.device.type == "cuda":
+            stream = self._attention_streams[layer]
+            if stream != torch.cuda.current_stream(self.device):
+                raise KVLifecycleError("attention stream changed before publication")
             event = self.attention_events[layer]
-            event.record(
-                torch.cuda.current_stream(self.device)
-            )
+            event.record(stream)
         fence = self._fence(
             "attention_layer_{}".format(layer),
             request_id=tuple(int(item) for item in request_ids),
@@ -302,6 +352,7 @@ class OwnershipManager:
     def _copy_page(self, state, source, target, valid_tokens):
         """Submit COW bytes and publish target only after its Fence completes."""
 
+        stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
         self.page_pool.begin_copy(source, target)
         fence = None
         try:
@@ -314,7 +365,7 @@ class OwnershipManager:
             event = None
             if self.device.type == "cuda":
                 event = torch.cuda.Event(enable_timing=False)
-                event.record(torch.cuda.current_stream(self.device))
+                event.record(stream)
             fence = self._fence(
                 "cow_copy",
                 request_id=state.request_id,
@@ -337,20 +388,15 @@ class OwnershipManager:
             quiescent = True
             if fence is not None:
                 fence.mark_failed(error, self._next_operation_epoch())
-                # A failed/timeout CUDA operation must be quiescent before
-                # pins can be dropped. query()==True is guaranteed for normal
-                # backend exceptions submitted before Event creation.
+            if stream is not None:
                 try:
-                    if (
-                        fence.cuda_event is not None
-                        and not fence.cuda_event.query()
-                    ):
-                        self._wait_event(
-                            fence.cuda_event, 5.0, "COW copy cleanup"
-                        )
+                    # Also covers partial copy_ submission before fence creation.
+                    self._wait_stream(stream, 5.0, "COW copy cleanup")
                 except BaseException as cleanup_error:
                     cleanup_errors.append(cleanup_error)
                     quiescent = False
+                    mapping, = self.page_pool.descriptor(target).logical_mappings
+                    self._unfenced_copies[target] = (source, mapping, stream)
             if quiescent:
                 try:
                     self.page_pool.abort_copy(source, target, error=error)
@@ -359,6 +405,18 @@ class OwnershipManager:
             for cleanup_error in cleanup_errors:
                 self._attach_cleanup_error(error, cleanup_error)
             raise
+
+    @staticmethod
+    def _rollback_mapping(state, logical):
+        return ("append_rollback", state.request_id, logical)
+
+    def _restore_cow(self, state, logical, source, target):
+        mapping = self.request_mapping(state, logical)
+        self.page_pool.replace_logical_mapping(
+            source, self._rollback_mapping(state, logical), mapping
+        )
+        state.block_table.replace(logical, source)
+        self.page_pool.release(target, logical_mapping=mapping)
 
     def ensure_mutable_tail(self, state):
         if (
@@ -389,14 +447,21 @@ class OwnershipManager:
             except BaseException as cleanup_error:
                 self._attach_cleanup_error(error, cleanup_error)
             raise
+        # Transfer this request's existing reference to the transaction.
+        # Other owners may exit or append between layers. The rollback source
+        # must stay sealed and live even if all of them disappear.
+        self.page_pool.replace_logical_mapping(
+            source, mapping, self._rollback_mapping(state, logical_tail)
+        )
         state.block_table.replace(logical_tail, target)
-        self.page_pool.release(source, logical_mapping=mapping)
         self.runtime._metrics.cow_count += 1
         return source, target
 
     def begin_append(self, state, token_count):
         state.ensure_active()
         if state.pending_append is not None:
+            if getattr(state.pending_append, "_failed", False):
+                raise KVLifecycleError("abort failed append before retry")
             if state.pending_append.token_count != int(token_count):
                 raise KVLifecycleError("append transaction token count changed")
             return state.pending_append
@@ -409,14 +474,11 @@ class OwnershipManager:
         original_count = len(state.block_table.handles)
         original_lengths = tuple(state.layer_lengths)
         cow_original, cow_replacement = self.ensure_mutable_tail(state)
-        required = int(math.ceil(end / float(self.page_size)))
+        required = pages_for_tokens(end, self.page_size)
         missing = required - len(state.block_table.handles)
         if not self.page_pool.can_allocate(missing):
             if cow_replacement is not None:
-                mapping = self.request_mapping(state, original_count - 1)
-                self.page_pool.retain(cow_original, logical_mapping=mapping)
-                state.block_table.replace(original_count - 1, cow_original)
-                self.page_pool.release(cow_replacement, logical_mapping=mapping)
+                self._restore_cow(state, original_count - 1, cow_original, cow_replacement)
             raise KVCapacityError(
                 "append needs {} new pages, only {} are admissible".format(
                     missing,
@@ -435,6 +497,8 @@ class OwnershipManager:
                 )
                 state.block_table.append(handle)
                 allocated.append(handle)
+                if taps.enabled():
+                    taps.emit("kv_allocate", **taps.page_fields(handle, mapping))
         except BaseException:
             for handle in reversed(allocated):
                 logical = len(state.block_table.handles) - 1
@@ -444,10 +508,7 @@ class OwnershipManager:
                     logical_mapping=self.request_mapping(state, logical),
                 )
             if cow_replacement is not None:
-                mapping = self.request_mapping(state, original_count - 1)
-                self.page_pool.retain(cow_original, logical_mapping=mapping)
-                state.block_table.replace(original_count - 1, cow_original)
-                self.page_pool.release(cow_replacement, logical_mapping=mapping)
+                self._restore_cow(state, original_count - 1, cow_original, cow_replacement)
             raise
         pages = []
         offsets = []
@@ -458,12 +519,8 @@ class OwnershipManager:
         pending = PendingAppend(
             start=state.sequence_length,
             token_count=token_count,
-            slot_page_ids=torch.tensor(
-                pages, dtype=torch.int32, device=self.device
-            ),
-            slot_offsets=torch.tensor(
-                offsets, dtype=torch.int32, device=self.device
-            ),
+            slot_page_ids=None,
+            slot_offsets=None,
             original_block_count=original_count,
             original_layer_lengths=original_lengths,
             allocated_handles=allocated,
@@ -471,6 +528,14 @@ class OwnershipManager:
             cow_replacement=cow_replacement,
         )
         state.pending_append = pending
+        try:
+            bind_transaction(state, pending, pages, offsets, self.runtime)
+        except BaseException as error:
+            try:
+                self.abort_append(state)
+            except BaseException as cleanup_error:
+                self._attach_cleanup_error(error, cleanup_error)
+            raise
         return pending
 
     def abort_append(self, state):
@@ -482,6 +547,7 @@ class OwnershipManager:
         # Submitted layer appends may still be reading the slot mapping and
         # writing target pages.  Quiesce them before undoing mappings/pages.
         self.drain_handles(tuple(state.block_table.handles))
+        self.page_pool.assert_releasable(pending.allocated_handles, "undo failed append")
         for handle in reversed(pending.allocated_handles):
             logical = len(state.block_table.handles) - 1
             if state.block_table.handles and state.block_table.handles[-1] == handle:
@@ -491,18 +557,8 @@ class OwnershipManager:
                 logical_mapping=self.request_mapping(state, logical),
             )
         if pending.cow_replacement is not None:
-            logical = pending.original_block_count - 1
-            mapping = self.request_mapping(state, logical)
-            self.page_pool.retain(
-                pending.cow_original, logical_mapping=mapping
-            )
-            state.block_table.replace(
-                logical,
-                pending.cow_original,
-            )
-            self.page_pool.release(
-                pending.cow_replacement, logical_mapping=mapping
-            )
+            self._restore_cow(state, pending.original_block_count - 1,
+                              pending.cow_original, pending.cow_replacement)
         elif pending.original_block_count and state.sequence_length:
             tail = state.block_table.handles[pending.original_block_count - 1]
             valid = state.sequence_length % self.page_size or self.page_size
@@ -524,6 +580,12 @@ class OwnershipManager:
             state.block_table.handles[first_changed : last_changed + 1]
         )
         self.drain_handles(changed_handles)
+        if pending.cow_original is not None:
+            self.drain_handles((pending.cow_original,))
+            self.page_pool.release(
+                pending.cow_original,
+                logical_mapping=self._rollback_mapping(state, pending.original_block_count - 1),
+            )
         # From this point payload has quiesced and authoritative Page/request
         # metadata publication begins. If a later publication step raises,
         # compact summaries cannot reconstruct the overwritten payload; the
@@ -662,18 +724,19 @@ class OwnershipManager:
         """Rollback a committed/speculative suffix, including page boundaries."""
 
         state.ensure_active()
-        target_length = int(target_length)
+        target_length = host_index(target_length, "target_length")
         if target_length < 0 or target_length > state.sequence_length:
             raise ValueError("rollback target is outside the committed sequence")
-        if state.pending_append is not None:
-            self.abort_append(state)
         next_request_version = (
-            state.version + 1 if target_version is None else int(target_version)
+            state.version + 1 if target_version is None else host_index(target_version, "target_version")
         )
         if next_request_version <= state.version:
             raise ValueError("rollback target_version must advance monotonically")
+        # Validate the complete rollback before aborting a live multi-layer append.
+        required = pages_for_tokens(target_length, self.page_size)
+        if state.pending_append is not None:
+            self.abort_append(state)
         self.drain_handles(state.block_table.handles)
-        required = int(math.ceil(target_length / float(self.page_size)))
         removed = tuple(state.block_table.handles[required:])
         self.page_pool.assert_releasable(removed, "rollback suffix")
         changed_block = None
@@ -756,6 +819,7 @@ class OwnershipManager:
     def quiesce(self, timeout_seconds=5.0):
         if not self.attention_pins:
             return
+        self._drain_unfenced(timeout_seconds=timeout_seconds)
         for layer in range(self.layer_count):
             self.drain_layer_append(layer, timeout_seconds=timeout_seconds)
             self.drain_layer_attention(layer, timeout_seconds=timeout_seconds)

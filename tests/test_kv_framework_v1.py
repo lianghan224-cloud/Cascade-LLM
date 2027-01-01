@@ -346,14 +346,27 @@ class KVFrameworkV1CPUTest(unittest.TestCase):
         self.assertEqual(capabilities["sm86"]["architectures"], ("sm86",))
         self.assertEqual(capabilities["sm89"]["architectures"], ("sm89",))
         self.assertEqual(capabilities["sm90"]["architectures"], ("sm90",))
-        self.assertEqual(
-            capabilities["sm86"]["qualification_status"],
-            "production",
+        # Architecture implementations and product releases have separate
+        # evidence. Neither the attention provider nor its writer is promoted.
+        for name in ("sm80", "sm86", "sm89", "sm90"):
+            item = capabilities[name]
+            writer = item["kv_kernel_capability"]
+            status = "compiled" if name == "sm86" else "declared"
+            self.assertEqual(item["qualification_status"], status)
+            self.assertEqual(writer["qualification_status"], status)
+            self.assertEqual(writer["architectures"], (name,))
+            self.assertEqual(writer["head_dims"], item["head_dims"])
+        self.assertEqual(capabilities["sm86"]["head_dims"], (128,))
+        cap = registry.get("sm86").attention_backend.capability()
+        request = SimpleNamespace(
+            head_dim=128, kv_dtype="bf16", page_size=16, num_query_heads=4, num_kv_heads=2,
+            batch_view=SimpleNamespace(batch_size=1, max_query_length=1),
         )
-        for name in ("sm80", "sm89", "sm90"):
-            self.assertEqual(
-                capabilities[name]["qualification_status"], "declared"
-            )
+        self.assertIsNone(cap.unsupported_reason(request, "sm86", "decode"))
+        self.assertIn("architecture", cap.unsupported_reason(request, "sm89", "decode"))
+        for dim in (127, 129):
+            request.head_dim = dim
+            self.assertIn("head dim", cap.unsupported_reason(request, "sm86", "decode"))
 
     def make_runtime(
         self,

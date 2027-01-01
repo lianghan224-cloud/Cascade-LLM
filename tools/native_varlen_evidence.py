@@ -1,7 +1,7 @@
 """Fail-closed evidence comparator for explicit Native varlen research service."""
 from collections import Counter, defaultdict
 
-from layer_streaming.attention.paged.native_flash_sdpa_b2 import VARLEN_OP
+from layer_streaming.attention.paged.native_varlen_abi import VARLEN_OP
 from layer_streaming.attention.paged.native_varlen_research import NAME, PREFILL, TICK
 
 

@@ -39,12 +39,14 @@ class BatchServiceModel:
     dense_numerics: DenseBatchNumerics | None = None
 
 
-def research_dense_facts(config, geometry, numerics, *, qk_norm):
+def research_dense_facts(config, geometry, numerics, *, qk_norm, cpu_pipeline=False):
     """Bounded common Dense ABI for experiments, independent of checkpoint size."""
     from .model_contracts import value
-    from .model_registry import resolve_model
+    from .model_registry import check_dense_execution, resolve_model
+    from .attention.paged.native_varlen_research import DECODE_PROFILES
     from .specs import normalize_dtype
     spec = resolve_model(config)
+    check_dense_execution(spec, geometry, numerics.executor_type)
     layers = spec.layers
     g = geometry
     from math import isfinite
@@ -59,15 +61,15 @@ def research_dense_facts(config, geometry, numerics, *, qk_norm):
     if (not layers or not all(layer.attention in ("mha", "gqa") and layer.ffn == "dense"
                               and layer.state_kinds == ("paged_kv",) for layer in layers)
             or normalize_dtype(value(config, "torch_dtype")) != "bfloat16"
-            or value(config, "quantization_config") is not None or g.tie_word_embeddings
+            or value(config, "quantization_config") is not None or (g.tie_word_embeddings and not cpu_pipeline)
             or g.hidden_act != "silu" or g.head_dim % 2 or g.num_attention_heads % g.num_key_value_heads
-            or any(value(config, k) for k in ("attention_bias","mlp_bias","use_sliding_window",
-                    "sliding_window","attention_dropout","attn_logit_softcapping","final_logit_softcapping"))
+            or any(value(config, k) for k in ("attention_bias","mlp_bias",
+                    "attention_dropout","attn_logit_softcapping","final_logit_softcapping"))
             or value(config, "use_cache", True) is not True or value(config, "pretraining_tp", 1) != 1
             or value(config, "partial_rotary_factor", 1.0) != 1.0):
-        raise ValueError("dynamic research path requires supported untied BF16 dense/full-attention semantics")
+        raise ValueError("dynamic research path requires supported untied BF16 dense attention semantics")
     return BatchServiceModel((g.num_attention_heads, g.num_key_value_heads, g.head_dim), "bf16",
-                             ("native_flash_sdpa_decode_varlen_research", *spec.family.dense_research_providers), numerics)
+                             (*DECODE_PROFILES, *spec.family.dense_research_providers), numerics)
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,16 @@ class _PhasedBatchService:
     @property
     def prefill(self):
         return self.capability.phase_routes[0][1]
+
+    @property
+    def attention_workspace_bytes(self):
+        execution = self.capability.execution
+        if execution is not None:
+            if (self.prefill_workspace_bytes != execution.prefill_required_bytes
+                    or self.decode_workspace_bytes != execution.decode_reserved_bytes):
+                raise ValueError("phase workspace reservations differ from the execution plan")
+            return execution.total_reserved_bytes
+        return self.prefill_workspace_bytes + self.decode_workspace_bytes
 
     @property
     def min_pages(self):
@@ -129,6 +141,8 @@ class _PhasedBatchService:
         """Recheck registration before allocating; live binding supplies its actual dispatcher."""
         if self._research_plan is not None:
             self._research_plan.verify_registry(self.registry, self.decode, self.prefill)
+            if self.capability.execution is not getattr(self._research_plan, "execution", None):
+                raise ValueError("service execution declaration changed after registration")
         try:
             if dispatcher is None:
                 dispatcher = PagedAttentionDispatcher(
@@ -155,6 +169,11 @@ class _PhasedBatchService:
         if not callable(declare) or not callable(validate_executor):
             raise ValueError("resolved model adapter has no phased batch service qualification")
         model = declare(config)
+        implementation = getattr(adapter, "dense_math", None)
+        if implementation is not None:
+            window = implementation.causal_window(config)
+            if window is not None and self.capability.reservation_tokens > window:
+                raise ValueError("Native attention context exceeds the configured causal window")
         if self.capability.dynamic_width:
             from .model_contracts import value
             ceiling = value(config, "max_position_embeddings")

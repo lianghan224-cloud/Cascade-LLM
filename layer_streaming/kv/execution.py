@@ -5,6 +5,8 @@ import time
 
 import torch
 
+from .. import diagnostic_taps as taps
+
 from ..attention.paged import (
     DevicePagedAttentionInput,
     PagedAttentionInput,
@@ -16,7 +18,9 @@ from .errors import KVLifecycleError
 from .batch_state import PagedBatchViewV2, snapshot_host_lengths
 from .page_view import DeviceSelectedPageView
 from .ready import order_query_readiness, validate_query_readiness
-from .slot_mapping import SlotMapping
+from .slot_mapping import (SlotMapping, bound_append, validate_disjoint_pools,
+                           validate_transactions, validate_slot_range)
+from .types import host_index
 from .types import PageState
 from .stores.tiered import ResidencyState
 
@@ -60,9 +64,33 @@ class KVExecutionCoordinator:
 
     def __init__(self, runtime):
         self.runtime = runtime
+        self._pool_identity = self._store_identity()
+        provider = getattr(runtime, "_provider_admission", None)
+        plan = getattr(provider, "plan", None)
+        self._bucketed_binding = ((provider, plan)
+                                  if getattr(plan, "attention_mode", None) == "bucketed_sdpa" else None)
         self._route_started = None
         self._attention_call_id = None
         self._engine_returned = False
+
+    def _checked_admission(self):
+        runtime = self.runtime
+        admission = runtime._provider_admission
+        if self._bucketed_binding is not None:
+            provider, plan = self._bucketed_binding
+            if (admission is not provider or runtime.dispatcher.attention_backend is not provider
+                    or provider.plan is not plan or plan.attention_mode != "bucketed_sdpa"
+                    or runtime.active_tier_enabled or runtime.selection.name != "dense"):
+                raise KVLifecycleError("bucketed Native provider, plan or storage changed")
+        elif getattr(getattr(admission, "plan", None), "attention_mode", None) == "bucketed_sdpa":
+            raise KVLifecycleError("unbound bucketed Native provider")
+        return admission
+
+    def _store_identity(self):
+        store = getattr(self.runtime, "store", None)
+        return tuple((id(t), t.data_ptr(), tuple(t.stride()), tuple(t.shape))
+                     for t in (getattr(store, "keys", None), getattr(store, "values", None))
+                     if isinstance(t, torch.Tensor))
 
     def record_unreported_failure(self, error):
         """Cover an engine call whose later bookkeeping failed before Metrics."""
@@ -792,6 +820,8 @@ class KVExecutionCoordinator:
                        reported.get("phase"), len(states), reported.get("native_tick"),
                        reported.get("native_op"), reported.get("attention_batch_size"),
                        reported.get("attention_operator_calls"))
+            if "attention_batch_sizes" in decision:
+                binding += (decision["attention_batch_sizes"],)
         recorder(
             native_phase_binding=binding,
             engine=(decision.get("attention_backend", "unavailable")
@@ -827,7 +857,7 @@ class KVExecutionCoordinator:
         return fence
 
     @staticmethod
-    def normalize_kv_tensor(tensor, total_tokens, num_kv_heads, head_dim):
+    def normalize_kv_tensor(tensor, total_tokens, num_kv_heads, head_dim, *, preserve_stride=False):
         if tensor.ndim == 4 and tensor.shape[0] == 1:
             tensor = tensor.squeeze(0).transpose(0, 1)
         if tensor.ndim != 3 or tuple(tensor.shape) != (
@@ -840,18 +870,30 @@ class KVExecutionCoordinator:
                     tuple(tensor.shape)
                 )
             )
-        return tensor.contiguous()
+        return tensor if preserve_stride else tensor.contiguous()
 
-    def append(self, requests, layer, key, value, query_lengths):
+    def append(self, requests, layer, key, value, query_lengths, *, _rotary=None):
         runtime = self.runtime
         requests = tuple(requests)
         query_lengths = snapshot_host_lengths(query_lengths)
         if len(requests) != len(query_lengths) or not requests:
             raise ValueError("append batch metadata is invalid")
-        admission = runtime._provider_admission
+        admission = self._checked_admission()
+        if _rotary is not None or self._bucketed_binding is not None:
+            from ..dense_fusion import enabled
+            if enabled("rope_kv") != (_rotary is not None):
+                raise KVLifecycleError("RoPE KV append differs from selected fusion mode")
+            if _rotary is not None:
+                from .rope_kv import validate_append
+                validate_append(_rotary, runtime, requests, layer, key, value, query_lengths)
         if admission is not None:
+            verify_writer = getattr(admission, "verify_runtime_writer", None)
+            if verify_writer is not None:
+                verify_writer(runtime)
             admission.admit_append(requests, query_lengths)
             admission.admit_stream(runtime.device)
+        if min(query_lengths) <= 0 or len({state.request_id for state in requests}) != len(requests):
+            raise ValueError("invalid token count or duplicate append request")
         scope = getattr(runtime, "_tier_ragged_scope", None)
         if scope is not None:
             scope.guard_append(requests, query_lengths)
@@ -861,15 +903,24 @@ class KVExecutionCoordinator:
             )
         if runtime.selection.name == "rgkv" and len(requests) != 1:
             raise NotImplementedError("RGKV append currently supports batch 1")
-        layer = int(layer)
+        layer = host_index(layer, "layer")
         if layer < 0 or layer >= runtime.layer_count:
             raise IndexError("layer is outside KV runtime")
         total_tokens = sum(query_lengths)
+        if total_tokens >= 2**31 or runtime.page_count > 2**31:
+            raise ValueError("append exceeds int32 coordinate range")
+        key_pool, value_pool = runtime.store.layer_view(layer)
+        if self._pool_identity:
+            if (self._store_identity() != self._pool_identity
+                    or not key_pool.is_set_to(runtime.store.keys[layer])
+                    or not value_pool.is_set_to(runtime.store.values[layer])):
+                raise KVLifecycleError("append store or layer views changed")
+        validate_disjoint_pools(key_pool, value_pool, key, value)
         key = self.normalize_kv_tensor(
-            key, total_tokens, runtime.num_kv_heads, runtime.head_dim
+            key, total_tokens, runtime.num_kv_heads, runtime.head_dim, preserve_stride=_rotary is not None
         )
         value = self.normalize_kv_tensor(
-            value, total_tokens, runtime.num_kv_heads, runtime.head_dim
+            value, total_tokens, runtime.num_kv_heads, runtime.head_dim, preserve_stride=_rotary is not None
         )
         if key.device != runtime.device or value.device != runtime.device:
             raise ValueError("KV append tensors are on the wrong device")
@@ -889,50 +940,65 @@ class KVExecutionCoordinator:
                         "layer was appended twice in one transaction"
                     )
                 pending.append(transaction)
-            if runtime.active_tier_enabled:
-                tier_pages = tuple(runtime._tier_append_slot_mapping(st, tx)
-                                   for st, tx in zip(requests, pending))
-                pages = tier_pages[0] if len(tier_pages) == 1 else torch.cat(tier_pages)
-            else:
-                pages = torch.cat([item.slot_page_ids for item in pending])
-            offsets = torch.cat([item.slot_offsets for item in pending])
-            key_pool, value_pool = runtime.store.layer_view(layer)
+            validate_transactions(runtime, requests, pending, layer,
+                                  min(key_pool.size(0), value_pool.size(0)))
+            with torch.inference_mode(False):
+                if runtime.active_tier_enabled:
+                    tier_pages = tuple(runtime._tier_append_slot_mapping(st, tx)
+                                       for st, tx in zip(requests, pending))
+                    validate_slot_range(
+                        tuple(p for tx in pending for p in tx._tier_slots),
+                        tuple(pos % runtime.page_size for tx in pending for pos in range(tx.start, tx.end)),
+                        key_pool.size(0), runtime.page_size,
+                    )
+                    pages = tier_pages[0] if len(tier_pages) == 1 else torch.cat(tier_pages)
+                else:
+                    pages = torch.cat([item._write_pages for item in pending])
+                offsets = torch.cat([item._write_offsets for item in pending])
+            writer = runtime.kv_kernel_backend
+            request = PagedKVAppendInput(
+                key=key, value=value, key_pool_view=key_pool, value_pool_view=value_pool,
+                slot_mapping=SlotMapping(pages, offsets), page_size=runtime.page_size,
+                num_kv_heads=runtime.num_kv_heads, head_dim=runtime.head_dim,
+            )
+            stream = torch.cuda.current_stream(runtime.device) if runtime.device.type == "cuda" else None
             append_handles = runtime.ownership.begin_append_kernel(
                 layer, requests, pending
             )
             if scope is not None:
                 scope._unpublished = (layer, list(append_handles))
             try:
-                runtime.kv_kernel_backend.append_kv(
-                    PagedKVAppendInput(
-                        key=key,
-                        value=value,
-                        key_pool_view=key_pool,
-                        value_pool_view=value_pool,
-                        slot_mapping=SlotMapping(pages, offsets),
-                        page_size=runtime.page_size,
-                        num_kv_heads=runtime.num_kv_heads,
-                        head_dim=runtime.head_dim,
-                    )
-                )
+                if _rotary is None and taps.enabled():
+                    taps.tensor_point("kv_write_k", key, layout="THD")
+                    taps.tensor_point("kv_write_v", value, layout="THD")
+                with bound_append(request, writer):
+                    if _rotary is None:
+                        writer.append_kv(request)
+                    else:
+                        writer.append_rotary_kv(request, _rotary, stream)
+                        if taps.enabled():
+                            taps.tensor_point("kv_write_k", _rotary.result[1], layout="THD")
+                            taps.tensor_point("kv_write_v", value, layout="THD")
+                append_fence = runtime.ownership.record_append_kernel(layer, append_handles, stream)
             except BaseException as original_error:
                 if scope is not None:
                     # The outer exception handler proves completion and drains
                     # exact unpublished pins before releasing either owner's KV.
                     raise
                 try:
-                    runtime.ownership.abort_append_kernel(append_handles)
+                    runtime.ownership.abort_append_kernel(layer, append_handles, stream)
                 except BaseException as cleanup_error:
                     try:
                         original_error.kv_cleanup_errors = (cleanup_error,)
                     except BaseException:
                         pass
                 raise
-            append_fence = runtime.ownership.record_append_kernel(
-                layer, append_handles
-            )
             if scope is not None:
                 scope._unpublished = None  # event registration succeeded
+            taps.fence_point("kv_write", runtime.page_pool, layer, append_fence, stream)
+            observer = getattr(runtime, "_append_observer", None)
+            if observer is not None:
+                observer(layer, writer, requests, query_lengths, append_fence)
             if hasattr(runtime.selection, "stage_append_layer"):
                 offset = 0
                 update_started = time.perf_counter()
@@ -965,6 +1031,7 @@ class KVExecutionCoordinator:
                 scope.fail_group(requests, original_error)
             cleanup_errors = []
             for state, transaction in zip(requests, pending):
+                transaction._failed = True
                 try:
                     if runtime.active_tier_enabled:
                         runtime._tier_abort_append(state)
@@ -1085,6 +1152,8 @@ class KVExecutionCoordinator:
         return_logsumexp=False,
         phase=None,
         query_ready=None,
+        causal_window=None,
+        prompt_lengths=None,
     ):
         runtime = self.runtime
         requests = tuple(requests)
@@ -1113,7 +1182,10 @@ class KVExecutionCoordinator:
         dense_target = (runtime.active_tier_enabled
                         and runtime.selection.name == "dense")
         dense_readiness = "unproven"
-        if dense_target and query_ready is not None:
+        # The resident Native path can also consume Q on a different stream.
+        # Its append fence only covers KV, never a separate Q producer. Order
+        # an explicit declaration before contiguous() or selection reads Q.
+        if query_ready is not None and (dense_target or query.device.type == "cuda"):
             self._dense_validate_query_readiness(query, query_ready)
             bound = (torch.cuda.current_stream(query.device)
                      if query.device.type == "cuda" else None)
@@ -1139,8 +1211,10 @@ class KVExecutionCoordinator:
                 raise ValueError("Decode query position count must be one")
             dense_position = positions[0]
             query_positions = (positions,)
-        admission = runtime._provider_admission
+        admission = self._checked_admission()
         if admission is not None:
+            if self._bucketed_binding is not None:
+                admission.verify_runtime_writer(runtime)
             admission.admit_stream(runtime.device)
         batch = runtime.prepare_batch(
             requests,
@@ -1148,6 +1222,23 @@ class KVExecutionCoordinator:
             layer,
             query_positions=query_positions,
         )
+        windowed = False
+        if causal_window is not None:
+            if type(causal_window) is not int or causal_window < 1 or causal is not True:
+                raise ValueError("invalid causal window")
+            longest = max(batch.host_sequence_lengths)
+            if longest >= causal_window:
+                from ..attention.paged.reference import (LegacyGatherSDPAReferenceBackend,
+                                                        ReferencePagedExactBackend, WindowedReferenceInput)
+                windowed = (query.device.type == "cpu" and not runtime.active_tier_enabled
+                            and runtime.selection.name == "dense"
+                            and type(runtime.dispatcher.attention_backend) in
+                            (LegacyGatherSDPAReferenceBackend, ReferencePagedExactBackend))
+                if longest > causal_window and not windowed:
+                    raise ValueError("configured causal window requires a dense CPU reference provider")
+        require_phase = getattr(getattr(runtime, "dispatcher", None), "require_phase", None)
+        if callable(require_phase):
+            require_phase(phase)
         workload = classify_paged_workload(batch, phase=phase)
         if admission is not None:
             admission.admit_attention(
@@ -1293,6 +1384,20 @@ class KVExecutionCoordinator:
             )
         key_pool, value_pool = runtime.store.layer_view(layer)
         request_type = DevicePagedAttentionInput if device_decode else PagedAttentionInput
+        if windowed:
+            request_type = WindowedReferenceInput
+        extra = {"causal_window": causal_window} if windowed else {}
+        # HF may configure a window larger than the complete workload.
+        # Such a prefix is still fully dense. Keep its real prompt lengths
+        # for both CPU SDPA paths, without overriding windowed dispatch.
+        if (prompt_lengths is not None and phase == "prefill" and causal is True
+                and not windowed and query.device.type == "cpu"
+                and query.dtype == torch.bfloat16 and not runtime.active_tier_enabled
+                and runtime.selection.name == "dense" and not return_logsumexp):
+            from ..attention.paged.reference import CPUChunkedPrefillInput, LegacyGatherSDPAReferenceBackend
+            if type(runtime.dispatcher.attention_backend) is LegacyGatherSDPAReferenceBackend:
+                request_type = CPUChunkedPrefillInput
+                extra["prompt_lengths"] = tuple(prompt_lengths)
         request = request_type(
             query=query,
             key_pool_view=key_pool,
@@ -1313,6 +1418,7 @@ class KVExecutionCoordinator:
             selected_pages=selected,
             workspace=None,
             return_logsumexp=bool(return_logsumexp),
+            **extra,
         )
         if device_decode:
             return self._attend_active_tier_device_hit(
@@ -1360,6 +1466,14 @@ class KVExecutionCoordinator:
                 requests, layer, started,
             )
         try:
+            if self._bucketed_binding is not None:
+                from ..attention.paged.bucketed_kv import bind_bucket_pages
+                self._checked_admission()
+                request = bind_bucket_pages(request, requests, handles, layer, ownership=runtime.ownership)
+            elif runtime.device.type == "cpu" and getattr(runtime, "_pipeline_cpu_buckets", None) is not None:
+                from ..attention.paged.bucketed_kv import bind_bucket_pages
+                runtime._pipeline_cpu_buckets.verify_cpu_attention(runtime)
+                request = bind_bucket_pages(request, requests, handles, layer, ownership=runtime.ownership)
             result = runtime.dispatcher.execute(request, phase=workload)
             self._engine_returned = True
         except BaseException as original_error:
@@ -1398,6 +1512,9 @@ class KVExecutionCoordinator:
             handles,
             request_ids=(state.request_id for state in requests),
         )
+        if taps.enabled() and fence.cuda_event is not None:
+            taps.fence_point("kv_last_read", runtime.page_pool, layer, fence,
+                             torch.cuda.current_stream(runtime.device))
         result.provider_metrics["attention_fence_id"] = fence.operation_id
         result.provider_metrics["selected_pin_count"] = len(handles)
         completion_fence = self._attention_completion_fence(

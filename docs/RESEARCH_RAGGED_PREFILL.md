@@ -21,6 +21,14 @@ python -m tools.serve_native_varlen_research \
 - `--research-workspace-mib` 是 Native Decode 的预算。服务**另行预留** Gather Prefill 工作区，按上下文、行长、总 token、GQA、输出、mask、FP32 math 临时空间等保守估算；提交前再检查实际各行。它不是显存峰值实测。权重预算与总显存预算不是同一单位口径。
 - 无 fallback；错路由、重复物理页、非本 plan、上下文或 token 超限必须拒绝。旧的 singleton HF 验收及固定分支证据均不覆盖新设置。
 
+### 查看实用 SDPA 的预算和调用宽度
+
+在上方命令的 `--` 之前加入 `--gather-sdpa`，保留 `--plan-only`。查看 `native_phased_decode.execution` 下的 `prefill` 和 `decode`。每个阶段的 `required_bytes` 是按计划上限估算的临时区需求，`reserved_bytes` 是计入显存预算的预留量。Decode 仅检查所选实现的需求，按 `--research-workspace-mib × 1,048,576` 全额预留。Prefill 另行预留其需求量。两阶段的存储可能受异步完成事件约束，计划不假定可以立即复用。
+
+以 BF16、4 个查询头、2 个 KV 头、每头 32 维、16 token 每页为例。最多 16 个请求，上下文 128，每行最多 8 个 Prefill token，整步最多 64 个。SDPA Decode 需要 576,136 B，1 MiB 配额可通过该项检查。Prefill 还需要 662,592 B，合计 `total_reserved_bytes` 为 1,711,168 B。整张卡还须容纳权重与搬运槽、分页 KV、激活、输出头和安全余量。这个计划的 `measured` 为 `false`，实际峰值须在目标卡另测。
+
+每层调度 N 个请求时，Gather Prefill 和实用 SDPA Decode 各自执行 N 次宽度 1 的调用，Varlen Decode 将 N 个请求打包为 1 次调用。计划中的 `operator_width_at_max` 和 `operator_calls_per_layer_at_max` 描述上限场景。核查实用 SDPA 执行回执时，分别读取 `native_phase_binding[8]` 的调度请求数、`[11]` 的每次调用宽度和 `[12]` 的调用次数，并与实际算子记录核对。
+
 ## ActiveTier 精确分页研究
 
 只有用 `TieredDenseRaggedPlan(..., allow_ragged_prefill=True)` 显式绑定到满足 adapter 能力契约的真实 Dense 执行器和 BackendPlan 才能启用。Prefill 和 Decode 由同一真实物理 Attention 实例执行，阶段由 WorkItemMeta 记录。每步约束包括有效行数、token 总数、可写页数；保留一个热页用来流式读取冷页。整请求的页预留另外控制准入；不能把 logical page ID 数当成实际 GPU+CPU 存储容量。

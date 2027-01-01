@@ -47,11 +47,69 @@ def diagnostic_profiler(device_type):
     # Collect the host-side *actual ATen dispatch* on the service worker itself.
     # This is not a CUDA activity trace. Device binding and completion are
     # independently checked by operand, provider, and CUDA-event witnesses.
-    if device_type == "cuda":
-        from torch.autograd.profiler_legacy import profile
-        return profile(use_cuda=False, record_shapes=True)
-    from torch.autograd.profiler import profile
-    return profile(use_cpu=True, use_device=None, use_kineto=False, record_shapes=True)
+    if device_type not in ("cpu", "cuda"):
+        raise ValueError("unexpected worker device")
+    # Torch 2.4.1's default CPU profiler initializes Kineto in a service
+    # thread even with use_kineto=False. Keep the same host event reader
+    # for both builds so it never installs a main-thread client here.
+    from torch.autograd.profiler_legacy import profile
+    return profile(use_cuda=False, record_shapes=True)
+
+
+class KinetoSegments:
+    """Opt-in device trace. Prepare Kineto on the main thread before serving.
+
+    The pinned 2.4.1 autograd profiler's __exit__ synchronizes the entire GPU.
+    Use its separate prepare/start and stop hooks after the caller's own fences.
+    Workers enable and disable their own thread-local record-function callbacks.
+    """
+    def __init__(self, journal):
+        from .practical_kineto import SCHEMA
+        if threading.current_thread() is not threading.main_thread():
+            raise ValueError("Kineto must be initialized on the main thread")
+        self.journal = journal
+        self.path = journal.root/"kineto.partial.json"
+        self.trace = dict(schema=SCHEMA, segments=[])
+        self.owner = None
+        self.prepare()
+
+    def prepare(self):
+        import torch
+        if str(torch.__version__) != "2.4.1+cu121":
+            raise ValueError("unexpected Kineto ABI")
+        self.prof = torch.autograd.profiler.profile(
+            use_device="cuda", use_kineto=True, use_cpu=True, record_shapes=True)
+        if self.prof.kineto_activities != {torch.profiler.ProfilerActivity.CPU,
+                                           torch.profiler.ProfilerActivity.CUDA}:
+            raise ValueError("CUPTI activity recording unavailable")
+        self.prof._prepare_trace()
+
+    def start(self):
+        if self.owner is not None:
+            raise ValueError("overlapping Kineto sessions")
+        if self.prof is None:
+            self.prepare()
+        self.prof._start_trace()
+        self.owner = threading.get_ident()
+
+    def stop(self):
+        from torch.autograd import profiler
+        from .practical_kineto import select_segment
+        if self.owner != threading.get_ident():
+            raise ValueError("Kineto thread changed")
+        self.owner = self.prof = None
+        try:
+            result = profiler._disable_profiler()
+        finally:
+            profiler._run_on_profiler_stop()
+        # Retain an unparsed segment on failure. Successful segments preserve
+        # the original Chrome records for every SDPA and H2D correlation.
+        result.save(str(self.path))
+        segment = select_segment(json.loads(self.path.read_bytes()))
+        self.journal.segment(segment)
+        self.trace["segments"].append(segment)
+        self.path.unlink()
+        return segment
 
 
 def physical_witness(e, events, row):
@@ -74,6 +132,38 @@ def physical_witness(e, events, row):
         raise
 
 
+class HandlerTrace:
+    """Per-burst server observations, independent of token IDs reported by the client."""
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.ordinal = self.active = self.peak = 0
+        self.intervals = {}
+
+    def enter(self):
+        with self.condition:
+            self.ordinal += 1
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            return self.ordinal
+
+    def exit(self, handler, start, rid):
+        with self.condition:
+            self.active -= 1
+            self.ordinal += 1
+            key = handler.headers.get("X-Cascade-Sample")
+            if key in self.intervals:
+                raise ValueError("duplicate burst sample")
+            self.intervals[key] = (rid, [start, self.ordinal])
+            self.condition.notify_all()
+
+    def attach(self, rows, timeout):
+        with self.condition:
+            if not self.condition.wait_for(lambda: self.active == 0, timeout):
+                raise ValueError("handler still active at end of burst")
+            for row in rows:
+                key = row["sample_id"].encode().hex()
+                row["server_request_id"], row["handler_interval"] = self.intervals.get(key, (None, None))
+
 def workload(d):
     if d.get("schema")!="cascade.d3.workload.v1" or not isinstance(d.get("requests"),list) or not d["requests"]:
         raise ValueError("need nonempty cascade.d3.workload.v1")
@@ -89,33 +179,32 @@ def post(url,r,barrier,timeout,*,on_event=None,cancel_after=None):
     if cancel_after is not None and (type(cancel_after)!=int or cancel_after<=0):raise ValueError('positive cancellation token count required')
     body=json.dumps({"prompt_tokens":r["input_ids"],"sampling":{"top_k":1,"max_new_tokens":r["max_new_tokens"]},
                      "eos_token_ids":[],"seed":0}).encode()
-    request=Request(url,body,{"Content-Type":"application/json"},method="POST")
+    request=Request(url,body,{"Content-Type":"application/json","X-Cascade-Sample":r["id"].encode().hex()},method="POST")
+    from .replay_validation_service import checked_events
     opener=build_opener(ProxyHandler({}))
     barrier.wait(timeout)
-    start=time.perf_counter();stamps=[];ids=[];rid=None;status="missing_terminal";error=None;ev=None
+    start=time.perf_counter();stamps=[];ids=[];rid=None;status="missing_terminal";error=None;reason=None
     try:
         with opener.open(request,timeout=timeout) as response:
-            for raw in response:
-                line=raw.decode().strip()
-                if line.startswith("event: "):ev=line[7:]
-                if not line.startswith("data: "):continue
-                data=json.loads(line[6:])
-                if status not in ("missing_terminal",):raise ValueError("duplicate or post-terminal event")
+            for ev,data in checked_events(response, None):
                 if ev=="token":
-                    if rid is not None and rid!=data["request_id"]:raise ValueError("crossed token streams")
                     rid=data["request_id"];ids.append(data["token_id"]);stamps.append(time.perf_counter())
                     if on_event is not None:on_event("token",dict(data))
                     if cancel_after is not None and len(ids)==cancel_after:
                         status="client_cancelled";break
                 elif ev=="done":
                     status=data["status"]
+                    if status=="finished":
+                        reason=data["finish_reason"]
+                        if reason!="length" or len(ids)!=r["max_new_tokens"]:
+                            raise ValueError("D3 requires explicit empty EOS and fixed output count")
                     if on_event is not None:on_event("done",dict(data))
                 elif ev=="error":error=data.get("error");status="server_error"
     except Exception as e:
         status="http_error";error=str(e)
         if hasattr(e,"read"):error+=" "+e.read(2048).decode(errors="replace")
     return {"sample_id":r["id"],"request_id":rid,"status":status,"error":error,"token_ids":ids,
-       "server_request_id":rid,"finish_reason":status,"start":start,"end":time.perf_counter(),"token_delivered":stamps,"ttft":stamps[0]-start if stamps else None,
+       "server_request_id":rid,"finish_reason":reason if status=="finished" else status,"start":start,"end":time.perf_counter(),"token_delivered":stamps,"ttft":stamps[0]-start if stamps else None,
        "tpot":(stamps[-1]-stamps[0])/(len(stamps)-1) if len(stamps)>1 else None}
 
 def burst(server,svc,spec,arm,mode,identity,timeout=300):
@@ -123,22 +212,28 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
     import torch
     from contextlib import nullcontext
     req=workload(spec);rt=svc.scheduler.model_runtime
-    serial=threading.Lock();mux=threading.Lock();tl=threading.local()
+    # The D3 launcher adds this proof after live device admission. C8 and
+    # ordinary practical_bench use the original timing collector unchanged.
+    bound_sdpa=identity.get("device_authorization") is not None
+    schedule=[]
+    serial=threading.Lock();trace=HandlerTrace();tl=threading.local()
     tally=Counter();work_count=[0];bad_count=[0]; proof_ids=set();
     owner_work={};work_widths=Counter();width_receipt=[None]
-    entered={};dispatched={};peak=[0,0];ticks=[];vocab=Counter();current=[None];routes=[]; witnesses=(CudaCompletionWitnesses(torch.cuda.Event,
+    entered={};dispatched={};ticks=[];vocab=Counter();current=[None];routes=[]; witnesses=(CudaCompletionWitnesses(torch.cuda.Event,
         torch.device(identity["entry_identity"]["device"])) if identity["device_type"]=="cuda" else None)
     orig_http=server.RequestHandlerClass.do_POST;orig_submit=svc.submit_body;work=bs.run_batch_work_item
     def handle(handler):
         tl.arrived=time.perf_counter()
-        with mux:peak[0]+=1;peak[1]=max(peak)
+        start = trace.enter()
+        tl.rid = None
         try:
             with (serial if arm=="sequential" else nullcontext()):return orig_http(handler)
         finally:
-            with mux:peak[0]-=1
+            trace.exit(handler, start, tl.rid)
     def submit(body,started,**kw):
         req=orig_submit(body,started,**kw)
         obj=req[0] if isinstance(req,tuple) else req
+        tl.rid = obj.request_id
         entered[obj.request_id]=tl.arrived # before serial admission lock
         return req
     op_shapes=Counter()
@@ -153,6 +248,12 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
             if phase not in ("prefill","decode"):raise ValueError("invalid work item phase")
             work_widths[(phase,len(rids))]+=1
             width_receipt[0]=[phase,len(rids),0]
+            if bound_sdpa:
+                if (len(rids)!=len(tokens) or len(rids)!=len(positions)
+                        or tuple(map(len,tokens))!=meta.query_lengths or tuple(p[0] for p in positions)!=meta.starts):
+                    raise ValueError("SDPA owner lengths differ from frozen work item")
+                schedule.append(dict(phase=phase,request_ids=list(rids),input_lengths=list(map(len,tokens)),
+                                     sequence_lengths=[int(pp[-1])+1 for pp in positions],layers=[]))
             for rid,ids,pp in zip(rids,tokens,positions):
                 o=owner_work.setdefault(rid,{"prefill":[],"decode":[],"prefill_chunks":0})
                 pos=len(o["prefill"])+len(o["decode"])
@@ -173,8 +274,7 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
             row.update(sequence_lengths=[int(pp[-1])+1 for pp in positions],operands=[],leaf_events=[])
         ticks.append(row);current[0]=len(ticks)-1;op_shapes.clear()
         try:
-            if identity["device_type"] == "cuda":
-                row["host_dispatch_collector"] = "torch.autograd.profiler_legacy.profile.cpu"
+            row["host_dispatch_collector"] = "torch.autograd.profiler_legacy.profile.cpu"
             with diagnostic_profiler(identity["device_type"]) as prof:
                 result=observed_work()
             for e in prof.function_events:
@@ -199,6 +299,19 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
         if vc is not None:
             if vc.stream_embedding:stack.enter_context(patch.object(vc,"embedding",one_vocab(vc.embedding,"embedding",lambda:vc.last_embedding_h2d_bytes)))
             if vc.stream_lm_head:stack.enter_context(patch.object(vc,"lm_head_topk",one_vocab(vc.lm_head_topk,"head",lambda:vc.last_profile["h2d_bytes"])))
+        if bound_sdpa:
+            attend=kv.attend
+            def scheduled_layer(states,idx,q,ql,*a,**kw):
+                step=schedule[-1];wr=width_receipt[0]
+                if (wr is None or type(idx) is not int or idx!=len(step["layers"]) or wr[2]!=idx
+                        or kw.get("phase")!=step["phase"] or list(ql)!=step["input_lengths"]
+                        or [s.request_id for s in states]!=step["request_ids"]):
+                    raise ValueError("SDPA layer order, phase or owners changed")
+                result=attend(states,idx,q,ql,*a,**kw)
+                if wr[2]!=idx+1:raise ValueError("missing SDPA completion fence")
+                step["layers"].append(idx)
+                return result
+            stack.enter_context(patch.object(kv,"attend",scheduled_layer))
         if getattr(kv,"_metrics",None) is not None and (mode=="diagnostic" or identity["device_type"]=="cuda"):
             rec=kv._metrics.record_attention_execution
             def receipt(**kw):
@@ -207,6 +320,7 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
                     opid=getattr(f,"operation_id",None); wr=width_receipt[0]
                     if (not b or len(b)!=13 or b[4]!="cuda_event" or kw.get("status")!="submitted"
                         or kw.get("execution_path")!="paged_dispatcher" or kw.get("fallback_reason") is not None
+                        or (bound_sdpa and (kw.get("engine")!=b[1] or kw.get("error") is not None))
                         or opid is None or opid in proof_ids or wr is None or list(b[7:9])!=wr[:2]
                         or not witnesses.capture(f)):
                         bad_count[0]+=1
@@ -216,7 +330,9 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
                     ctx=kw.get("route_context") or {}
                     routes.append({"tick":current[0],"layer":ctx.get("layer"),"request_ids":ctx.get("request_ids"),
                                    "path":kw.get("execution_path"),"engine_invoked":ctx.get("engine_invoked"),"binding":list(b) if b else None,"status":kw.get("status"),
-                                   "fallback":kw.get("fallback_reason"),"engine":kw.get("engine")})
+                                   "fallback":kw.get("fallback_reason"),"engine":kw.get("engine"),
+                                   "workload":kw.get("workload"),"dispatcher_selected":ctx.get("dispatcher_selected"),
+                                   "dispatcher_backend":ctx.get("dispatcher_backend")})
 
                 return rec(**kw)
             stack.enter_context(patch.object(kv._metrics,"record_attention_execution",receipt))
@@ -227,6 +343,7 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
         with LinkRates(identity["card"],diagnostic=(mode=="diagnostic")) as link, Peaks(rt,identity["card"]) as peaks, ThreadPoolExecutor(max_workers=len(req)) as pool:
             barrier=threading.Barrier(len(req));url=f"http://127.0.0.1:{server.server_port}/v1/generate"
             fs=[pool.submit(post,url,r,barrier,timeout) for r in req];rows=[f.result() for f in fs]
+        trace.attach(rows, timeout)
         if (mode=="diagnostic" or identity["device_type"]=="cuda") and hasattr(kv,"quiesce"):
             kv.quiesce();kv.confirm_attention_execution()
             if mode=="diagnostic" and identity["device_type"]=="cuda":
@@ -239,9 +356,10 @@ def burst(server,svc,spec,arm,mode,identity,timeout=300):
     ok=[r for r,s in zip(rows,req) if r["status"]=="finished" and len(r["token_ids"])==s["max_new_tokens"]]
     wall=max(r["end"] for r in rows)-min(r["start"] for r in rows)
     return {"requested":len(req),"completed":len(ok),"completion_rate":len(ok)/len(req),
+      **({"executed_schedule":schedule} if bound_sdpa else {}),
       "output_tokens_from_completed_requests":sum(len(r["token_ids"]) for r in ok),
       "output_tokens_per_second_if_all_completed":counts/wall if len(ok)==len(req) and wall>0 else None,"requests":rows,"wall_seconds":max(r["end"] for r in rows)-min(r["start"] for r in rows),
-      "offered_concurrency":len(req),"observed_http_concurrency":peak[1],"ticks":ticks,"routes":routes,
+      "offered_concurrency":len(req),"observed_http_concurrency":trace.peak,"ticks":ticks,"routes":routes,
       "work_owners":[dict(request_id=k,**v) for k,v in owner_work.items()],
       "route_counter":{"work_items":work_count[0],"phase_widths":[[*k,n] for k,n in work_widths.items()],"invalid":bad_count[0],"rows":[[*k,v] for k,v in tally.items()]},
       "cuda_events_completed":witnesses.completed_count() if witnesses is not None else 0,

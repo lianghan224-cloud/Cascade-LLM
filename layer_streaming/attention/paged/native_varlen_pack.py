@@ -105,6 +105,12 @@ def _check_budget(sizes, geometry, page_size, workspace_bytes):
                 "packed decode exceeds explicit workspace budget")
 
 
+def dense_page_span(length, page_size):
+    """Canonical (page count, valid slots in last page) of a nonempty prefix."""
+    pages, last = divmod(length - 1, page_size)
+    return pages + 1, last + 1
+
+
 def validate_dense_snapshot(snap, pool_pages, *, rows, max_visible,
                             geometry, page_size, workspace_bytes):
     """Check every row before constructing row indices for either pool."""
@@ -132,7 +138,7 @@ def validate_dense_snapshot(snap, pool_pages, *, rows, max_visible,
             f"causal decode requires existing visible KV, strictly bounded to {max_visible}")
     _check_budget(sizes,geometry,PAGE,workspace_bytes)
     require(snap.positions == tuple(s-1 for s in sizes), "requires terminal positions")
-    lengths = tuple((s + PAGE - 1) // PAGE for s in sizes)
+    lengths, tails = zip(*(dense_page_span(s, PAGE) for s in sizes))
     ptr = tuple(accumulate((0, *lengths)))
     require(type(snap.batch) is type(snap.selected) is DensePages, "requires both page snapshots")
     for view in (snap.batch, snap.selected):
@@ -143,8 +149,7 @@ def validate_dense_snapshot(snap, pool_pages, *, rows, max_visible,
     p = snap.selected
     require(len(set(p.physical)) == len(p.physical) and all(0 <= page < pool_pages for page in p.physical),
             "out-of-range or shared physical pages")
-    for r, (size, count, a, b) in enumerate(zip(sizes, lengths, ptr, ptr[1:])):
-        tail = size - PAGE*(count-1)
+    for r, (tail, count, a, b) in enumerate(zip(tails, lengths, ptr, ptr[1:])):
         require(p.logical[a:b] == tuple(range(count)), "bad dense logical coverage")
         require(p.valid[a:b] == (PAGE,)*(count-1)+(tail,) and snap.tails[r] == tail,
                 "bad page validity/tail")

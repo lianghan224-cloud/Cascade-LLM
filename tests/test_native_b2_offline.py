@@ -8,7 +8,10 @@ import argparse
 import ast
 from contextlib import redirect_stderr, redirect_stdout
 from collections import deque
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from enum import IntEnum
+from inspect import getattr_static
 from io import StringIO
 import json
 import math
@@ -68,23 +71,6 @@ class MockGenerator:
     def manual_seed(self,seed): return self
 
 
-@dataclass
-class Sampling:
-    max_new_tokens: int=3
-    min_new_tokens: int=0
-    top_k: int=10
-    temperature: float=0
-    top_p: float=1.0
-    min_p: float=0
-    repetition_penalty: float=1.0
-    presence_penalty: float=0
-    frequency_penalty: float=0
-    repetition_window: int=0
-
-    def as_dict(self): return vars(self)
-    def validate(self): return self
-
-
 class MockRuntime:
     active_tier_enabled=False
     selection=SimpleNamespace(name="dense")
@@ -132,8 +118,9 @@ class ScheduleTests(unittest.TestCase):
         module=ModuleType("offline_b2_probe.scheduler")
         module.__package__="offline_b2_probe"
         ns=dict(torch=SimpleNamespace(Generator=MockGenerator),deque=deque,threading=threading,
+                getattr_static=getattr_static,Iterable=Iterable,Mapping=Mapping,
                 dataclass=dataclass,field=field,run_batch_work_item=invoke,
-                SamplingConfig=Sampling,select_next_token=lambda *a,**kw:np.int64(19),
+                IntEnum=IntEnum, math=math, select_next_token=lambda *a,**kw:np.int64(19),
                 pages_for_tokens=lambda n,p:math.ceil(n/p),
                 decide_admission=lambda *a:SimpleNamespace(admitted=True),
                 RaggedBatchKVCache=MockRaggedCache)
@@ -153,6 +140,16 @@ class ScheduleTests(unittest.TestCase):
         module.RAGGED_CHUNKS=schedule.RAGGED_CHUNKS
         module.pack_prefill_chunks=schedule.pack_prefill_chunks
         module.prepare_batch_schedule=compat.prepare_batch_schedule
+        exec(selected_defs(SCHED.with_name("chat.py"),
+                           {"legal_candidates", "_eos_ids", "validated_stop_ids", "_Default",
+                            "SamplingConfig"}), module.__dict__)
+
+        @dataclass
+        class Sampling(module.SamplingConfig):
+            max_new_tokens: int = 3
+            repetition_window: int = 0
+
+        self.Sampling = module.SamplingConfig = Sampling
         exec(selected_defs(SCHED,{"ContinuousBatchScheduler","BatchRequest",
                                    "BatchAdmissionQueueFull"}),module.__dict__)
         self.cls=module.ContinuousBatchScheduler
@@ -194,10 +191,10 @@ class ScheduleTests(unittest.TestCase):
     def test_unbounded_prefills_cannot_starve_survivor_and_limit_precedes_admit(self):
         s=self.make()
         with self.assertRaisesRegex(ValueError,"context"):
-            s.submit(99,range(64),Sampling(max_new_tokens=1))
+            s.submit(99,range(64),self.Sampling(max_new_tokens=1))
         self.assertFalse(self.kv.live)
-        s.submit(1,range(15),Sampling(max_new_tokens=5))
-        for r in (2,3,4,5): s.submit(r,(0,),Sampling(max_new_tokens=1))
+        s.submit(1,range(15),self.Sampling(max_new_tokens=5))
+        for r in (2,3,4,5): s.submit(r,(0,),self.Sampling(max_new_tokens=1))
         s.step();s.step();s.step()
         self.assertEqual(self.calls[:3],[((1,),(15,),(0,)),((2,),(1,),(0,)),((1,),(1,),(15,))])
         s.close()

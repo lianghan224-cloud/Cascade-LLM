@@ -9,6 +9,85 @@ def value(config, name, default=None):
 
 
 @dataclass(frozen=True)
+class DenseMath:
+    """Trusted implementation shared by families with identical Dense operators."""
+    adapter: tuple
+    executor: tuple
+    qk_norm: str
+    independent_attention_width: bool = False
+    default_head_dim: int | None = None
+    default_kv_heads: int | None = None
+    default_window: int | None = None
+    default_attention_heads: int = 32
+    default_max_positions: int = 2048
+
+    def normalize(self, config):
+        """Expand the implementation's defaults without changing checkpoint identity."""
+        from copy import copy
+        absent = object()
+        defaults = dict(rms_norm_eps=1e-6, rope_theta=10000.0, rope_scaling=None,
+                        tie_word_embeddings=False, hidden_act="silu")
+        if self.default_window is not None:
+            defaults.update(sliding_window=self.default_window, use_sliding_window=False)
+        defaults.update(num_attention_heads=self.default_attention_heads,
+                        max_position_embeddings=self.default_max_positions)
+        heads = value(config, "num_attention_heads", self.default_attention_heads)
+        hidden = value(config, "hidden_size")
+        if self.default_head_dim is not None:
+            defaults["head_dim"] = self.default_head_dim
+        if self.default_kv_heads is not None:
+            defaults["num_key_value_heads"] = self.default_kv_heads
+        elif heads is not None:
+            defaults["num_key_value_heads"] = heads
+        updates = {k: v for k, v in defaults.items() if value(config, k, absent) is absent}
+        if (self.default_head_dim is None and value(config, "head_dim") is None
+                and type(heads) is int and heads > 0 and type(hidden) is int):
+            updates["head_dim"] = hidden // heads
+        if value(config, "num_key_value_heads", absent) is None:
+            if self.default_kv_heads is None:
+                # Reject before AutoConfig can silently treat explicit null as absence.
+                raise ValueError("config num_key_value_heads must be an integer, not null")
+            updates["num_key_value_heads"] = heads
+        if not updates:
+            return config
+        if isinstance(config, Mapping):
+            return dict(config, **updates)
+        result = copy(config)
+        for key, val in updates.items():
+            setattr(result, key, val)
+        return result
+
+    def heads(self, config):
+        config = self.normalize(config)
+        width = value(config, "head_dim")
+        if width is None and self.default_head_dim is not None:
+            raise ValueError("config head_dim must be an integer, not null")
+        return HeadGeometry(value(config, "num_attention_heads"), value(config, "num_key_value_heads"), width)
+
+    def causal_window(self, config):
+        # HF 4.51.3 builds the common SDPA mask from the config even when
+        # the per-layer sliding-window switch is off. Explicit null stays null.
+        window = value(config, "sliding_window", self.default_window)
+        if window is not None and (type(window) is not int or window <= 0):
+            raise ValueError("invalid sliding_window")
+        if (value(config, "use_sliding_window", False) is not False
+                or (window is not None and self.default_window is None)):
+            raise ValueError("unsupported sliding attention configuration")
+        return window
+
+    def sliding_attention(self, config):
+        return self.causal_window(config) is not None
+
+
+LLAMA_DENSE = DenseMath((".adapter", "LlamaModelAdapter"),
+                        ("layer_streaming.llama31", "Llama31DecodeExecutor"), "none")
+QWEN3_DENSE = DenseMath((".qwen3", "Qwen3ModelAdapter"),
+                        ("layer_streaming.qwen3", "Qwen3DecodeExecutor"), "per_head",
+                        independent_attention_width=True, default_head_dim=128, default_kv_heads=32,
+                        default_window=4096, default_max_positions=32768)
+
+
+@dataclass(frozen=True)
 class HeadGeometry:
     query_heads: Optional[int] = None
     key_value_heads: Optional[int] = None
@@ -41,16 +120,23 @@ class StandardAttentionLayer:
     def __call__(self, config, index, declared):
         if declared not in (None, "full_attention"):
             raise ValueError("unsupported standard attention layer type at {}: {!r}".format(index, declared))
-        q = value(config, "num_attention_heads")
-        kv = value(config, "num_key_value_heads")
-        kv = q if kv is None else kv
-        hidden = value(config, "hidden_size")
-        width = value(config, "head_dim")
-        if width is None and type(q) is int and q > 0 and type(hidden) is int:
-            width = hidden // q
+        from .model_registry import registered_family
+        family = registered_family(value(config, "model_type"))
+        if family and family.dense_math:
+            heads = family.dense_math.heads(config)
+            q, kv = heads.query_heads, heads.key_value_heads
+        else:
+            q = value(config, "num_attention_heads")
+            kv = value(config, "num_key_value_heads")
+            kv = q if kv is None else kv
+            hidden = value(config, "hidden_size")
+            width = value(config, "head_dim")
+            if width is None and type(q) is int and q > 0 and type(hidden) is int:
+                width = hidden // q
+            heads = HeadGeometry(q, kv, width)
         att = "undeclared" if q is None else "mha" if q == kv else "gqa"
         return LayerSpec(index, att, self.ffn, self.qk_norm, "rotary",
-                         "residual_add", ("paged_kv",), HeadGeometry(q, kv, width))
+                         "residual_add", ("paged_kv",), heads)
 
 
 def validate_layer(layer, index):
@@ -113,6 +199,13 @@ class Family:
     specialized_service_factory: tuple | None = None
     # Optional pure state-ownership declaration. It is not an execution permit.
     hybrid_owner_layout: object = None
+    dense_math: DenseMath | None = None
+    additional_eos_tokens: tuple = ()
+
+    def sliding_attention(self, config):
+        if self.dense_math is not None:
+            return self.dense_math.sliding_attention(config)
+        return bool(value(config, "use_sliding_window") or value(config, "sliding_window"))
 
     def specialized_service(self, assembly):
         if assembly != self.serve_assembly or not self.specialized_service_factory:

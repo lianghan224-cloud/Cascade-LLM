@@ -194,8 +194,9 @@ class BackendPlan:
                 "constraints": list(b.constraints), "reason": b.reason,
                 "hardware_status": "UNVERIFIED", "plan_only": self.plan_only,
                 "linear": None if self.linear is None else self.linear.as_dict(),
-                "attention_workspace_bytes": None if self.service is None else
-                    self.service.decode_workspace_bytes + self.service.prefill_workspace_bytes}
+                "attention_workspace_bytes": None if self.service is None else self.service.attention_workspace_bytes,
+                "attention_execution": (None if self.service is None or self.service.capability.execution is None
+                                        else self.service.capability.execution.report())}
 
 
 def _seal(plan):

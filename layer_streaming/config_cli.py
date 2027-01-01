@@ -32,6 +32,19 @@ def require_visible_cuda(devices):
             raise SystemExit("{} is not visible ({} local CUDA devices)".format(device, count))
 
 
+def resolve_kv_prefill_default(args):
+    """Leave explicit settings intact. Generic CUDA itself only runs Decode."""
+    source = getattr(args, "_option_sources", {}).get("kv_prefill_backend")
+    if source == "default" or (source is None and args.kv_prefill_backend is None):
+        args.kv_prefill_backend = (
+            "gather_sdpa_prefill"
+            if str(args.device).split(":")[0] != "cpu"
+            and args.kv_attention_backend == "generic_cuda" and not args.allow_kv_reference
+            else "reference_paged_exact"
+        )
+    return args
+
+
 def parse_with_config(parser, argv=None):
     """Parse defaults, a JSON config, then explicit CLI options in that order."""
     parser.allow_abbrev = False

@@ -138,12 +138,18 @@ def _target(sm=None):
 
 def gpu(torch, target=None):
     target = target or _target()
-    if not os.environ.get("CUDA_VISIBLE_DEVICES","").isdecimal():
+    binding = None
+    if "CASCADE_DEVICE_BINDING" in os.environ:
+        from tools.qualification_common import active_device_binding, verify_bound_device
+        binding = active_device_binding()
+    elif not os.environ.get("CUDA_VISIBLE_DEVICES","").isdecimal():
         raise ValueError("bind exactly one allocated GPU in CUDA_VISIBLE_DEVICES")
     if str(torch.__version__)!="2.4.1+cu121" or torch.version.cuda!="12.1":
         raise ValueError("baseline requires Torch 2.4.1+cu121")
     if torch.cuda.device_count()!=1 or not target.matches(torch.cuda.get_device_capability(0)):
         raise ValueError("required one visible " + target.sm.upper())
+    if binding is not None:
+        verify_bound_device(binding, torch)
     torch.cuda.set_device(0)
     return torch.device("cuda:0")
 

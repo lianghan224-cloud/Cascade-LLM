@@ -77,20 +77,41 @@ class PagedAttentionDispatcher:
         provider_name,
         allow_reference=False,
         prefill_provider_name="reference_paged_exact",
+        dense_decode_bytes=0,
     ):
         self.registry = registry
         self.provider_name = str(provider_name)
         self.allow_reference = bool(allow_reference)
         self.prefill_provider_name = str(prefill_provider_name)
+        if type(dense_decode_bytes) is not int or dense_decode_bytes < 0:
+            raise ValueError("invalid requestwise SDPA reservation")
+        self._dense_decode_bytes = dense_decode_bytes
         prefill_bundle = self.registry.get(self.prefill_provider_name)
+        if dense_decode_bytes and (self.provider_name != "generic_cuda"
+                or self.prefill_provider_name != GatherSDPAPrefillBackend.name
+                or type(prefill_bundle.attention_backend) is not GatherSDPAPrefillBackend):
+            raise KVUnsupportedError("dense SDPA reservation requires the generic CUDA and Gather pair")
+        self._dense_gather = prefill_bundle.attention_backend if dense_decode_bytes else None
         try:
             primary = self.registry.get(self.provider_name)
         except KeyError:
             primary = None  # Preserve lazy rejection for a missing legacy primary.
+        if dense_decode_bytes:
+            from ...providers.generic_cuda.paged_attention import (
+                GenericCUDAPagedAttentionBackend, GenericCUDAPagedKVKernelBackend,
+            )
+            if (primary is None or type(primary.attention_backend) is not GenericCUDAPagedAttentionBackend
+                    or type(primary.kv_kernel_backend) is not GenericCUDAPagedKVKernelBackend):
+                raise KVUnsupportedError("unregistered dense CUDA implementation")
+        self._dense_primary = primary if dense_decode_bytes else None
+        self._dense_prefill = prefill_bundle if dense_decode_bytes else None
         self._bound_profile = getattr(
             getattr(primary, "attention_backend", None), "admission_profile", None
         )
         self._phase_bundles = (primary, prefill_bundle) if self._bound_profile is not None else None
+        self._explicit_phase = (self._bound_profile is not None and
+                                getattr(getattr(primary.attention_backend, "plan", None),
+                                        "max_prefill_batch_tokens", None) is not None)
         self.last_decision = None
         self._decision_counts = {}
         self._total_calls = 0
@@ -105,6 +126,9 @@ class PagedAttentionDispatcher:
         if self.last_decision is None:
             return
         decision = dict(self.last_decision)
+        # A suffix may use packed Flash, an ordinary lower-right bias, or
+        # one unmasked row. Keep these distinct, never key by token counts.
+        suffix = decision.get("selection_mode") == "budgeted_dense_suffix"
         key = (
             decision.get("workload"),
             decision.get("selected"),
@@ -113,6 +137,9 @@ class PagedAttentionDispatcher:
             bool(decision.get("is_reference", False)),
             decision.get("requested"),
             decision.get("selection_mode", "direct"),
+            decision.get("native_op") if suffix else None,
+            decision.get("position_bias") if suffix else None,
+            decision.get("suffix_reason") if suffix else None,
         )
         self._decision_counts[key] = self._decision_counts.get(key, 0) + 1
         self._total_calls += 1
@@ -129,16 +156,14 @@ class PagedAttentionDispatcher:
         decisions = []
         for key, count in sorted(
             self._decision_counts.items(),
-            key=lambda item: tuple(
-                "" if value is None else str(value) for value in item[0]
-            ),
+            key=lambda item: ["" if value is None else str(value) for value in item[0]],
         ):
             (
                 workload,
                 selected,
                 attention_backend,
                 fallback_reason,
-                is_reference, requested, selection_mode,
+                is_reference, requested, selection_mode, native_op, bias, reason,
             ) = key
             decisions.append(
                 {
@@ -146,6 +171,8 @@ class PagedAttentionDispatcher:
                     "selected": selected,
                     "requested": requested,
                     "selection_mode": selection_mode,
+                    **(dict(native_op=native_op, position_bias=bias, suffix_reason=reason)
+                       if selection_mode == "budgeted_dense_suffix" else {}),
                     "attention_backend": attention_backend,
                     "fallback_reason": fallback_reason,
                     "is_reference": bool(is_reference),
@@ -219,10 +246,24 @@ class PagedAttentionDispatcher:
             )
         return backend
 
+    def require_phase(self, phase):
+        # A terminal Q1 chunk and Decode have identical shapes. Legacy bindings
+        # without suffix support retain shape-based classification.
+        if self._explicit_phase and phase is None:
+            raise KVUnsupportedError("ragged Native requires an explicit scheduled phase")
+
     def execute(self, request, phase=None):
         self._engine_invoked = False
+        self.require_phase(phase)
         workload = classify_paged_workload(request, phase=phase)
         provider = self.attention_backend
+        if self._dense_decode_bytes:
+            if (self.bundle is not self._dense_primary
+                    or self.registry.get(self.prefill_provider_name) is not self._dense_prefill
+                    or self._dense_gather is not self._dense_prefill.attention_backend):
+                raise KVUnsupportedError("invalid single-owner dense SDPA binding")
+            self._dense_gather.require_dense_owner(request)
+        execution = getattr(getattr(provider, "plan", None), "execution", None)
         supported_workloads = tuple(
             getattr(provider, "workload_kinds", ())
         )
@@ -248,6 +289,7 @@ class PagedAttentionDispatcher:
             use_prefill = target == profile.prefill_provider
         else:
             use_prefill = workload.value not in supported_workloads
+        continuation = self._dense_decode_bytes and workload != PagedWorkload.FULL_PREFILL
         prepared_prefill = None
         prepared_decode = None
         if use_prefill:
@@ -278,8 +320,7 @@ class PagedAttentionDispatcher:
                 )
             request.validate()
             architecture = detected_architecture(request.query.device)
-            ragged_binding = (profile is not None and
-                getattr(getattr(provider,"plan",None),"max_prefill_batch_tokens",None) is not None)
+            ragged_binding = self._explicit_phase
             if ragged_binding:
                 from .native_varlen_research import NativeVarlenResearchBackend
                 if type(provider) is not NativeVarlenResearchBackend:
@@ -301,8 +342,14 @@ class PagedAttentionDispatcher:
             if profile is not None:
                 # Validate exact page/position values before invoking Gather computation.
                 # The bound call reuses that same checked snapshot without a second readback.
-                prepared_prefill = (fallback.prepare_budgeted_ragged_prefill(request,provider.prefill_workspace_bytes)
-                                    if ragged_binding else fallback.prepare_exact_dense_prefill(request))
+                if execution is None:
+                    prepared_prefill = fallback.prepare_exact_dense_prefill(request)
+                else:
+                    # Preserve the original Varlen Prefill receipt format.
+                    prepared_prefill = fallback.prepare_budgeted_dense(
+                        request, provider.prefill_workspace_bytes, phase="prefill",
+                        execution=execution if (execution.requestwise_decode
+                                                or execution.attention_mode == "bucketed_sdpa") else None)
             self.last_decision = {
                 "requested": self.provider_name,
                 "selected": fallback_bundle.name,
@@ -333,11 +380,36 @@ class PagedAttentionDispatcher:
                 request, phase=workload.capability_phase, workload=workload.value
             )
             self.last_decision["workload"] = workload.value
-            if (getattr(provider, "prepare_route_before_dispatch", False)
+            if not continuation and (getattr(provider, "prepare_route_before_dispatch", False)
                     or getattr(provider, "phase_separated_native_b2", False)):
                 prepared_decode = provider.prepare_decode(request)
                 native_tick, native_op = provider.decode_route(request)
                 self.last_decision.update(native_tick=native_tick, native_op=native_op)
+        if continuation:
+            # The classification and primary capability checks still apply.
+            # After KV admission use one bounded requestwise operator for all
+            # continuation lengths, including a scheduled one-token prompt tail.
+            gather = self._dense_gather
+            if (profile is not None or self.attention_backend.name != "generic_cuda"
+                    or self.attention_backend.is_reference
+                    or type(gather) is not GatherSDPAPrefillBackend or gather.is_reference):
+                raise KVUnsupportedError("invalid single-owner dense SDPA binding")
+            actual_phase = workload.capability_phase
+            invoke = gather.prepare_continuation(request, self._dense_decode_bytes, phase=actual_phase)
+            packed_suffix = invoke.packed
+            if actual_phase == "prefill":
+                prepared_prefill = invoke
+            else:
+                prepared_decode = invoke
+            self.last_decision.update(
+                selected=gather.name, attention_backend=gather.name,
+                selection_mode=("budgeted_dense_decode" if actual_phase == "decode" else "budgeted_dense_suffix"),
+                native_op="scaled_dot_product_attention", reserved_bytes=self._dense_decode_bytes)
+            if packed_suffix is not None:
+                from .native_varlen_abi import VARLEN_OP
+                self.last_decision.update(native_op=VARLEN_OP, packed=packed_suffix.receipt)
+            elif invoke.reason is not None:
+                self.last_decision["suffix_reason"] = invoke.reason
         if profile is not None:
             # Both phases were selected by the bound profile, not by retrying a failed call.
             self.last_decision["selection_mode"] = (
@@ -347,6 +419,44 @@ class PagedAttentionDispatcher:
         prepared = prepared_prefill if prepared_prefill is not None else prepared_decode
         result = (prepared() if prepared is not None
                   else getattr(provider, workload.backend_method)(request))
+        if continuation:
+            info = result.provider_metrics
+            used = info.get("workspace_bytes")
+            expected_bias = "causal_lower_right" if request.query.shape[0] > 1 else None
+            if packed_suffix is not None:
+                expected_bias = "varlen_lower_right"
+                if (info.get("native_op") != VARLEN_OP or info.get("packed") != packed_suffix.receipt):
+                    raise KVUnsupportedError("unexpected causal Flash operands")
+            if info.get("position_bias") != expected_bias:
+                raise KVUnsupportedError("unexpected continuation causal bias")
+            self.last_decision["position_bias"] = expected_bias
+            if (info.get("provider") != self._dense_gather.name or info.get("phase") != actual_phase
+                    or type(used) is not int or not 0 < used <= self._dense_decode_bytes):
+                raise KVUnsupportedError("dense continuation operator or reservation changed")
+        if getattr(execution, "attention_mode", None) == "bucketed_sdpa":
+            from .bucketed_sdpa import (BUCKETED_TICK, SDPA_OP, VARLEN_OP, operator_identity,
+                                        plan_buckets, variable_suffix)
+            metrics = result.provider_metrics
+            widths = metrics.get("attention_batch_sizes")
+            expected_phase = "prefill" if use_prefill else "decode"
+            expected_op = SDPA_OP
+            if use_prefill and execution.lower_right_prefill:
+                batch = request.batch_view
+                buckets = plan_buckets(batch.host_query_lengths, batch.host_sequence_lengths, phase=expected_phase)
+                expected_op = operator_identity([VARLEN_OP if variable_suffix(b) else SDPA_OP for b in buckets])
+                if widths != tuple(len(b.indices) for b in buckets):
+                    raise KVUnsupportedError("bucketed Prefill owner partition changed")
+            limit = execution.prefill_required_bytes if use_prefill else execution.decode_required_bytes
+            if not (type(widths) is tuple and widths and all(type(w) is int and w > 0 for w in widths)
+                    and sum(widths) == request.batch_view.batch_size
+                    and metrics.get("attention_batch_size") == max(widths)
+                    and metrics.get("attention_operator_calls") == len(widths)
+                    and metrics.get("native_tick") == BUCKETED_TICK and metrics.get("native_op") == expected_op
+                    and metrics.get("provider") == provider.name and metrics.get("phase") == expected_phase
+                    and type(metrics.get("workspace_bytes")) is int and 0 < metrics["workspace_bytes"] <= limit):
+                raise KVUnsupportedError("bucketed attention operator or reservation changed")
+            self.last_decision.update(native_tick=BUCKETED_TICK, native_op=expected_op,
+                                      attention_batch_sizes=widths)
         self._record_decision()
         return result
 
@@ -354,6 +464,8 @@ class PagedAttentionDispatcher:
         """Execute the strict device-selected Decode ABI without fallback."""
 
         self._engine_invoked = False
+        if self._dense_decode_bytes:
+            raise KVUnsupportedError("budgeted dense SDPA conflicts with device page selection")
         if not isinstance(request, DevicePagedAttentionInput):
             raise TypeError("device execution requires DevicePagedAttentionInput")
         normalized_phase = (

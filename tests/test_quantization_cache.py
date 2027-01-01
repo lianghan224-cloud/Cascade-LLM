@@ -72,6 +72,13 @@ class QuantizationCacheTest(unittest.TestCase):
                     arguments[arguments.index("--output") + 1]
                 )
                 output.mkdir(parents=True)
+                import torch
+                from safetensors.torch import save_file
+                save_file({"x": torch.ones(2)}, output / "model.safetensors")
+                (output / "model.safetensors.index.json").write_text(
+                    json.dumps({"weight_map": {"x": "model.safetensors"}}))
+                for name in ("config.json", "quantization.json", "quantization_report.json"):
+                    (output / name).write_text("{}")
                 return 0
 
             plugin = Int8PerChannelQuantizerPlugin()

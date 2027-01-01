@@ -41,10 +41,12 @@ class AdapterConfigContract(unittest.TestCase):
             config = model_config(family)
             for name in ("head_dim", "num_key_value_heads", "tie_word_embeddings"):
                 del config[name]
+            if family == "qwen3":
+                config["num_attention_heads"] = 64
             with self.subTest(family=family):
                 result = build(config)
-                self.assertEqual(result.head_dim, 8)
-                self.assertEqual(result.num_key_value_heads, 4)
+                self.assertEqual(result.head_dim, 128 if family == "qwen3" else 8)
+                self.assertEqual(result.num_key_value_heads, 32 if family == "qwen3" else 4)
                 self.assertIs(result.tie_word_embeddings, False)
 
     def test_none_preserves_each_family_optional_geometry_contract(self):
@@ -52,7 +54,7 @@ class AdapterConfigContract(unittest.TestCase):
             for field, default in (("head_dim", 8), ("num_key_value_heads", 4)):
                 config = dict(model_config(family), **{field: None})
                 with self.subTest(family=family, field=field):
-                    if family in ("qwen3", "qwen3_moe") or (family == "llama" and field == "head_dim"):
+                    if family == "qwen3_moe" or (family == "qwen3" and field == "num_key_value_heads") or (family == "llama" and field == "head_dim"):
                         self.assertEqual(getattr(build(config), field), default)
                     else:
                         with self.assertRaisesRegex(ValueError, field + " must be an integer"):

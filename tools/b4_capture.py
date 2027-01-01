@@ -79,12 +79,12 @@ class Trace:
         base["drain"]=dict(wait=self.one("wait","coordinator",last),sync=self.one("sync","coordinator"),waited_last_free=True)
 
 @contextmanager
-def watched(svc):
+def observe_transfers(rt):
+    """Observe one runtime's actual pinned sources and ordered, completed events."""
     import torch
-    from layer_streaming import batch_scheduler
     from layer_streaming.transfer_accounting import WeightTransferLedger
-    rt=svc.scheduler.model_runtime;trace=Trace(rt);log=[];input_ids={}
-    old_start=WeightTransferLedger.start;old_finish=WeightTransferLedger.finish;old_work=batch_scheduler.run_batch_work_item
+    trace=Trace(rt)
+    old_start=WeightTransferLedger.start;old_finish=WeightTransferLedger.finish
     def start(ledger,u,lease,src):
         proof=source_proof(rt,u,lease,src) if trace.active and ledger is rt._transfer_ledger else None
         entry=old_start(ledger,u,lease,src)
@@ -92,7 +92,7 @@ def watched(svc):
         return entry
     def finish(ledger):
         result=old_finish(ledger)
-        if trace.active and ledger is rt._transfer_ledger:
+        if trace.active and ledger is rt._transfer_ledger and result["entries"]:
             def complete(e):
                 return isinstance(e,torch.cuda.Event) and str(e.device)==str(rt.device) and e.query() is True
             trace.bind(ledger,result,str(rt.device),complete)
@@ -105,6 +105,18 @@ def watched(svc):
             else:trace.note(kind,instance)
             return value
         return obs
+    with ExitStack() as st:
+        for obj,attr,k in ((torch.cuda.Event,"record","record"),(torch.cuda.Stream,"wait_event","wait"),(torch.cuda.Stream,"synchronize","sync")):
+            st.enter_context(patch.object(obj,attr,wrapper(k,getattr(obj,attr))))
+        st.enter_context(patch.object(WeightTransferLedger,"start",start))
+        st.enter_context(patch.object(WeightTransferLedger,"finish",finish))
+        yield trace
+
+@contextmanager
+def watched(svc):
+    from layer_streaming import batch_scheduler
+    rt=svc.scheduler.model_runtime;log=[];input_ids={}
+    old_work=batch_scheduler.run_batch_work_item
     def work(e,r,rids,ids,positions):
         require(r is rt and not trace.active,"foreign or overlapping work item")
         m=e.kv_cache.work_item_meta
@@ -128,11 +140,7 @@ def watched(svc):
             log.append((receipt,[x[0] for x in ids]))
             return value
         finally:trace.active=False;trace.steps=[]
-    with ExitStack() as st:
-        for obj,attr,k in ((torch.cuda.Event,"record","record"),(torch.cuda.Stream,"wait_event","wait"),(torch.cuda.Stream,"synchronize","sync")):
-            st.enter_context(patch.object(obj,attr,wrapper(k,getattr(obj,attr))))
-        st.enter_context(patch.object(WeightTransferLedger,"start",start))
-        st.enter_context(patch.object(WeightTransferLedger,"finish",finish));st.enter_context(patch.object(batch_scheduler,"run_batch_work_item",work))
+    with observe_transfers(rt) as trace, patch.object(batch_scheduler,"run_batch_work_item",work):
         rt.enable_transfer_capture(True)
         try:yield log,input_ids
         finally:rt.enable_transfer_capture(False)

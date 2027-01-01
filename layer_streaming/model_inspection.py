@@ -158,6 +158,7 @@ def tokenizer_metadata(root,spec):
 
 
 def inspect_checkpoint(checkpoint, *, page_size=16, token_capacity=None):
+    from .entry_binding import entry_capabilities
     root = Path(checkpoint)
     spec = resolve_model(root)
     t = spec.text_config
@@ -170,6 +171,8 @@ def inspect_checkpoint(checkpoint, *, page_size=16, token_capacity=None):
              "dtype":str(value(t,"dtype",value(t,"torch_dtype",value(spec.config,"dtype",value(spec.config,"torch_dtype","unspecified"))))),
              "transformers_version":value(spec.config,"transformers_version"),"executor_kind":spec.executor_kind}
     record = {"model":model,"geometry":geom,"layers":[asdict(layer) for layer in layers],
+              "entry_routes":{"scope":"assembly_only", "commands":entry_capabilities(spec),
+                              "device_verified":False, "production_admitted":False},
               "position_encoding":{k:value(t,k) for k in ("rope_theta","rope_scaling","rope_parameters","partial_rotary_factor","sliding_window")},
               "missing_runtime_capabilities":list(spec.missing),"operators":{"status":"not_tested"},
               "runtime":{"status":"not_tested"},"numerical":{"status":"not_tested"},"production_admitted":False,

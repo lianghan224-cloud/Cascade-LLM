@@ -1,4 +1,9 @@
-"""D2 release evidence, research only. A fresh process/output directory per arm; never runs a card by default."""
+"""Legacy Varlen D2 plus independent HF/plan for the practical SDPA controller.
+
+Practical Native has six arms including separate ordinary projections. Its
+controller is practical_campaign and its offline grade is practical_score.
+Five-arm legacy receipts cannot qualify that path.
+"""
 import argparse
 import hashlib
 import json
@@ -6,11 +11,14 @@ import os
 import sys
 import time
 import uuid
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, nullcontext
 from pathlib import Path
 from .release_d2_evidence import case_check,demand,grade_numbers,validate_runs,check_ordinary_projection
 from layer_streaming.device_domains import device_decision
 from .release_d2_routes import validate_routes
+from .release_d2_evidence import independent_trajectory
+from .d2_coverage import evaluate as evaluate_coverage
+from .native_d2_identity import native_identity, check_loaded, validate_work, expected_executor
 from .qualify_generic_decode import digest,source_id,checked_sources,observed_sources,MANIFEST
 from .qualify_native_varlen import freeze_checkpoint
 
@@ -35,9 +43,10 @@ def wheel_pin(wheel):
     import zipfile
     import layer_streaming
     root=Path(layer_streaming.__file__).resolve().parent
-    actual={str(p.relative_to(root.parent)):digest(p) for p in root.rglob("*.py")}
+    actual={str(p.relative_to(root.parent)):digest(p) for folder in (root,root.parent/"tools")
+            for p in folder.rglob("*.py")}
     with zipfile.ZipFile(wheel) as z:
-        names=[n for n in z.namelist() if n.startswith("layer_streaming/") and n.endswith(".py")]
+        names=[n for n in z.namelist() if n.endswith(".py")]
         demand(len(names)==len(set(names)) and set(names)==set(actual),"wheel vs checkout Python payload")
         demand(all(hashlib.sha256(z.read(n)).hexdigest()==actual[n] for n in names),"wheel/source mismatch")
     return {"sha256":digest(wheel),"checked_python_files":len(actual)}
@@ -76,7 +85,7 @@ def bind_geometry(arm,b,layers,vocab):
 def validate_identity(ident,runs):
     """Credential-free offline gate: a CPU/mock receipt, dirty tree or unpinned package cannot qualify."""
     import re
-    from layer_streaming.attention.paged.native_flash_sdpa_b2 import VARLEN_SCHEMA
+    from layer_streaming.attention.paged.native_varlen_abi import VARLEN_SCHEMA
     from .qualify_generic_decode import ROOT
     h=ident.get("device",{})
     def sha(v):return isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v) is not None
@@ -92,8 +101,10 @@ def validate_identity(ident,runs):
            any(n.endswith(".safetensors") for n in ident["checkpoint"]) and
            all(sha(v) for v in ident["checkpoint"].values()) and ident.get("tokenizer") and
            all(sha(v) for v in ident["tokenizer"].values()) and sha(ident.get("case_sha256")),"checkpoint/wheel/tokenizer identity")
+    demand(ident.get("native")==native_identity(h["sm"]), "missing or changed Native v2 identity")
     checked={}
     for run in runs:
+        check_loaded(ident,run)
         for name,value in run["runtime_sources"].items():
             path=(ROOT/name).resolve()
             demand(not Path(name).is_absolute() and path.is_relative_to(ROOT) and path.is_file(),"foreign runtime source")
@@ -102,9 +113,16 @@ def validate_identity(ident,runs):
         demand("tools/release_d2_capture.py" in run["runtime_sources"],"missing actual capture module")
 
 def check_entry(m,case,ckpt,sm,workspace,weight):
-    from layer_streaming.entry_manifest import NATIVE
+    from layer_streaming.entry_manifest import NATIVE, SDPA
     l=case["limits"]; controls=dict(m.limits)
-    demand(m.profile==NATIVE and m.checkpoint==ckpt and dict(m.native)==dict(sm=sm,workspace_mib=workspace,
+    native = dict(m.native)
+    if m.profile == SDPA:
+        from .t07_selection import KEYS, runtime_selection
+        from .t07_formal_capture import capture_selection
+        if capture_selection(m.profile, native, controls) is not None:
+            runtime_selection(m.profile, native, controls)
+            native = {k:v for k,v in native.items() if k not in KEYS and k != "attention_mode"}
+    demand(m.profile in (NATIVE,SDPA) and m.checkpoint==ckpt and native==dict(sm=sm,workspace_mib=workspace,
            max_context=l["max_context_tokens"],prefill_batch_tokens=l["max_batch_tokens"]), "entry target/plan mismatch")
     for key,wanted in dict(page_size=l["page_size"],page_count=l["page_count"],max_active=l["max_active"],
             max_batch_size=l["max_batch_requests"],prefill_chunk_tokens=l["prefill_chunk_tokens"],
@@ -150,12 +168,14 @@ def reference_calibration(dirs,target,manifest):
     return {"case_sha256":ident["case_sha256"],"raw_sha256":[r["raw_sha256"],s["raw_sha256"]],"rows":counts,
             "checkpoint":ident["checkpoint_name"],"hf_class":b["class"],"hf_source":b["hf_source"],"accelerate":b["reference_execution"]["accelerate"]}
 
-def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,reference_mode="resident",calibration_dirs=None,over_vram_checkpoint=None):
+def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,reference_mode="resident",calibration_dirs=None,over_vram_checkpoint=None,coverage_contract=None):
     reports=[];data=[]
     for path in dirs:
         a,b=load_arm(path);reports.append(a);data.append(b)
     demand([a["arm"] for a in reports]==["teacher","hf","serial","serial","free"],"incorrect arm producer")
     ident=reports[0]["identity"]
+    demand(ident.get("argv_schema") == "native_varlen_ragged_v1",
+           "legacy D2 requires Varlen captures, use tools.practical_score for SDPA")
     demand(all(a["identity"]==ident and a["runtime_sources"] and a["started_ns"]<a["ended_ns"] for a in reports)
            and len({a["run_id"] for a in reports})==5 and len({a["raw_sha256"] for a in reports})==5,
            "not independent identical-environment runs")
@@ -174,21 +194,28 @@ def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,referen
     else:
         demand(not calibration_dirs,"unrequested reference calibration")
     frozen_inventory(ident,manifest)
-    if entry_sha256 is not None:demand(ident.get("entry_manifest_sha256")==entry_sha256,"different frozen entry manifest")
+    demand(ident.get("entry_manifest_sha256")==entry_sha256,"different frozen entry manifest")
     layers,vocab=actual_geometry(ident)
     demand(ident["case"]==case and ident["case_sha256"]==case_sha256,"case substitution")
+    placements = [b["placement"] for r,b in zip(reports,data) if r["arm"]!="hf"]
+    demand(all(p==placements[0] for p in placements),"changed resident/streamed placement")
     assembled=[]
+    storage="streamed" if expected_executor(ident).stream_lm_head else "resident"
     for a,b in zip(reports,data):
         bind_geometry(a["arm"],b,layers,vocab)
         if a["arm"]!="hf":
             if ident.get("entry_manifest_sha256"):assembled.append(b["entry_identity"])
-            validate_routes(b["calls"],b["events"],layers)
+            from .release_d2_routes import NAME
+            validate_routes(b["calls"],b["events"],layers,provider=NAME)
+            validate_work(b,layers,ident["native"]["writer"],vocab,storage)
             if a["arm"] in ("free","teacher"):
                 normal=b["ordinary_control"]
+                demand(b["placement"]==normal["placement"],"different ordinary placement")
                 if ident.get("entry_manifest_sha256"):assembled.append(normal["entry_identity"])
                 bind_geometry(a["arm"],normal,layers,vocab)
-                validate_routes(normal["calls"],normal["events"],layers)
+                validate_routes(normal["calls"],normal["events"],layers,provider=NAME)
                 check_ordinary_projection(b,normal)
+                validate_work(normal,layers,ident["native"]["writer"],vocab,storage)
         else:
             for group in ("teacher","free"):
                 for r in case["requests"]:
@@ -198,8 +225,15 @@ def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,referen
     if ident.get("entry_manifest_sha256"):
         demand(len(assembled)==6 and all(x==assembled[0] for x in assembled) and
                assembled[0]["profile"]=="native_varlen_research" and assembled[0]["device"]=="cuda:0" and
+               assembled[0]["phase_providers"]==dict(prefill="gather_sdpa_prefill",decode=NAME) and
+               assembled[0]["writer"]==ident["native"]["writer"] and
                assembled[0]["checkpoint_sha256"]==ident["entry_checkpoint_sha256"],"unified entry mismatch")
     result=grade_numbers(case,*data)
+    result["independent"]=independent_trajectory(case,*data,result)
+    result["coverage"]=evaluate_coverage(case,dict(teacher=data[0],s1=data[2],s2=data[3],free=data[4]),
+                                         coverage_contract,case_sha256,entry_sha256)
+    result["complete_pass"]=(result["strict"] and result["practical"] and result["independent"]["passed"]
+                             and result["coverage"]["passed"])
     result.update(entry_scope="unified_manifest_observed" if assembled else "private_launcher_only_not_unified",
         identity=ident,verified_hf_implementation=hf_provenance,reference_execution=reference,reference_calibration=calibration,entry_identity=assembled[0] if assembled else None,
         practical_status="PRACTICAL_PASS" if result["practical"] else "PRACTICAL_FAIL",
@@ -210,7 +244,7 @@ def grade_directories(case,dirs,*,case_sha256,manifest,entry_sha256=None,referen
         demand(reference_mode==OFFLOAD and calibration is not None,"over-VRAM D2 requires calibrated independent weight offload")
         inv=weight_inventory(over_vram_checkpoint,pinned=ident["checkpoint"])
         result["over_vram_qualification"]=assess(inv,data[1].get("offload_weight_proof",{}),data[1].get("whole_card"),
-            "GPU-"+str(uuid.UUID(hex=ident["device"]["gpu_uuid"])),qualified=result["strict"] and result["practical"])
+            "GPU-"+str(uuid.UUID(hex=ident["device"]["gpu_uuid"])),qualified=result["complete_pass"])
     result["runs"]=[{"arm":a["arm"],"raw_sha256":a["raw_sha256"],"run_id":a["run_id"]} for a in reports]
     result["scope"]="this case/checkout/device/checkpoint only; diagnostic instrumentation is NOT a timing benchmark"
     return result
@@ -219,6 +253,7 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);p.add_argument("arm",choices=("plan","hf","teacher","serial","free","grade"))
     p.add_argument("--case",required=True,type=Path);p.add_argument("--output",required=True,type=Path)
     p.add_argument("--checkpoint",type=Path);p.add_argument("--manifest",type=Path,default=MANIFEST);p.add_argument("--wheel",type=Path)
+    p.add_argument("--coverage-contract",type=Path,help="grade: predeclared capacity contract. Without it, scores only")
     p.add_argument("--entry-manifest",type=Path,help="explicit validated unified Native service; must match this case")
     from .d2_reference_execution import MODES,RESIDENT,OFFLOAD,prepare,observe,fingerprint
     p.add_argument("--reference-mode",choices=MODES,default=RESIDENT,help="HF producer or expected grade placement; no automatic fallback")
@@ -231,19 +266,44 @@ def main(argv=None):
         p.error("--reference-mode is only for hf/grade")
     if a.over_vram_checkpoint and a.arm!="grade":p.error("--over-vram-checkpoint is grade-only")
     if a.arm=="grade":
+        if a.entry_manifest is not None:
+            from layer_streaming.entry_manifest import NATIVE, load_manifest
+            if load_manifest(a.entry_manifest).profile != NATIVE:
+                p.error("legacy D2 grade is Varlen only. Use tools.practical_score for SDPA six-arm grading")
         if not a.inputs:p.error("--inputs TEACHER HF SERIAL_1 SERIAL_2 HTTP_FREE")
         report=grade_directories(case,a.inputs,case_sha256=digest(a.case),manifest=a.manifest,reference_mode=a.reference_mode,calibration_dirs=a.reference_calibration,
-            entry_sha256=digest(a.entry_manifest) if a.entry_manifest else None,over_vram_checkpoint=a.over_vram_checkpoint);write_json(out/"report.json",report)
-        return 0 if report["strict"] and report["practical"] and (not a.over_vram_checkpoint or report["over_vram_qualification"]["claim"]) else 1
+            entry_sha256=digest(a.entry_manifest) if a.entry_manifest else None,over_vram_checkpoint=a.over_vram_checkpoint,
+            coverage_contract=json.loads(a.coverage_contract.read_text()) if a.coverage_contract else None);write_json(out/"report.json",report)
+        return 0 if report["complete_pass"] and (not a.over_vram_checkpoint or report["over_vram_qualification"]["claim"]) else 1
     if not a.checkpoint or not a.sm or a.timeout<=0:p.error("explicit --checkpoint and --sm are required")
     from tools.serve_native_varlen_research import main as serve
     ckpt=a.checkpoint.resolve(); cfg=json.loads((ckpt/"config.json").read_text());case_check(case,cfg["vocab_size"])
-    argv=build_args(case,ckpt,a.sm,a.workspace_mib,a.gpu_weight_mib)
-    with (out/"plan.json").open("x") as f,redirect_stdout(f):serve(argv+["--plan-only"])
     entry=None;entry_sha=None
+    practical=False
     if a.entry_manifest is not None:
-        from layer_streaming.entry_manifest import load_manifest,serve_manifest
+        from layer_streaming.entry_manifest import load_manifest,serve_manifest,service_arguments
         entry=load_manifest(a.entry_manifest);entry_sha=digest(a.entry_manifest);check_entry(entry,case,ckpt,a.sm,a.workspace_mib,a.gpu_weight_mib)
+        from layer_streaming.entry_manifest import SDPA
+        if entry.profile == SDPA:
+            practical=True
+            demand(a.arm in ("hf","plan"), "practical candidate requires native_sdpa_capture")
+            if a.arm=="hf":
+                from .practical_device import active
+                binding = active(os.environ)
+                demand(binding["sm"] == a.sm, "HF device authorization and manifest disagree")
+                if "dense_compute_mode" in dict(entry.native):
+                    demand(os.environ.get("CASCADE_DIAGNOSTIC_EVIDENCE") == "1",
+                           "formal reference requires captured device evidence")
+                if "CASCADE_DIAGNOSTIC_EVIDENCE" in os.environ:
+                    from .practical_cuda_capture import CudaObservation, enabled
+                    demand(enabled() and isinstance(binding.get("diagnostic"), dict) and binding["diagnostic"]
+                           and a.reference_mode == RESIDENT, "missing resident diagnostic HF authorization")
+        argv=service_arguments(entry.profile,entry.checkpoint,entry.limits,entry.native)
+    else:
+        argv=build_args(case,ckpt,a.sm,a.workspace_mib,a.gpu_weight_mib)
+    with (out/"plan.json").open("x") as f,redirect_stdout(f):
+        serve(argv+["--plan-only"],_manifest=entry)
+    if entry is not None:
         def serve(_args,*,on_listening):
             entry.verify()
             return serve_manifest(entry,on_listening=on_listening)
@@ -251,17 +311,30 @@ def main(argv=None):
         write_json(out/"receipt.json",{"scope":"PLAN_ONLY_GPU_NOT_RUN","case":case,"argv":argv,"entry_manifest_sha256":entry_sha});return 0
     import torch,transformers
     from layer_streaming.attention_target import AttentionTarget
-    from layer_streaming.attention.paged.native_flash_sdpa_b2 import native_varlen_flash_op
     from tools.research_old_model_replay import research_hw
     from .qwen4_artifact_identity import checkpoint_identity
     src=source_id();demand(checked_sources(src) and a.wheel is not None,"require clean source and matching --wheel")
     weight,stats,stamps=freeze_checkpoint(ckpt,a.manifest,full=True);tok=tokenizer_pin(ckpt); extra=checkpoint_identity(ckpt)
-    hw=research_hw(torch,AttentionTarget(a.sm));schema=str(native_varlen_flash_op()._schema);wid=wheel_pin(a.wheel)
+    hw=research_hw(torch,AttentionTarget(a.sm))
+    if practical:
+        from .practical_device import verify_driver
+        verify_driver(binding, hw, a.sm, hw["device_name"])
+        schema = str(torch.ops.aten.scaled_dot_product_attention.default._schema)
+        argv_schema = "native_practical_sdpa_hf_v1"
+    else:
+        from layer_streaming.attention.paged.native_varlen_abi import native_varlen_flash_op
+        schema = str(native_varlen_flash_op()._schema)
+        argv_schema = "native_varlen_ragged_v1"
+    wid=wheel_pin(a.wheel)
     ident={"case":case,"case_sha256":digest(a.case),"args":argv,"abi":schema,"source":src,"wheel":wid,
        "checkpoint":weight,"checkpoint_meta":extra,"tokenizer":tok,"device":hw,"dtype":"bf16","layers":cfg["num_hidden_layers"],
-       "transformers":str(transformers.__version__),"python":sys.version,"argv_schema":"native_varlen_ragged_v1"}
-    ident.update(checkpoint_name=ckpt.name,checkpoint_config_utf8=(ckpt/"config.json").read_bytes().decode("utf-8"),entry_manifest_sha256=entry_sha, entry_checkpoint_sha256=entry.sha256 if entry else None)
+       "transformers":str(transformers.__version__),"python":sys.version,"argv_schema":argv_schema}
+    if practical:
+        ident.update(reference_profile=entry.profile, session_id=binding["session_id"],
+                     policy_sha256=binding["policy_sha256"])
+    ident.update(native=native_identity(a.sm),checkpoint_name=ckpt.name,checkpoint_config_utf8=(ckpt/"config.json").read_bytes().decode("utf-8"),entry_manifest_sha256=entry_sha, entry_checkpoint_sha256=entry.sha256 if entry else None)
     rid=str(uuid.uuid4());started=time.time_ns()
+    collector = None
     if a.arm=="hf":
         from .release_d2_capture import hf_capture
         hf=transformers.AutoModelForCausalLM.from_pretrained(ckpt,local_files_only=True,trust_remote_code=False,
@@ -272,8 +345,15 @@ def main(argv=None):
             host_weights=loaded_weights(hf.named_parameters(remove_duplicate=False))
             physical_card=card_identity(torch.device("cuda:0"))
         prepare(hf,a.reference_mode,"cuda:0")
-        with observe(hf,a.reference_mode,"cuda:0") as ref:
-            data=hf_capture(hf,case,"cuda:0",cuda=True,offloaded=a.reference_mode==OFFLOAD)
+        if practical and "CASCADE_DIAGNOSTIC_EVIDENCE" in os.environ:
+            heads = hf.config.num_attention_heads
+            geometry = (heads, hf.config.num_key_value_heads,
+                        getattr(hf.config,"head_dim",None) or hf.config.hidden_size // heads)
+            collector = CudaObservation(out, "hf", card=hw, run_id=rid, session_id=ident["session_id"],
+                case_sha256=ident["case_sha256"], entry_sha256=entry_sha, layers=ident["layers"],
+                geometry=geometry, hidden_size=hf.config.hidden_size, vocab_size=hf.config.vocab_size)
+        with (collector.journal.protect() if collector is not None else nullcontext()), observe(hf,a.reference_mode,"cuda:0") as ref:
+            data=hf_capture(hf,case,"cuda:0",cuda=True,offloaded=a.reference_mode==OFFLOAD,diagnostic=collector)
         import importlib.metadata as metadata
         ref.update(card=research_hw(torch,AttentionTarget(a.sm)),checkpoint_fingerprint=fingerprint(weight),
                    transformers=str(transformers.__version__),torch=str(torch.__version__),
@@ -290,9 +370,17 @@ def main(argv=None):
             check_ordinary_projection(data,normal);data["ordinary_control"]=normal
     demand(src==source_id() and stamps()==stats and tokenizer_pin(ckpt)==tok and checkpoint_identity(ckpt)==extra,
            "source/checkpoint changed during run")
-    raw=out/"raw.pt";torch.save(dict(arm=a.arm,run_id=rid,identity=ident,data=data),raw)
+    demand(ident["native"]==native_identity(a.sm),"Native sources changed during run")
+    if practical:
+        demand(active(os.environ) == binding, "reference authorization changed")
+    with collector.journal.protect() if collector is not None else nullcontext():
+        if collector is not None:
+            collector.seal(data)
+        raw=out/"raw.pt";torch.save(dict(arm=a.arm,run_id=rid,identity=ident,data=data),raw)
+        raw_sha = digest(raw)
+        proof = {} if collector is None else collector.publish(raw_sha)
     write_json(out/"receipt.json",dict(scope="REAL_CUDA_DIAGNOSTIC_NOT_PRODUCTION",arm=a.arm,run_id=rid,identity=ident,
-        pid=os.getpid(),started_ns=started,ended_ns=time.time_ns(),runtime_sources=observed_sources(),raw_sha256=digest(raw)))
+        pid=os.getpid(),started_ns=started,ended_ns=time.time_ns(),runtime_sources=observed_sources(),raw_sha256=raw_sha,**proof))
     return 0
 
 if __name__=="__main__":raise SystemExit(main())

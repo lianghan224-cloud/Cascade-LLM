@@ -63,7 +63,9 @@ class CPUReferenceEntryTest(unittest.TestCase):
                 self.assertGreater(report["plan"]["transfer_units"], 0)
                 with torch.inference_mode():
                     first = model(torch.tensor([[1]])).logits[0, -1].float()
-                expected_values, expected_indices = torch.topk(first, 2)
+                # The public greedy contract breaks equal scores by lower token ID.
+                expected_indices = torch.argsort(first, descending=True, stable=True)[:2]
+                expected_values = first[expected_indices]
                 torch.testing.assert_close(
                     torch.tensor(report["topk_per_step"][0]["values"]),
                     expected_values, rtol=3e-2, atol=3e-2,

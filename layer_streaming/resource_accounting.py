@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import math
 import time
+import weakref
 from .kv.resource_audit import KVResourceSnapshot
 
 
@@ -179,10 +180,36 @@ def validate_soak(samples, counters, *, gpu, live_run=None):
     if type(gpu) is not bool or len(samples)<2:
         raise ValueError("missing distinct drains")
     if gpu:
-        if type(live_run) is not _LiveGPURun:raise ValueError("GPU pass requires current non-serialized live receipts")
+        if type(live_run) is not _LiveGPURun or live_run not in _issued:raise ValueError("GPU pass requires current non-serialized live receipts")
         live_run.verify(samples)
         if getattr(live_run,"_counts",None)!=counters:raise ValueError("unbound request/receipt counts")
     elif live_run is not None:raise ValueError("CPU cannot borrow GPU provenance")
+    check_drain_window(samples,counters,gpu=gpu)
+    return "GPU_SOAK_PASS" if gpu else "CPU_LIFECYCLE_ONLY"
+
+
+def check_drain_window(samples, counters, *, gpu):
+    """Validate measurements only. No serialized data can issue a live pass."""
+    times = _check_drain_samples(samples, counters, gpu=gpu)
+    if gpu and (len(samples)<9 or times[-1]-times[0]<8*3600 or counters["finished"]<1000
+                or any(b-a>3660 for a,b in zip(times,times[1:]))):
+        raise ValueError("insufficient real-card duration, hourly drains or completed requests")
+
+
+def check_short_observation(samples, counters, live_run):
+    """Two live waves for error localization. This cannot issue a soak result."""
+    if type(live_run) is not _LiveGPURun or live_run not in _issued:
+        raise ValueError("short diagnostic requires live receipts")
+    live_run.verify(samples)
+    if (live_run._counts != counters or len(samples) != 2 or counters["cancelled"] != 1
+            or counters["finished"] != 2 * len(live_run._order)):
+        raise ValueError("expected a measured replacement wave and one complete wave")
+    _check_drain_samples(samples, counters, gpu=True)
+
+
+def _check_drain_samples(samples, counters, *, gpu):
+    if type(gpu) is not bool or len(samples)<2:
+        raise ValueError("missing distinct drains")
     for s in samples:
         require_empty(s,gpu=gpu)
     times=[s["time"] for s in samples]
@@ -193,21 +220,28 @@ def validate_soak(samples, counters, *, gpu, live_run=None):
         or counters["submitted"]!=counters["finished"]+counters["cancelled"] or counters["failed"]
         or not all(counters[k] for k in ("finished","cancelled","replacements","cross_page","mixed_lengths"))):
         raise ValueError("missing outcomes, reuse, mixed lengths or cross-page observation")
-    if gpu and (len(samples)<9 or times[-1]-times[0]<8*3600 or counters["finished"]<1000
-                or any(b-a>3660 for a,b in zip(times,times[1:]))):
-        raise ValueError("insufficient real-card duration, hourly drains or completed requests")
+    # Each cut cancels one submitted owner and finishes exactly one replacement.
+    if counters["replacements"] != counters["cancelled"] or counters["replacements"] > counters["finished"]:
+        raise ValueError("inconsistent replacement and cancellation counts")
     series={"rss":[s["rss"] for s in samples]}
     if gpu:series["cuda_active"]=[s["allocator"]["active"] for s in samples]
     for k,values in series.items():
         if (values[-1]-values[0]>max(64*1024**2,values[0]*0.05)
            or len(values)>=4 and all(b>a for a,b in zip(values,values[1:]))):
             raise ValueError(k+" grows across comparable post-warmup drains")
-    return "GPU_SOAK_PASS" if gpu else "CPU_LIFECYCLE_ONLY"
+    return times
 
 # Only the qualification driver can obtain a non-serialized, process-bound
 # receipt. This is evidence provenance for trusted project code, not an auth API.
+_issued = weakref.WeakSet()
+
+
 class _LiveGPURun:
-    def __init__(self, scheduler, entry, source, reviewer, hardware):
+    def __reduce__(self):
+        raise TypeError("live GPU observations cannot be serialized")
+
+    def __init__(self, scheduler, entry, source, reviewer, hardware, *, proof=None):
+        from .entry_manifest import NATIVE, SDPA
         import os
         import re
         import torch
@@ -230,7 +264,7 @@ class _LiveGPURun:
         fields=("weights_sha256","model_config_sha256","tokenizer_sha256","checkpoint_sha256","plan_sha256")
         def digest(x,n):return isinstance(x,str) and re.fullmatch(r"[0-9a-f]{"+str(n)+r"}",x)
         if (not all(digest(x,40) for x in source["git"]) or not all(digest(source.get(k),64) for k in ("source_sha256","driver_sha256"))
-            or not isinstance(entry,dict) or entry.get("profile")!="native_varlen_research"
+            or not isinstance(entry,dict) or entry.get("profile") not in (NATIVE, SDPA)
             or not all(digest(entry.get(k),64) for k in fields) or entry.get("device")!=str(self.device)):
             raise ValueError("incomplete manifest/checkout/plan evidence")
         actual=hardware(self.device)
@@ -243,13 +277,19 @@ class _LiveGPURun:
             raise ValueError("driver identity, manifest target or whole-card capacity mismatch")
         self.id={"source":source,"entry":entry,"hardware":actual,"device":str(self.device),
                  "torch":str(torch.__version__),"cuda_build":torch.version.cuda}
+        if (proof is None or proof.s is not scheduler or proof.entry is not entry
+                or proof.identity["card"] != actual or proof.device != self.device):
+            raise ValueError("missing bound work, weight or CUDA observations")
+        self.proof=proof
         self._observed={}
+        _issued.add(self)
     def capture(self):
         from copy import deepcopy
         s=capture_dense_resources(self.s,sample_card=True)
         if self.hardware(self.device)!=self.id["hardware"]:
             raise ValueError("device identity changed")
         s["run_identity"]=deepcopy(self.id)
+        s["route_evidence"]=deepcopy(self.proof.snapshot())
         self._observed[s["time"]]=self._digest(s)
         return s
     @staticmethod
@@ -260,10 +300,19 @@ class _LiveGPURun:
         import os
         if (os.getpid()!=self.pid or self.reviewer()!=self.id["source"] or self.hardware(self.device)!=self.id["hardware"]):
             raise ValueError("run provenance changed")
+        if [s["time"] for s in samples] != list(self._observed):
+            raise ValueError("missing or reordered live drain")
         for s in samples:
             held=self._observed.get(s["time"])
             if not held or held!=self._digest(s):
                 raise ValueError("unobserved or modified CUDA drain")
+        self.proof.verify_live()
+        receipts = [s["route_evidence"] for s in samples]
+        if (self._digest(self.proof.snapshot()) != self._digest(receipts[-1])
+                or receipts[-1]["owners"] - receipts[0]["owners"] != self._counts["submitted"]
+                or any(b["owners"] <= a["owners"] or b["completed_layer_events"] <= a["completed_layer_events"]
+                       or b["binding_digest"] == a["binding_digest"] for a, b in zip(receipts, receipts[1:]))):
+            raise ValueError("D1 physical work or completed request coverage changed")
     def discard(self,s):
         self._observed.pop(s["time"],None)
     def begin_waves(self,expected,order,first_request_id):

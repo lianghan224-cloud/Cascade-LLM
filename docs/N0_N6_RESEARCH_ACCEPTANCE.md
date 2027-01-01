@@ -63,7 +63,7 @@ export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1
 export MODELS="$HOME/models"
 export Q4="$MODELS/Qwen4-35B-A3B"
 export Q3="$MODELS/Qwen3-30B-A3B"
-export TINY4=/node2/home/liangh/cascade-deliveries/no-gpu-state.G30u6SBO/tiny4
+export TINY4="$MODELS/tiny4"  # Set this to your local Tiny4 fixture.
 export OUT=$(mktemp -d "$HOME/cascade-results/gpu-research.XXXXXXXX")
 # Define OLD_PY, Q4_CUDA_PY, HF_CPU_PY as absolute interpreters in their
 # respective environments. On another server transfer fixture/weight/oracle

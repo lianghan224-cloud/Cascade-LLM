@@ -30,7 +30,8 @@ CONFIG = dict(model_type="qwen3", architectures=["Qwen3ForCausalLM"], num_hidden
               intermediate_size=12288, vocab_size=151936, num_attention_heads=32,
               num_key_value_heads=8, head_dim=128, hidden_act="silu", rms_norm_eps=1e-6,
               max_position_embeddings=40960, rope_theta=1e6, torch_dtype="bfloat16",
-              attention_bias=False, rope_scaling=None, tie_word_embeddings=False)
+              attention_bias=False, rope_scaling=None, tie_word_embeddings=False,
+              use_sliding_window=False, sliding_window=None)
 
 
 class PublicPhasedQwen(unittest.TestCase):

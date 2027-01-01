@@ -32,7 +32,7 @@ per-group prefill 后续仍需接入 fine-grained scale mainloop。
 
 当前固定版本的 stock SM80 mixed-input 模板不直接提供 BF16/FP16 × packed
 INT4 device GEMM；W4A16 需要额外的 weight-only extension 和物理布局契约，
-审计结论见 `docs/M5_1_VALIDATION.md`。因此 `fused_w4a16` 仍保持 unavailable。
+当前 `fused_w4a16` 仍保持 unavailable。另见[W8A16 数值调查](FUSED_W8A16_NUMERICAL_INVESTIGATION.md)。
 
 ## 构建
 

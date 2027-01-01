@@ -107,6 +107,16 @@ def decide_entry(model, task, *, device=None, plan_only=False, phased=None, pref
         return bind("rejected", reason=str(exc))
     if task == "serve" and family.serve_assembly is None and phased is None:
         return bind("rejected", reason="external adapter requires an explicit phased provider and verified executor binding")
+    if device == "cpu" and (task in ("chat", "benchmark") or aligned):
+        return bind("rejected", reason="this direct entry requires CUDA")
+    if task == "serve" and device == "cpu":
+        if phased is None and family.serve_assembly != "dense_rank":
+            return bind("rejected", reason="direct service for this family requires CUDA")
+        if phased is not None and phased != "cpu_dense_reference":
+            return bind("rejected", reason="only the explicit CPU reference manifest runs on CPU")
+    if task == "serve" and phased == "cpu_dense_reference" and (
+            device not in (None, "cpu") or family.dense_math is None):
+        return bind("rejected", reason="CPU reference manifest requires a registered Dense implementation on CPU")
     if aligned and (not family.allow_aligned or task not in ("run", "serve") or phased is not None):
         return bind("rejected", reason="aligned profile is not supported by this model and entry")
     if task == "serve" and phased is not None:
@@ -120,3 +130,26 @@ def decide_entry(model, task, *, device=None, plan_only=False, phased=None, pref
         return bind(route, executor="aligned", constraints=("aligned profile must pass check_plan",),
                     descriptor=_ALIGNED)
     return bind(route, descriptor=family.executor_factory)
+
+
+def entry_capabilities(model):
+    """Report assembly availability, before provider, checkpoint and device qualification.
+
+    All three manifest commands enter the same explicit phased service. Use
+    actual entry decisions so adding a direct route cannot change that fact.
+    """
+    from .entry_manifest import CPU, NATIVE
+    spec = model if isinstance(model, ModelSpec) else resolve_model(model)
+    rows = {}
+    for command in ("run", "serve", "benchmark", "chat"):
+        routes = {}
+        for device in ("cpu", "cuda"):
+            direct = decide_entry(spec, command, device=device)
+            routes[device] = None if direct.reason else direct.executor
+        if command != "chat" and spec.family.dense_math:
+            for device, profile in (("cpu", CPU), ("cuda", NATIVE)):
+                service = decide_entry(spec, "serve", device=device, phased=profile)
+                if not service.reason:
+                    routes["manifest_" + device] = service.executor
+        rows[command] = routes
+    return rows

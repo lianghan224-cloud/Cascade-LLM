@@ -1,0 +1,36 @@
+{
+  "schema": "cascade.native.site.v1",
+  "mode": "slurm",
+  "node": "<short-hostname>",
+  "sm": "<dense-entry-sm>",
+  "gpu_name": "<exact-nvidia-smi-product-name>",
+  "scheduler": {
+    "kind": "slurm",
+    "partition": "<partition>",
+    "gres_type": "<site-gres-type>",
+    "gres_conf": "<path-to-gres.conf>"
+  },
+  "authorization": {
+    "basis": "<permission scope and allocating authority>"
+  },
+  "limits": {
+    "min_free_mib": 2048,
+    "min_start_free_mib": 22528,
+    "max_idle_used_mib": 512,
+    "idle_samples": 3,
+    "sample_interval_s": 2
+  },
+  "paths": {
+    "out": "<private-evidence-root>",
+    "inputs": "<frozen-suite>",
+    "c8": "<clean-C8-checkout>",
+    "wheel": "<current-wheel>",
+    "installed_python": "<absolute-venv-bin-python>"
+  },
+  "version": [
+    "<git-rev-parse-HEAD>",
+    "<git-rev-parse-HEAD-tree>"
+  ],
+  "suite_sha256": "<sha256-of-inputs.json>",
+  "wheel_sha256": "<sha256-of-wheel>"
+}

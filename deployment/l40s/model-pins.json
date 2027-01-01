@@ -1,0 +1,275 @@
+{
+  "llama": {
+    "name": "Llama-3.1-8B-Instruct",
+    "source": "modelscope",
+    "repo": "LLM-Research/Meta-Llama-3.1-8B-Instruct",
+    "revision": "359efdbb8af05b788a4ad4185215c6b8caa9052c",
+    "dtype": "BF16",
+    "shards": 4,
+    "tensors": 291,
+    "files": {
+      "config.json": {
+        "sha256": "29e4c210b0d6ac178b16b2a255a568bdb23b581e50ca1ef6a6d071dd85704e6e",
+        "bytes": 855
+      },
+      "model.safetensors.index.json": {
+        "sha256": "146776fce3f6db1103aa6f249e65ee5544c5923ce6f971b092eee79aa6e5d37b",
+        "bytes": 23950
+      },
+      "generation_config.json": {
+        "sha256": "189fb0c0d7fd8a527db217c0a60a0e013f0394cd8800f9697a666a9e75e5f7fd",
+        "bytes": 184
+      },
+      "tokenizer.json": {
+        "sha256": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4",
+        "bytes": 9085657
+      },
+      "tokenizer_config.json": {
+        "sha256": "177c7b61e616fecb84c17ce0591acb92c6c4d60e9ac5ababfb940ff23bbcd424",
+        "bytes": 55351
+      },
+      "special_tokens_map.json": {
+        "sha256": "6f38c73729248f6c127296386e3cdde96e254636cc58b4169d3fd32328d9a8ec",
+        "bytes": 296
+      },
+      "model-00001-of-00004.safetensors": {
+        "sha256": "2b1879f356aed350030bb40eb45ad362c89d9891096f79a3ab323d3ba5607668",
+        "bytes": 4976698672
+      },
+      "model-00002-of-00004.safetensors": {
+        "sha256": "09d433f650646834a83c580877bd60c6d1f88f7755305c12576b5c7058f9af15",
+        "bytes": 4999802720
+      },
+      "model-00003-of-00004.safetensors": {
+        "sha256": "fc1cdddd6bfa91128d6e94ee73d0ce62bfcdb7af29e978ddcab30c66ae9ea7fa",
+        "bytes": 4915916176
+      },
+      "model-00004-of-00004.safetensors": {
+        "sha256": "92ecfe1a2414458b4821ac8c13cf8cb70aed66b5eea8dc5ad9eeb4ff309d6d7b",
+        "bytes": 1168138808
+      }
+    },
+    "bytes": 16069722669,
+    "source_revision": "master",
+    "source_url": "https://www.modelscope.cn/models/LLM-Research/Meta-Llama-3.1-8B-Instruct/resolve/359efdbb8af05b788a4ad4185215c6b8caa9052c/"
+  },
+  "qwen": {
+    "name": "Qwen3-8B",
+    "source": "mirror",
+    "repo": "Qwen/Qwen3-8B",
+    "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+    "dtype": "BF16",
+    "shards": 5,
+    "tensors": 399,
+    "files": {
+      "config.json": {
+        "sha256": "f7c4eadfbbf522470667b797a3c89be2524832d2d599797248dc304fff447c30",
+        "bytes": 728
+      },
+      "model.safetensors.index.json": {
+        "sha256": "f9fdbcb91c23971c13ec5d5f2573d2349e8f61f2f049371ec699281748fdb1bc",
+        "bytes": 32878
+      },
+      "generation_config.json": {
+        "sha256": "2325da0f15bb848e018c5ae071b7943332e9f871d6b60e2ed22ca97d4cb993d2",
+        "bytes": 239
+      },
+      "tokenizer.json": {
+        "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+        "bytes": 11422654
+      },
+      "tokenizer_config.json": {
+        "sha256": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101",
+        "bytes": 9732
+      },
+      "vocab.json": {
+        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        "bytes": 2776833
+      },
+      "merges.txt": {
+        "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "bytes": 1671853
+      },
+      "model-00001-of-00005.safetensors": {
+        "sha256": "31d6a825ae35f11fb85b195b4c42c146c051e446433125a215336abdf95cbf5f",
+        "bytes": 3996250744
+      },
+      "model-00002-of-00005.safetensors": {
+        "sha256": "5991236cea6fe21f3d43cab0f0e84448734fbbe0789816202989f2ddc9d18282",
+        "bytes": 3993160032
+      },
+      "model-00003-of-00005.safetensors": {
+        "sha256": "c5185c4794be2d8a9784d5753c9922db38df478ce11f9ed0b415b7304d896836",
+        "bytes": 3959604768
+      },
+      "model-00004-of-00005.safetensors": {
+        "sha256": "b5ee7de71fbf17db3d5704e0c8f2bc7d005ca9e1d7ca2aeb19827b0cfcaa917a",
+        "bytes": 3187841392
+      },
+      "model-00005-of-00005.safetensors": {
+        "sha256": "20c2d6366ab85c90786ccdd829cd2b9e7d30ef3b2ebbb998280e7e4014b542ff",
+        "bytes": 1244659840
+      }
+    },
+    "bytes": 16397431693,
+    "source_url": "https://huggingface.co/Qwen/Qwen3-8B/resolve/b968826d9c46dd6066d109eabc6255188de91218/"
+  },
+  "large": {
+    "name": "Llama-3.1-70B-Instruct",
+    "source": "modelscope",
+    "repo": "LLM-Research/Meta-Llama-3.1-70B-Instruct",
+    "revision": "81a95863b03ec58284e1913dae2c6e980e5999a9",
+    "dtype": "BF16",
+    "shards": 30,
+    "tensors": 723,
+    "files": {
+      "config.json": {
+        "sha256": "fa6e9124e4621df77aecf96fbfaf7975814013d2d5ab1c972e965000588a9749",
+        "bytes": 855
+      },
+      "model.safetensors.index.json": {
+        "sha256": "2abe0910e23770a30ccf9b1b91804c64831c47f9c98defaa5293aa999433fc2b",
+        "bytes": 59615
+      },
+      "generation_config.json": {
+        "sha256": "ececd938ce5442fbe86264ad158056f14df3501f3eabf89a12fc8ae8a82a21f1",
+        "bytes": 183
+      },
+      "tokenizer.json": {
+        "sha256": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4",
+        "bytes": 9085657
+      },
+      "tokenizer_config.json": {
+        "sha256": "177c7b61e616fecb84c17ce0591acb92c6c4d60e9ac5ababfb940ff23bbcd424",
+        "bytes": 55351
+      },
+      "special_tokens_map.json": {
+        "sha256": "6f38c73729248f6c127296386e3cdde96e254636cc58b4169d3fd32328d9a8ec",
+        "bytes": 296
+      },
+      "model-00001-of-00030.safetensors": {
+        "sha256": "a3c208883511816be018b3d5c4e90a8c27d9b7d828cbb97d36c05d24d20ada8c",
+        "bytes": 4584408808
+      },
+      "model-00002-of-00030.safetensors": {
+        "sha256": "4642126f1113a1c3eb42e0b83e965d5b85f12b39931767dba1642cb5630bbce9",
+        "bytes": 4664167376
+      },
+      "model-00003-of-00030.safetensors": {
+        "sha256": "c06765cd8c5e838d61284885c48d14286d44f5ecc2aa34d08be2c1f1b63b59ba",
+        "bytes": 4999711704
+      },
+      "model-00004-of-00030.safetensors": {
+        "sha256": "e2a985e4dcd7538433b512fa14ff23499856a1f925fd947d5b7101ea1f673380",
+        "bytes": 4966157032
+      },
+      "model-00005-of-00030.safetensors": {
+        "sha256": "b8051a0d2e07c7e9fa368a582f6d91d228135fa0c11bdc941a8955fec6a8ba4c",
+        "bytes": 4664134408
+      },
+      "model-00006-of-00030.safetensors": {
+        "sha256": "348cd98f65a4b29af25330445841428a9a16e41569c067e63b7f44af9ea19329",
+        "bytes": 4664167408
+      },
+      "model-00007-of-00030.safetensors": {
+        "sha256": "e2e52303706b73fca20c1f4137dcdd16929487b432b805d32e6a0a4967d518d2",
+        "bytes": 4664167408
+      },
+      "model-00008-of-00030.safetensors": {
+        "sha256": "6240b8784a4236a01656e9af27d09b122417ee83eb2d1a35e46f31456230059f",
+        "bytes": 4999711728
+      },
+      "model-00009-of-00030.safetensors": {
+        "sha256": "78da3c0b496a2bdd3864f463b9fd9fe24f5f30cee40c1c12467587ffba498723",
+        "bytes": 4966157056
+      },
+      "model-00010-of-00030.safetensors": {
+        "sha256": "6f67b273c0dca38ef6bcc917de3d8e3a7be85ba1d98b0047770aa86978d12dfc",
+        "bytes": 4664134408
+      },
+      "model-00011-of-00030.safetensors": {
+        "sha256": "de754821593679bfc4997c7d0ddcabdbe7bf8346611f0b87be13939295e82fe5",
+        "bytes": 4664167408
+      },
+      "model-00012-of-00030.safetensors": {
+        "sha256": "187129aacbd18ed1fcc6041feed73385124d470bb65f93e50ef1a0013eeb96d0",
+        "bytes": 4664167408
+      },
+      "model-00013-of-00030.safetensors": {
+        "sha256": "18d9997b7062b00f7b81b9b58f9b684cdbc4368c7d57d14b593be66f6af4a8ce",
+        "bytes": 4999711728
+      },
+      "model-00014-of-00030.safetensors": {
+        "sha256": "aaf6000cdc614cb1a47c959d22822cf544ab623cfda9928596d855af66b4bedc",
+        "bytes": 4966157056
+      },
+      "model-00015-of-00030.safetensors": {
+        "sha256": "ef1808b365e913e1370dce52bf05af99e8bbc5f98a74388534be35b18929a96d",
+        "bytes": 4664134408
+      },
+      "model-00016-of-00030.safetensors": {
+        "sha256": "828e905d43c18ef497ec02b5a36760703329e45551816600787e749496587966",
+        "bytes": 4664167408
+      },
+      "model-00017-of-00030.safetensors": {
+        "sha256": "987d4be2093e5815c8ec6364c04000187ddcc59a71c156a818d271eab06a7436",
+        "bytes": 4664167408
+      },
+      "model-00018-of-00030.safetensors": {
+        "sha256": "538c62f520e233931bc01ae177279d6b97b30642e959e0fd5c78bfdef25833a9",
+        "bytes": 4999711728
+      },
+      "model-00019-of-00030.safetensors": {
+        "sha256": "3a8f8b0e48b2d624654f5658d647ac3eca2106227f54ee7696a973e41deaddde",
+        "bytes": 4966157056
+      },
+      "model-00020-of-00030.safetensors": {
+        "sha256": "bd8f2458bad38f36b78fe3838f99557f7f6fdc33c33ba993e358c306dd142fa3",
+        "bytes": 4664134408
+      },
+      "model-00021-of-00030.safetensors": {
+        "sha256": "f20782804ccf1ba667befb0a14087c9bbdca67f6061981fc9e4a6ed7b268142d",
+        "bytes": 4664167408
+      },
+      "model-00022-of-00030.safetensors": {
+        "sha256": "bb06374d1398a27d9393c8b55b92b4ce5afd534dc4c53a5fb71520f4723b5638",
+        "bytes": 4664167408
+      },
+      "model-00023-of-00030.safetensors": {
+        "sha256": "8ee25d8e38062b3017b78dcfd762f52d49b3fd2d6d80de360fb409d9c779af23",
+        "bytes": 4999711728
+      },
+      "model-00024-of-00030.safetensors": {
+        "sha256": "7bcab62f5a6681e654f756d29b908ca87561ced1b94fa93d755b9b1ea77eee68",
+        "bytes": 4966157056
+      },
+      "model-00025-of-00030.safetensors": {
+        "sha256": "35a194168043a2ab06e9bacfa2d4dceff17bf631497926eafad2b573d7b8184f",
+        "bytes": 4664134408
+      },
+      "model-00026-of-00030.safetensors": {
+        "sha256": "ffe73aea7bd94fd6ec76bf5b7d3b09da5c9fc6bc6456916d21ddc94cdc98ef66",
+        "bytes": 4664167408
+      },
+      "model-00027-of-00030.safetensors": {
+        "sha256": "17943ef6837f63a13ae796f84265ab99a3766a38357f515f975ac432c2a8e4e3",
+        "bytes": 4664167408
+      },
+      "model-00028-of-00030.safetensors": {
+        "sha256": "031f4e3f72548c41f382ae155605729f7a05359b24721ee99da6893939f78cbe",
+        "bytes": 4999711728
+      },
+      "model-00029-of-00030.safetensors": {
+        "sha256": "8054984696ef858ada3875536f41471f4a890b340d60095e281fd7fc813e6ffa",
+        "bytes": 4966173536
+      },
+      "model-00030-of-00030.safetensors": {
+        "sha256": "c845d7ccba30e2e0eb8ab20aa313d5ed45dca6634e214a62ed323b70462fa828",
+        "bytes": 2101346432
+      }
+    },
+    "bytes": 141116699829,
+    "source_revision": "master",
+    "source_url": "https://www.modelscope.cn/models/LLM-Research/Meta-Llama-3.1-70B-Instruct/resolve/81a95863b03ec58284e1913dae2c6e980e5999a9/"
+  }
+}

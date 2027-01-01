@@ -56,7 +56,28 @@ class PagedKVKernelBackend:
         raise NotImplementedError
 
     def copy_pages(self, store, source_page_ids, target_page_ids, valid_tokens):
-        raise NotImplementedError
+        if not len(source_page_ids) == len(target_page_ids) == len(valid_tokens):
+            raise ValueError("copy page lists must have equal length")
+        rows = tuple(zip(source_page_ids, target_page_ids, valid_tokens))
+        if not rows:
+            return
+        capacity = getattr(store, "page_count", None)
+        page_size = getattr(store, "page_size", None)
+        if not all(type(bound) is int and bound > 0 for bound in (capacity, page_size)):
+            raise ValueError("page copy requires the actual store geometry")
+        sources, targets = set(), set()
+        for source, target, valid in rows:
+            if (any(type(x) is not int or x < 0 for x in (source, target, valid))
+                    or max(source, target) >= capacity
+                    or valid > page_size
+                    or target in targets):
+                raise ValueError("invalid page copy range or repeated target")
+            sources.add(source)
+            targets.add(target)
+        if sources & targets:
+            raise ValueError("overlapping page copy")
+        for row in rows:
+            store.copy_page(*row)
 
 
 class TorchPagedKVKernelBackend(PagedKVKernelBackend):
@@ -91,13 +112,3 @@ class TorchPagedKVKernelBackend(PagedKVKernelBackend):
             append_input.value_pool_view[page_id, :, offset, :].copy_(
                 append_input.value[token_index]
             )
-
-    def copy_pages(self, store, source_page_ids, target_page_ids, valid_tokens):
-        if not (
-            len(source_page_ids) == len(target_page_ids) == len(valid_tokens)
-        ):
-            raise ValueError("copy page lists must have equal length")
-        for source, target, valid in zip(
-            source_page_ids, target_page_ids, valid_tokens
-        ):
-            store.copy_page(source, target, valid)

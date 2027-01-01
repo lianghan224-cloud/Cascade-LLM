@@ -40,7 +40,9 @@ def project_root():
 
 
 def result_root():
-    return Path(os.environ.get("CASCADE_RESULT_ROOT", "/results"))
+    # Container images explicitly set CASCADE_RESULT_ROOT=/results.
+    # An unprivileged host install must not need write access to the filesystem root.
+    return Path(os.environ.get("CASCADE_RESULT_ROOT", "results"))
 
 
 def _normalize_backend_aliases(argv):
@@ -195,7 +197,7 @@ def doctor(argv, plugin_records):
                 "huggingface_cache": os.environ.get(
                     "HF_HOME", "/cache/huggingface"
                 ),
-                "results": os.environ.get("CASCADE_RESULT_ROOT", "/results"),
+                "results": str(result_root()),
             }.items()
         }
     rendered = json.dumps(payload, indent=2, ensure_ascii=False)

@@ -18,6 +18,7 @@ import time
 import torch
 
 from ..errors import KVLifecycleError
+from ..types import host_index
 
 
 STALE_INDEX = "STALE_INDEX"
@@ -41,8 +42,8 @@ class RGKVBudget:
     recent_pages: int = 0
 
     def __post_init__(self):
-        total = int(self.total_page_budget)
-        recent = int(self.recent_pages)
+        total = host_index(self.total_page_budget, "total_page_budget")
+        recent = host_index(self.recent_pages, "recent_pages")
         if total < 0:
             raise ValueError("RGKV total_page_budget must not be negative")
         if recent < 0:
@@ -61,7 +62,7 @@ class RGKVBudget:
     def resolve(self, candidate_count):
         """Return ``(selected_total, recent, relevance)`` for this request."""
 
-        candidate_count = int(candidate_count)
+        candidate_count = host_index(candidate_count, "candidate_count")
         if candidate_count < 0:
             raise ValueError("RGKV candidate_count must not be negative")
         selected_total = min(self.total_page_budget, candidate_count)

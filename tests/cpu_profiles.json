@@ -1,7 +1,94 @@
 {
   "schema_version": 1,
   "scope": "Explicit CPU-only profiles. CUDA availability/count are synthetic false/zero; all real CUDA initialization, Driver and kernel boundaries are denied.",
+  "hf_reference_profiles": ["backend_plan", "hf_reference", "native_runtime", "dense_controls", "t08_regression"],
+  "supervised_t08": ["test_t08_pipe_faults", "test_t08_pipe_runtime", "test_t08_rank_physical"],
+  "loopback": {
+    "test_maturity_generation_http": ["TinyGenerationHTTP.test_http_json_and_sse_share_defaults_and_reject_bad_limits"],
+    "test_maturity_integration_http": ["InstalledDelivery.test_repeated_prompt_owner_order_and_real_sse_reasons_match_cli_hf"],
+    "test_release_d2_http": ["ReleaseD2HTTP.test_sse_packed_ragged_admission_cancel_and_committed_delivery"],
+    "test_dense_resource_soak_http": ["D1HTTP.test_real_cpu_service_cancel_refill_and_drain"],
+    "test_d3_loopback": [
+      "D3Loopback.test_client_cancel_and_followup_from_real_sse",
+      "D3Loopback.test_cpu_real_model_requests_same_outputs_and_disjoint_timing_diagnostics"
+    ],
+    "test_maturity_oversize_http": ["OversizeLoopback.test_real_accelerate_vs_ordinary_rows_same_file_and_owner"],
+    "test_replay_validation_service": ["ReplayValidationServiceTest.test_replay_counts_actual_new_tokens_and_client_boundary"],
+    "test_t07_transport": ["Transport.test_concurrent_stop_disconnect_recovery"]
+  },
+  "isolated_cpu": {
+    "mixed_loopback": {
+      "reason": "Six local HTTP methods share modules with offline methods. Keep the ordinary module filters and allow only numeric loopback in this isolated CPU process.",
+      "methods": {
+        "test_phased_qwen": [
+          "PublicPhasedQwen.test_real_http_two_ids_one_model_step_with_device_and_weights_emulated"
+        ],
+        "test_shared_batch_demand": [
+          "BatchDemandWireCPU.test_configured_real_socket_write_timeout_handler_and_exact_release",
+          "BatchDemandWireCPU.test_opt_in_queue_is_borrowed_before_headers_even_if_lease_expires",
+          "BatchDemandWireCPU.test_real_nonreader_os_send_times_out_and_late_client_runs",
+          "BatchDemandWireCPU.test_rst_only_releases_its_stream",
+          "BatchDemandWireCPU.test_two_actual_local_streams_pair_autonomously_and_stalled_peer_expires"
+        ]
+      }
+    },
+    "mocked_loader": {
+      "reason": "This negative test enters the loader with ctypes.CDLL patched to raise. The standard guard rejects the function entry. Run separately with every real CUDA library load denied.",
+      "methods": {
+        "test_l40s_device_runtime": [
+          "RuntimeContracts.test_namespace_wheel_without_init_uses_package_search_locations"
+        ]
+      }
+    }
+  },
   "profiles": {
+    "t08_regression": [
+      "test_r76_attention_adjacent",
+      "test_r76_attention_capacity",
+      "test_r76_attention_contract",
+      "test_r76_attention_lifecycle",
+      "test_r76_attention_schedule",
+      "test_r76_projection",
+      "test_r76_projection_owner",
+      "test_t08_capability_cross",
+      "test_t08_chain",
+      "test_t08_cold",
+      "test_t08_cold_scope",
+      "test_t08_daily_cpu",
+      "test_t08_deploy_check",
+      "test_t08_exact_page_budget",
+      "test_t08_incident",
+      "test_t08_page_ownership",
+      "test_t08_reference_check",
+      "test_t08_regression",
+      "test_t08_reservation",
+      "test_t08_session_phase",
+      "test_t08_transfer_contract"
+    ],
+    "compatibility": [
+      "test_cpu_matrix",
+      "test_data_parallel",
+      "test_evidence_regressions",
+      "test_physical_evidence_regressions",
+      "test_maturity_models",
+      "test_maturity_generation",
+      "test_maturity_planning",
+      "test_maturity_integration",
+      "test_maturity_evidence",
+      "test_maturity_sse",
+      "test_maturity_soak",
+      "test_maturity_d3",
+      "test_maturity_bench_bridge",
+      "test_maturity_natural",
+      "test_maturity_release_bridge",
+      "test_maturity_oversize_hf",
+      "test_maturity_oversize"
+    ],
+    "hf_reference": [
+      "test_dense_config_runtime",
+      "test_maturity_models_hf",
+      "test_maturity_panel_checks"
+    ],
     "paged_correctness": [
       "test_stale_parent",
       "test_page_invariance",
@@ -40,6 +127,7 @@
       "test_hardcode_hardware_domains",
       "test_hardcoding_audit",
       "test_hc_ragged_contract",
+      "test_cpu_eleven",
       "test_hc_entry_rejection",
       "test_cutlass_artifact_selection",
       "test_hc_hybrid_budget",
@@ -56,7 +144,8 @@
       "test_v11_runtime_boundaries",
       "test_hc11_operator_evidence",
       "test_olmoe_dynamic_semantics",
-      "test_hc_v11_reference"
+      "test_hc_v11_reference",
+      "test_cpu_profile_diagnostics"
     ],
     "dense_fake": [
       "test_dense_decode_execution",
@@ -75,7 +164,11 @@
     ],
     "deployment": [
       "test_docker_contracts",
-      "test_portable_deployment"
+      "test_docker_image_bundle",
+      "test_docker_source_integrity",
+      "test_portable_deployment",
+      "test_docker_quick_cli",
+      "test_docker_quick_runtime"
     ],
     "alpha_service": [
       "test_batch_scheduler",
@@ -146,6 +239,7 @@
       "test_backend_capability",
       "test_batch_schedule_contract",
       "test_moe_backends",
+      "test_l40s_device_runtime",
       "test_phased_qwen",
       "test_backend_work_item",
       "test_generation_session",
@@ -193,6 +287,115 @@
       "test_tiered_dense_ragged_research",
       "test_tiered_group_independent",
       "test_kv_metrics"
+    ],
+    "dense_controls": [
+      "test_aligned_streaming",
+      "test_bucketed_kv",
+      "test_bucketed_sdpa",
+      "test_compute89",
+      "test_compute89_evidence",
+      "test_l40s_compute",
+      "test_l40s_device",
+      "test_l40s_gates",
+      "test_l40s_kit",
+      "test_l40s_large",
+      "test_practical_device_evidence",
+      "test_practical_diagnostic",
+      "test_practical_diagnostic_worker",
+      "test_practical_lifecycle",
+      "test_r6_diagnostic",
+      "test_r6_head_kernel",
+      "test_r6_independent",
+      "test_r6_projection",
+      "test_r6_rope_kv",
+      "test_static_placement",
+      "test_t05_factorial",
+      "test_t05_independent",
+      "test_t05_tiny",
+      "test_t06_controls",
+      "test_t06_independent",
+      "test_t06_large",
+      "test_t06_placement",
+      "test_t06_placement_runtime",
+      "test_t06_submission",
+      "test_t06_worker",
+      "test_t07_campaign",
+      "test_t07_formal",
+      "test_t07_formal_hf",
+      "test_t07_runtime",
+      "test_t07_scenes",
+      "test_t08_adjudication",
+      "test_t08_admission",
+      "test_t08_cli_lifecycle",
+      "test_t08_compute_policy",
+      "test_t08_cpu_session",
+      "test_t08_device_budget",
+      "test_t08_down_warp",
+      "test_t08_event_fields",
+      "test_t08_archive_cpu",
+      "test_t08_threads",
+      "test_t08_fusion_receipts",
+      "test_t08_gate_rows",
+      "test_t08_geometry_scan",
+      "test_t08_graph_receipts",
+      "test_t08_grouped_projection",
+      "test_t08_head_bmm",
+      "test_t08_large_review",
+      "test_t08_metadata_read",
+      "test_t08_mixed_geometry",
+      "test_t08_rms_layout",
+      "test_t08_kv_receipts",
+      "test_t08_nested_decode",
+      "test_t08_output_lt",
+      "test_t08_output_policy",
+      "test_t08_precision_binding",
+      "test_t08_preflight",
+      "test_t08_preparation",
+      "test_t08_rank_budget",
+      "test_t08_rank_local",
+      "test_t08_requestwise_suffix",
+      "test_t08_review_gates",
+      "test_t08_scene_controls",
+      "test_t08_enrollment",
+      "test_t08_l3",
+      "test_t08_tied_storage",
+      "test_t08_store_reads",
+      "test_t08_l3_replay",
+      "test_t08_rehearsal",
+      "test_t08_joint_shapes",
+      "test_t08_vocab_boundaries",
+      "test_t08_rehearsal_gates",
+      "test_t08_r7",
+      "test_t08_score",
+      "test_t08_timing_events",
+      "test_t08_timing_model",
+      "test_t08_staged_projection",
+      "test_t08_vector_layout"
+    ],
+    "native_runtime": [
+      "test_native_kv_writer",
+      "test_native_dense_steps",
+      "test_native_dense_visibility",
+      "test_native_dense_widths",
+      "test_native_dense_head",
+      "test_native_trace",
+      "test_native_evidence"
+    ],
+    "practical_native": [
+      "test_practical_bench",
+      "test_practical_campaign",
+      "test_practical_compute",
+      "test_practical_integration",
+      "test_practical_schedule",
+      "test_practical_score",
+      "test_ordinary_independent",
+      "test_paired_timings",
+      "test_practical_long_inputs",
+      "test_practical_slurm",
+      "test_service_quality",
+      "test_practical_resume",
+      "test_portable_identity",
+      "test_practical_launch"
     ]
   },
   "method_allowlists": {
@@ -238,6 +441,7 @@
       ],
       "test_service_sse": [
         "SSEServiceTest.test_token_stream_and_disconnect_cancel",
+        "SSEServiceTest.test_fast_second_submit_cancels_and_joins_first_worker",
         "SSEServiceTest.test_terminal_chat_and_offline_batch_share_scheduler",
         "SSEServiceTest.test_model_error_emits_error_event_and_releases_request",
         "SSEServiceTest.test_collect_error_releases_request",
@@ -266,6 +470,9 @@
         "OlmoeServiceBatchTest.test_plan_and_public_batch_service_share_one_kv_pool"
       ],
       "test_alpha_service_regression": [
+        "AlphaServiceRegressionTest.test_waiting_cancellation_precedes_next_decode",
+        "AlphaServiceRegressionTest.test_timing_callback_disconnect_retires_once",
+        "AlphaServiceRegressionTest.test_timing_callback_detach_preserves_terminal_delivery",
         "AlphaServiceRegressionTest.test_close_retries_only_unfinished_resource_stages",
         "AlphaServiceRegressionTest.test_unproven_remote_release_never_replays_or_returns_pages",
         "AlphaServiceRegressionTest.test_disconnect_retains_retry_after_quiesce_failure",
@@ -298,8 +505,15 @@
         "KVFrameworkV1CPUTest.test_ragged_batch_prefill_mha_gqa_and_mqa"
       ],
       "test_gather_sdpa_absolute_positions": [
+        "GatherAbsolutePositionsTest.test_attention_metadata_does_not_coerce_scalars",
         "GatherAbsolutePositionsTest.test_legacy_single_query_at_nonterminal_position_masks_later_keys",
-        "GatherAbsolutePositionsTest.test_malformed_positions_reject_before_gather_or_sdpa"
+        "GatherAbsolutePositionsTest.test_malformed_positions_reject_before_gather_or_sdpa",
+        "GatherAbsolutePositionsTest.test_canonical_2048_keeps_native_sdpa_layout_and_flags",
+        "GatherAbsolutePositionsTest.test_full_prefill_selected_in_nonlogical_order_remains_absolute",
+        "GatherAbsolutePositionsTest.test_gather_full_prefill_respects_permuted_and_repeated_query_positions",
+        "GatherAbsolutePositionsTest.test_noncausal_permuted_queries_unmasked_and_duplicate_logical_spans_rejected",
+        "GatherAbsolutePositionsTest.test_ragged_mixes_canonical_and_explicit_rows_and_estimates_same_mask",
+        "GatherAbsolutePositionsTest.test_sparse_selected_pages_use_absolute_not_compacted_positions"
       ],
       "test_rgkv_lifecycle_transactions": [
         "RgkvLifecycleTransactionTest.test_fork_cow_rollback_release_1000_cycles_has_no_index_drift"
@@ -448,6 +662,9 @@
         "ExpertBackendTest.test_grouped_matches_naive_across_batch_sizes",
         "ExpertBackendTest.test_adaptive_backend_keeps_tiny_reference_path",
         "FunctionalModelTest.test_multi_layer_logits_and_greedy_decode_match_hf"
+      ],
+      "test_l40s_device_runtime": [
+        "RuntimeContracts.test_private_sm89_plan_writer_and_budget"
       ],
       "test_phased_qwen": [
         "PublicPhasedQwen.test_public_plan_and_model_specific_refusals",
@@ -633,6 +850,9 @@
         "D3Contracts.test_completion_witness_survives_real_metrics_lifetime_cpu",
         "D3Contracts.test_completion_witness_rejects_missing_duplicate_and_failed_cpu"
       ],
+      "test_hf_prefill_partition_probe": [
+        "HFPartitionCPU.test_tiny_llama_and_qwen_real_cache_partition"
+      ],
       "test_release_d2": [
         "ReleaseD2.test_real_cpu_all_rows_hf_forced_and_separate_free",
         "ReleaseD2.test_scores_and_panel_guard",
@@ -642,7 +862,19 @@
         "ReleaseD2.test_free_divergence_does_not_compare_different_prefixes",
         "ReleaseD2.test_offline_grade_rejects_cpu_or_fictitious_hardware",
         "ReleaseD2.test_frozen_full_vocabulary_and_all_layers_even_if_outputs_agree",
-        "ReleaseD2.test_frozen_config_cannot_be_replaced_with_shorter_checkpoint_inventory"
+        "ReleaseD2.test_frozen_config_cannot_be_replaced_with_shorter_checkpoint_inventory",
+        "ReleaseCoverage.test_good_serial_and_batch",
+        "ReleaseCoverage.test_missing_contract_or_wrong_case_or_weaker_width",
+        "ReleaseCoverage.test_separate_prefill_and_decode_width",
+        "ReleaseCoverage.test_split_whole_and_wrong_partition",
+        "ReleaseCoverage.test_ordinary_serial_and_stale_positions",
+        "GatherSDPACompatibility.test_norm_projection_geometry_tracks_each_prompt",
+        "GatherSDPACompatibility.test_streamed_projection_tile_tail_and_launch_identity",
+        "GatherSDPACompatibility.test_failed_projection_must_drain_both_streams_before_reuse",
+        "GatherSDPACompatibility.test_physical_guard_tracks_prompt_rows_independently_of_kv",
+        "GatherSDPACompatibility.test_padded_projection_crops_storage_and_preserves_real_rows",
+        "GatherSDPACompatibility.test_suffix_square_causal_preserves_offsets_and_private_pages",
+        "GatherSDPACompatibility.test_compatibility_decode_has_independent_route"
       ],
       "test_manifest_model_mapping": [
         "UnlistedDense.test_unlisted_same_scheduler_compared_to_original_hf_without_new_model_runner",
@@ -794,9 +1026,208 @@
         "KVMetricsSchemaTest.test_empty_tier_observation_is_rejected",
         "KVMetricsSchemaTest.test_decode_execution_audit_metrics_are_explicit_host_deltas"
       ]
+    },
+    "native_runtime": {
+      "test_native_kv_writer": [
+        "Layout.test_flat_address_oracle_preserves_prefix_and_unused_bits",
+        "Layout.test_int64_legal_for_torch_only_and_mixed_and_strided_rejected_by_cuda",
+        "Layout.test_invalid_last_slot_layout_dtype_overlap_never_partially_write",
+        "Layout.test_integer_product_and_budget_reject_before_allocation",
+        "Layout.test_short_store_rejects_crossing_without_mutating_first_slot",
+        "Layout.test_copy_validates_group_before_delegating",
+        "Binding.test_native_loader_is_append_only_and_generic_source_is_frozen",
+        "Binding.test_spoofed_writer_abi_ordinal_architecture_and_instance",
+        "Binding.test_cache_owner_lifetime_close_retry_and_independent_instances",
+        "Lifetime.test_shared_tail_append_and_rollback_copy_exact_prefix_all_layers",
+        "Lifetime.test_mutated_inference_metadata_rejected_before_next_layer",
+        "Lifetime.test_expired_payload_after_same_length_rollback_and_page_reuse",
+        "Lifetime.test_layer_pool_and_payload_substitution_never_write",
+        "Lifetime.test_cancel_and_retry_failed_observation_then_invalidate_postcommit",
+        "Lifetime.test_unrecorded_append_pins_survive_failure_and_retry_on_original_stream",
+        "Lifetime.test_partial_copy_failure_cannot_recycle_target_without_completion",
+        "Lifetime.test_failed_last_consumer_quarantines_until_proven_drain",
+        "Lifetime.test_partial_cow_survives_parent_release_before_abort_or_commit",
+        "Lifetime.test_unversioned_public_alias_cannot_redirect_pending_writer"
+      ],
+      "test_native_dense_steps": [
+        "PackedSteps.test_invalid_partitions_never_consume_a_weight",
+        "PackedSteps.test_owner_order_and_slot_contract_survive_consumer_failure",
+        "PackedSteps.test_olmoe_full_projection_norm_then_clip_with_unnormalized_v",
+        "PackedSteps.test_bad_model_positions_rejected_before_embedding_or_append",
+        "PackedSteps.test_boundaries_cannot_change_after_final_layer"
+      ],
+      "test_native_dense_visibility": [
+        "Visibility.test_swapped_owner_or_stale_tails_rejected_before_gather",
+        "Visibility.test_phase_is_required_before_ambiguous_q1_decode",
+        "Visibility.test_absolute_mask_full_causality_future_v_and_suffix",
+        "Visibility.test_pack_q1_reads_all_keys_with_exact_group_mapping",
+        "Visibility.test_2k_index_budget_only"
+      ],
+      "test_native_dense_widths": [
+        "DynamicWidths.test_serial_logits_per_owner_across_widths_order_and_id_reuse",
+        "DynamicWidths.test_context_reservation_and_real_64_64_1_prefill",
+        "DynamicWidths.test_consumer_failure_after_commit_isolated_then_retry_same_ids"
+      ],
+      "test_native_dense_head": [
+        "HeadProjection.test_diagnostic_and_runtime_consumers_receive_same_actual_shapes",
+        "HeadProjection.test_resident_observer_preserves_selected_logits_and_topk",
+        "HeadProjection.test_rowwise_streamed_chunk_math_and_projection_bounds"
+      ],
+      "test_native_trace": [
+        "NativeTraceTest.test_full_and_selected_hook_parity",
+        "NativeTraceTest.test_saved_operands_replay_and_corruption",
+        "NativeTraceTest.test_position_and_layer_input_localize",
+        "NativeTraceTest.test_swapped_v_and_old_prefix_corruption",
+        "NativeTraceTest.test_llama_suffix_mask_and_q1_prefill"
+      ],
+      "test_native_evidence": [
+        "IndependentTrajectory.test_equal_control_and_identical_but_wrong_serial",
+        "IndependentTrajectory.test_free_damage_preserving_winner",
+        "IndependentTrajectory.test_forged_hf_token_or_prompt",
+        "NativeProvenance.test_join_control_and_tampered_physical_records",
+        "NativeProvenance.test_actual_loader_and_contract_are_required",
+        "PayloadProbe.test_cpu_readback_and_no_implicit_cuda",
+        "PackedLayerControl.test_swap_and_missing_hidden_row_rejected"
+      ]
+    },
+    "practical_native": {
+      "test_practical_bench": [
+        "PracticalBenchTest.test_needs_explicit_single_card_slurm_assignment",
+        "PracticalBenchTest.test_needs_explicit_single_card_authorization",
+        "PracticalBenchTest.test_prompt_growth_uses_same_source_and_multi_token_output",
+        "PracticalBenchTest.test_refuses_wrong_metrics_even_with_pass_flag",
+        "PracticalBenchTest.test_route_and_fence_evidence_required",
+        "PracticalBenchTest.test_empty_or_unbound_gate_is_rejected",
+        "PracticalBenchTest.test_timing_summary_cannot_change_metrics_or_hide_partial_responses"
+      ],
+      "test_practical_campaign": [
+        "Allocation.test_scheduler_required",
+        "Allocation.test_contention_and_pressure"
+      ],
+      "test_practical_compute": [
+        "PracticalCompute.test_suffix_transformer_and_qk_norm_use_only_submitted_rows",
+        "PracticalCompute.test_partial_selection_and_all_row_diagnostics",
+        "PracticalCompute.test_no_endpoint_skips_head_and_norm_even_with_observer",
+        "PracticalCompute.test_decode_uses_every_owner_and_greedy_ties_choose_first",
+        "PracticalCompute.test_stable_topk_across_tiles_including_partial_last_tile",
+        "PracticalCompute.test_streamed_tile_tail_slots_and_exception_drain",
+        "PracticalCompute.test_grouped_geometry_rejects_padding_before_submission"
+      ],
+      "test_practical_integration": [
+        "CompactTrace.test_partial_full_and_cancelled_prompts"
+      ],
+      "test_practical_schedule": [
+        "PracticalScheduleTest.test_intermediate_chunks_and_packed_endpoint_ownership",
+        "PracticalScheduleTest.test_corrupt_endpoint_map_cancels_and_restores_cache",
+        "PracticalScheduleTest.test_wrong_provider_cannot_trigger_fallback",
+        "PracticalScheduleTest.test_full_diagnostics_reserved_per_step_before_allocation"
+      ],
+      "test_practical_score": [
+        "PracticalScore.test_coverage_binds_case_partition_peak_and_entry",
+        "PracticalScore.test_dirty_or_truncated_source_witness_rejected",
+        "PracticalScore.test_ties_and_kl_direction_match_frozen_metrics",
+        "PracticalScore.test_inclusive_practical_limits_and_phase_denominator",
+        "PracticalScore.test_compact_projection_disjoint_phases_and_strict_diagnostics",
+        "PracticalScore.test_bitwise_serial_and_nonfinite_rejection",
+        "PracticalScore.test_free_stops_scoring_after_generated_divergence",
+        "PracticalScore.test_owner_lifetime_and_prefix_must_match",
+        "PracticalScore.test_intermediate_selection_or_extra_projection_rejected",
+        "PracticalScore.test_c8_includes_all_intermediate_endpoints",
+        "PracticalScore.test_c8_only_allows_changed_sdpa_profile"
+      ],
+      "test_ordinary_independent": [
+        "IndependentOrdinary.test_one_near_tie_in_100_does_not_invalidate_fixed_or_coverage",
+        "IndependentOrdinary.test_fixed_uses_forced_inputs_even_when_predictions_change",
+        "IndependentOrdinary.test_free_uses_each_arms_previous_emission_even_after_rejoining",
+        "IndependentOrdinary.test_forged_prediction_terminal_or_late_nonfinite_after_fork",
+        "IndependentOrdinary.test_schedule_identity_and_lifetime",
+        "IndependentOrdinary.test_cancelled_before_first_emission_has_no_projection"
+      ],
+      "test_paired_timings": [
+        "PairedTimings.test_alternation_and_no_single_pair_ratio",
+        "PairedTimings.test_common_authorization_and_device_limits",
+        "PairedTimings.test_foreign_process_and_missing_resource_proof",
+        "PairedTimings.test_reused_reordered_or_overlapping_runs",
+        "PairedTimings.test_device_drift_and_unbound_burst",
+        "PairedTimings.test_divergent_warmup_blocks_ratio"
+      ],
+      "test_practical_long_inputs": [
+        "LongInputsTest.test_complete_paragraphs_and_fresh_evidence",
+        "LongInputsTest.test_c8_square_workspace",
+        "LongInputsTest.test_extended_manifest_entries_coverage_and_d3_inputs",
+        "LongInputsTest.test_refuse_drift_before_encoding",
+        "LongInputsTest.test_first_layer_replay_has_no_missing_tail_or_duplicate_teacher"
+      ],
+      "test_practical_slurm": [
+        "SlurmGuard.test_uuid_bound_to_minor_not_display_index",
+        "SlurmGuard.test_driver_without_minor_csv_field",
+        "SlurmGuard.test_single_owned_running_assignment_only",
+        "SlurmGuard.test_wrong_assignment_or_visibility_is_rejected",
+        "SlurmGuard.test_explicit_or_discovered_gres_file_never_guesses_order",
+        "SlurmGuard.test_direct_excludes_all_partitions_and_unmanaged_devices",
+        "SlurmGuard.test_unclear_queue_or_reservations_blocks_whole_node",
+        "SlurmGuard.test_no_automatic_remap_when_job_pids_and_gres_disagree",
+        "SlurmGuard.test_unknown_job_or_ambiguous_process_table_is_not_idle"
+      ],
+      "test_service_quality": [
+        "ServiceQuality.test_high_confidence_fork_does_not_pass_service_by_fixed_score",
+        "ServiceQuality.test_independent_same_history_denominators",
+        "ServiceQuality.test_small_ambiguous_split_separate_review_never_added_to_fixed",
+        "ServiceQuality.test_near_tie_at_threshold_can_qualify_but_serious_fork_never_diluted",
+        "ServiceQuality.test_tied_runners_have_same_risk_without_relaxing_top1",
+        "ServiceQuality.test_missing_or_changed_evidence_is_not_eligibility"
+      ],
+      "test_practical_resume": [
+        "PracticalResume.test_primary_numeric_miss_keeps_both_comparisons_no_timing",
+        "PracticalResume.test_resource_failure_does_not_advance_to_next_case",
+        "PracticalResume.test_interleaving_and_holdout_required",
+        "PracticalResume.test_changed_or_incomplete_payload_cannot_be_reused",
+        "PracticalResume.test_service_delivery_requires_raw_position_evidence",
+        "PracticalResume.test_whole_chunked_boundary_three_first_differences",
+        "PracticalResume.test_reuse_requires_identical_runtime_and_regrades_raw_payloads",
+        "PracticalResume.test_scoring_and_timing_have_separate_versioned_directories",
+        "PracticalResume.test_startup_probe_rejects_wrong_session_or_failed_bf16"
+      ],
+      "test_portable_identity": [
+        "PortableIdentity.test_authorized_full_uuid",
+        "PortableIdentity.test_real_authorization_validation_and_lost_heartbeat",
+        "PortableIdentity.test_legacy_numeric_only",
+        "PortableIdentity.test_no_numeric_fallback_after_failed_authorization",
+        "PortableIdentity.test_reject_partial_multiple_or_changed_selectors",
+        "PortableIdentity.test_wrong_driver_card_or_architecture",
+        "PortableIdentity.test_direct_and_rental_never_claim_scheduler_reservation",
+        "PortableIdentity.test_scheduler_ordinal_zero_can_map_to_another_physical_index",
+        "PortableIdentity.test_missing_process_evidence_or_busy_card_blocks_admission"
+      ],
+      "test_practical_launch": [
+        "LaunchTest.test_direct_continuous_idle_and_uuid_intersection",
+        "LaunchTest.test_unallocated_means_no_scheduler_holds_and_no_stale_environment",
+        "LaunchTest.test_rental_requires_unexpired_lease_and_scope",
+        "LaunchTest.test_misconfiguration_cannot_default_to_direct",
+        "LaunchTest.test_scheduler_cannot_be_disclaimed_on_managed_host",
+        "LaunchTest.test_scheduled_mode_preserves_assigned_selector",
+        "LaunchTest.test_device_and_pressure_filters_all_samples",
+        "LaunchTest.test_graphics_and_compute_processes_are_both_observed",
+        "LaunchTest.test_live_record_owner_heartbeat_and_binding",
+        "LaunchTest.test_conflict_and_driver_change_stop_only_our_group",
+        "LaunchTest.test_prelaunch_rechecks_allocation_and_policy",
+        "LaunchTest.test_numeric_visibility_is_not_reinterpreted_as_an_index",
+        "LaunchTest.test_no_cuda_context_before_driver_identity",
+        "LaunchTest.test_selector_adapter_cannot_modify_or_broaden_frozen_build",
+        "LaunchTest.test_retirement_requires_known_owner_and_fresh_clear_sample",
+        "LaunchTest.test_private_launch_collision",
+        "LaunchTest.test_wheel_source_sets_and_bytes_are_symmetric",
+        "LaunchTest.test_server_is_reaped_if_client_times_out",
+        "LaunchTest.test_installed_generation_keeps_duplicate_prompts_separate",
+        "LaunchTest.test_installed_smoke_is_bound_to_the_ordinary_output"
+      ]
     }
   },
   "excluded_from_default": {
+    "test_t07_transport": "REAL_LOCALHOST; concurrent SSE, TCP reset and recovery run only in the guarded loopback suite",
+    "test_maturity_oversize_http": "REAL_LOCALHOST; separate CPU-only Accelerate and Native integration",
+    "test_maturity_integration_http": "REAL_LOCALHOST; run separately in CI with CPU-only Torch",
+    "test_maturity_generation_http": "REAL_LOCALHOST; run separately in CI with CPU-only Torch",
     "test_page_local_sdpa": "GPU_REQUIRED; no real CUDA run in CPU profiles",
     "test_device_paged_attention_abi": "CONDITIONAL; mixed CPU and actual GPU cases",
     "test_rgkv_device_attention_gate": "CONDITIONAL; explicit CUDA skip guards and CPU tensorized cases",

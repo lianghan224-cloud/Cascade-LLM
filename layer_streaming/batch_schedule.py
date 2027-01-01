@@ -8,6 +8,81 @@ RAGGED_CHUNKS = "ragged_chunks"
 
 
 @dataclass(frozen=True)
+class BatchExecution:
+    """Software reservations and expected physical calls for a phased provider.
+
+    The configurable Decode ceiling is reserved in full. Prefill has its own
+    reserve: do not assume temporary storage is reusable across CUDA fences.
+    """
+
+    compact_output: bool
+    requestwise_decode: bool
+    max_prefill_requests: int
+    max_decode_requests: int
+    prefill_required_bytes: int
+    decode_required_bytes: int
+    decode_reserved_bytes: int
+    attention_mode: str = "requestwise"
+    nested_decode: bool = False
+    lower_right_prefill: bool = False
+    requestwise_suffix_flash: bool = False
+
+    def __post_init__(self):
+        if (type(self.compact_output) is not bool or type(self.requestwise_decode) is not bool
+                or type(self.nested_decode) is not bool or (self.nested_decode and self.attention_mode != "bucketed_sdpa")
+                or type(self.lower_right_prefill) is not bool
+                or (self.lower_right_prefill and self.attention_mode != "bucketed_sdpa")
+                or type(self.requestwise_suffix_flash) is not bool
+                or (self.requestwise_suffix_flash and (self.attention_mode != "requestwise"
+                                                       or not self.compact_output or not self.requestwise_decode))
+                or type(self.attention_mode) is not str or self.attention_mode not in ("requestwise", "bucketed_sdpa")
+                or (self.attention_mode == "bucketed_sdpa" and (self.requestwise_decode or not self.compact_output))
+                or any(type(n) is not int or n <= 0 for n in (
+                    self.max_prefill_requests, self.max_decode_requests, self.prefill_required_bytes,
+                    self.decode_required_bytes, self.decode_reserved_bytes))
+                or self.max_prefill_requests > self.max_decode_requests
+                or self.decode_required_bytes > self.decode_reserved_bytes
+                or self.total_reserved_bytes >= 1 << 63):
+            raise ValueError("invalid phase width or attention workspace budget")
+
+    @property
+    def total_reserved_bytes(self):
+        return self.prefill_required_bytes + self.decode_reserved_bytes
+
+    def operator_shape(self, phase, requests):
+        """Return (requests per attention call, calls per layer), never a measurement."""
+        if phase not in ("prefill", "decode"):
+            raise ValueError("expected Prefill or Decode")
+        limit = self.max_prefill_requests if phase == "prefill" else self.max_decode_requests
+        if type(requests) is not int or not 1 <= requests <= limit:
+            raise ValueError("attention width outside the phase plan")
+        if self.attention_mode == "bucketed_sdpa":
+            # Identical scheduler widths can produce different physical buckets.
+            return (1, 1) if requests == 1 else (None, None)
+        if phase == "prefill" or self.requestwise_decode:
+            return 1, requests
+        return requests, 1
+
+    def report(self):
+        def phase(name, n, required, reserved):
+            width, calls = self.operator_shape(name, n)
+            return dict(max_scheduled_requests=n, operator_width_at_max=width,
+                        operator_calls_per_layer_at_max=calls, required_bytes=required,
+                        reserved_bytes=reserved)
+
+        return dict(compact_output=self.compact_output, measured=False,
+                    **({"attention_mode": self.attention_mode} if self.attention_mode == "bucketed_sdpa" else {}),
+                    **({"nested_decode": True} if self.nested_decode else {}),
+                    **({"lower_right_prefill": True} if self.lower_right_prefill else {}),
+                    **({"requestwise_suffix_flash": True} if self.requestwise_suffix_flash else {}),
+                    total_reserved_bytes=self.total_reserved_bytes,
+                    prefill=phase("prefill", self.max_prefill_requests, self.prefill_required_bytes,
+                                  self.prefill_required_bytes),
+                    decode=phase("decode", self.max_decode_requests, self.decode_required_bytes,
+                                 self.decode_reserved_bytes))
+
+
+@dataclass(frozen=True)
 class BatchScheduleCapability:
     """Declared scheduling constraints only, not an attention or numerical qualification."""
 
@@ -26,6 +101,11 @@ class BatchScheduleCapability:
     # provider reserves its own migration/read wave before projecting this.
     writable_pages_per_step: int | None = None
     aggregate_prefill_tokens: int | None = None
+    execution: BatchExecution | None = None
+
+    @property
+    def compact_output(self):
+        return self.execution is not None and self.execution.compact_output
 
     def __post_init__(self):
         if type(self.prefill_mode) is not str:
@@ -38,6 +118,12 @@ class BatchScheduleCapability:
                 self.prefill_mode != RAGGED_CHUNKS or type(self.writable_pages_per_step) is not int
                 or self.writable_pages_per_step < 1):
             raise ValueError("invalid writable page budget for phase-separated ragged chunks")
+        if self.execution is not None and (
+                type(self.execution) is not BatchExecution or not self.dynamic_width
+                or self.decode_widths != range(1, self.execution.max_decode_requests + 1)
+                or self.prefill_mode == CHUNKED_MIXED
+                or (self.prefill_mode == FULL_SINGLETON and self.execution.max_prefill_requests != 1)):
+            raise ValueError("execution declaration does not match the scheduled phases")
         if self.prefill_mode == CHUNKED_MIXED:
             if (self.decode_widths != () or self.phase_routes != ()
                     or self.max_consecutive_prefills != 0 or self.min_usable_pages != 0
@@ -175,7 +261,8 @@ class WorkItemMeta:
         states, lengths = tuple(states), tuple(lengths)
         starts = tuple(s.sequence_length for s in states)
         ids = tuple(s.request_id for s in states)
-        if (phase not in ("prefill", "decode") or not states or len(lengths) != len(states)
+        if (type(phase) is not str or phase not in ("prefill", "decode") or not states or len(lengths) != len(states)
+                or any(type(rid) is not int for rid in ids)
                 or len(set(ids)) != len(ids) or any(type(n) is not int or n < 1 for n in lengths)
                 or any(type(n) is not int or n < 0 for n in starts)
                 or any(getattr(s, "pending_append", None) is not None for s in states)):
@@ -196,12 +283,25 @@ class WorkItemMeta:
                 raise ValueError("absolute positions disagree with request progress")
 
     def check_owners(self, states):
-        if (tuple(s.request_id for s in states) != self.request_ids
-                or tuple(getattr(s, "_generation", id(s)) for s in states) != tuple(g[0] for g in self.generations)):
-            raise ValueError("work item request ownership changed during execution")
+        # KV versions may advance after this work begins. The owner and its
+        # allocation must stay bound. Reject numeric aliases before equality.
+        if (type(self.request_ids) is not tuple or type(self.generations) is not tuple
+                or not len(states) == len(self.request_ids) == len(self.generations)):
+            raise ValueError("stale work item request ownership changed during execution")
+        for state, owner, pair in zip(states, self.request_ids, self.generations):
+            generation = getattr(state, "_generation", id(state))
+            if (type(owner) is not int or type(state.request_id) is not int or owner != state.request_id
+                    or type(pair) is not tuple or len(pair) != 2
+                    or type(pair[0]) is not type(generation) or pair[0] != generation):
+                raise ValueError("stale work item request ownership changed during execution")
 
     def check_live(self, states):
-        if type(self).capture(self.phase, states, self.query_lengths) != self:
+        states = tuple(states)
+        self.check_owners(states)
+        if (type(self.starts) is not tuple or any(type(n) is not int for n in self.starts)
+                or any(type(pair[1]) is not type(getattr(s, "version", None))
+                       for s, pair in zip(states, self.generations))
+                or type(self).capture(self.phase, states, self.query_lengths) != self):
             raise ValueError("stale work item: request order, generation or length changed")
 
     @property

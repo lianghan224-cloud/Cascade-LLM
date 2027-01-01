@@ -160,7 +160,7 @@ def serve_olmoe(args, config, parser, safety_margin_mib, *, native_batch=None, o
                 service.tokenizer = AutoTokenizer.from_pretrained(
                     args.checkpoint, local_files_only=True)
                 if cap:
-                    service.default_eos_token_ids = collect_stop_token_ids(config, service.tokenizer)
+                    service.default_eos_token_ids = collect_stop_token_ids(config, service.tokenizer, checkpoint=args.checkpoint)
                 server = make_http_server(service, host=args.host, port=args.port)
                 timing.ready()
                 print(json.dumps({"event": "service_startup", "model_type": "olmoe",

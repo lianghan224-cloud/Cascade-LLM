@@ -6,6 +6,7 @@ from numbers import Integral
 from typing import Mapping, Optional, Tuple
 
 from .plan import Granularity, MIB, build_llama_plan
+from .model_contracts import LLAMA_DENSE
 from .specs import QuantizationSpec, WeightSpec, normalize_dtype
 
 
@@ -443,13 +444,20 @@ def _config_bool(config, name, default=False):
 class LlamaModelAdapter(ModelAdapter):
     """Adapter for standard Hugging Face Llama weight names."""
 
+    dense_math = LLAMA_DENSE
+
     def build_geometry(self, config):
         model_type = str(_config_value(config, "model_type", ""))
-        architectures = _config_value(config, "architectures", ()) or ()
-        if model_type not in ("", "llama") or (not model_type and not architectures) or any(
-            item != "LlamaForCausalLM" for item in architectures
-        ):
+        from .model_registry import resolve_model
+        try:
+            spec = resolve_model(config)
+        except ValueError as error:
+            raise ValueError("expected a Llama config, got {!r}".format(model_type)) from error
+        if spec.family.dense_math is not LLAMA_DENSE:
             raise ValueError("expected a Llama config, got {!r}".format(model_type))
+        config = LLAMA_DENSE.normalize(config)
+        if _config_bool(config, "attention_bias") or _config_bool(config, "mlp_bias"):
+            raise ValueError("unquantized Llama projections do not support attention_bias or mlp_bias")
         hidden = _required_int(config, "hidden_size")
         attention_heads = _required_int(config, "num_attention_heads")
         kv_heads = _required_int(config, "num_key_value_heads", default=attention_heads)
@@ -469,7 +477,7 @@ class LlamaModelAdapter(ModelAdapter):
         )
         return ModelGeometry(
             model_id=str(model_id),
-            model_type="llama",
+            model_type=spec.model_type,
             hidden_size=hidden,
             intermediate_size=_required_int(config, "intermediate_size"),
             num_hidden_layers=_required_int(config, "num_hidden_layers"),
@@ -480,14 +488,14 @@ class LlamaModelAdapter(ModelAdapter):
             max_position_embeddings=_required_int(
                 config, "max_position_embeddings"
             ),
-            rms_norm_eps=float(_config_value(config, "rms_norm_eps", 1e-5)),
+            rms_norm_eps=float(_config_value(config, "rms_norm_eps")),
             rope_theta=float(_config_value(config, "rope_theta", 10000.0)),
             rope_scaling=_config_value(config, "rope_scaling"),
             tie_word_embeddings=_config_bool(config, "tie_word_embeddings"),
             hidden_act=str(_config_value(config, "hidden_act", "silu")),
         )
 
-    def declare_research_batch_model(self, config):
+    def declare_research_batch_model(self, config, *, cpu_pipeline=False):
         """Unqualified semantic binding, never the production qualification."""
         from .batch_service_plan import DenseBatchNumerics, research_dense_facts
         from .llama31 import Llama31DecodeExecutor
@@ -505,7 +513,8 @@ class LlamaModelAdapter(ModelAdapter):
                     or type(rope.get("original_max_position_embeddings")) is not int
                     or rope["original_max_position_embeddings"] < 1):
                 raise ValueError("invalid Llama3 RoPE scaling range")
-        return research_dense_facts(config, geometry, DenseBatchNumerics(Llama31DecodeExecutor, False), qk_norm="none")
+        return research_dense_facts(config, geometry, DenseBatchNumerics(Llama31DecodeExecutor, False),
+                                    qk_norm="none", cpu_pipeline=cpu_pipeline)
 
     def declare_phased_batch_model(self, config):
         from .legacy_batch_recipes import llama_legacy_recipe
@@ -728,7 +737,7 @@ class LlamaModelAdapter(ModelAdapter):
 
 
 def validate_safetensors_checkpoint(checkpoint, expected_specs):
-    """Validate all key/shape/dtype metadata without allocating tensor data."""
+    """Validate metadata and compare any duplicate tie using bounded reads."""
     from .checkpoint import CheckpointManifest
 
     aliases = {

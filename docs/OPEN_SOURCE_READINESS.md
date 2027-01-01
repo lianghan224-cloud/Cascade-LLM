@@ -19,7 +19,9 @@
       source provenance are complete.
 - [ ] A maintainer reviews the staged diff for tokens, private prompts, model
       paths, host identifiers, and generated binaries.
-- [x] Continuous integration runs the CPU unit test suite on pull requests.
+- [x] The pull request workflow reads the checked-in CPU profile inventory and runs loopback tests separately.
+- [ ] A maintainer checks hosted CI receipts for the exact release tree. See [offline verification](native-cpu-verification.md).
+- [ ] Before a production release, complete the [device and workload gates](../deployment/native-practical.md) on the target hardware. The execution manifest currently rejects production intent.
 - [ ] The project owner decides the public support and release-version policy.
 
 Until the first item is complete, the repository is prepared for review but is

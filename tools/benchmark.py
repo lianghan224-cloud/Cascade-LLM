@@ -55,6 +55,7 @@ from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
 )
 from layer_streaming.kv.api import RequestKVCacheV1
+from layer_streaming.kv.allocator import pages_for_tokens
 
 
 BACKEND_FOR_FORMAT = {
@@ -313,7 +314,7 @@ def execute_request(
             )
             started = time.perf_counter()
             with torch.inference_mode():
-                session.continue_prefill(token)
+                session.forward_decode(token)
             decode_latencies.append(
                 (time.perf_counter() - started) * 1000.0
             )
@@ -566,12 +567,7 @@ def benchmark_case(case, config, adapter, args):
                 opened.store, opened.resident, opened.runtime,
                 opened.vocab_runtime,
             )
-            blocks = int(
-                math.ceil(
-                    (args.prefill_tokens + args.decode_tokens)
-                    / float(args.kv_block_size)
-                )
-            )
+            blocks = pages_for_tokens(args.prefill_tokens + args.decode_tokens, args.kv_block_size)
             manager = resources.enter_context(
                 PagedKVRuntime(
                     layer_count=config.num_hidden_layers,

@@ -14,6 +14,8 @@ from ..kv_policy import (
     KVStoragePolicy,
 )
 from .batch_state import build_paged_batch_view
+from .page_view import positive_scale, require_integral
+from .allocator import page_reserve, pages_for_tokens
 from .active_runtime import ActiveTierRuntimeMixin
 from .errors import KVCapacityError, KVLifecycleError, KVUnsupportedError
 from .execution import KVExecutionCoordinator
@@ -23,6 +25,7 @@ from .page_pool import KVPagePoolV1
 from .prefix_cache import PrefixCache
 from .request_table import RequestTable
 from .runtime_close import close_stores
+from .slot_mapping import validate_pool_extent
 from .runtime_profile import build_runtime_profile
 from .runtime_validation import validate_runtime_provider
 from .reuse import (
@@ -81,13 +84,14 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         max_prefix_bytes=None,
         prefetch_timeout_seconds=10.0,
         tier_tensor_factory=None,
+        dense_decode_bytes=0,
     ):
-        self.layer_count = int(layer_count)
-        self.num_query_heads = int(num_query_heads)
-        self.num_kv_heads = int(num_kv_heads)
-        self.head_dim = int(head_dim)
-        self.page_count = int(page_count)
-        self.page_size = int(page_size)
+        self.layer_count = require_integral(layer_count, "layer_count")
+        self.num_query_heads = require_integral(num_query_heads, "num_query_heads")
+        self.num_kv_heads = require_integral(num_kv_heads, "num_kv_heads")
+        self.head_dim = require_integral(head_dim, "head_dim")
+        self.page_count = require_integral(page_count, "page_count")
+        self.page_size = require_integral(page_size, "page_size")
         self.device = torch.device(device)
         self.dtype = dtype
         self.prefetch_timeout_seconds = float(prefetch_timeout_seconds)
@@ -120,7 +124,15 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             ),
         )
         self._validate_policy(inferred_dtype)
-        self.softmax_scale = float(
+        if dense_decode_bytes:
+            from ..memory import uses_dense_sdpa
+            if self.device.type != "cuda" or not uses_dense_sdpa(self.policy, prefill_backend):
+                raise ValueError("incompatible budgeted dense decode policy")
+        validate_pool_extent(self.page_count, self.num_kv_heads, self.page_size, self.head_dim,
+                             4 if self.dtype == torch.float32 else 2)
+        if self.device.type == "cuda" and self.num_kv_heads > 65535:
+            raise ValueError("KV head count exceeds CUDA append grid")
+        self.softmax_scale = positive_scale(
             softmax_scale
             if softmax_scale is not None
             else 1.0 / math.sqrt(float(self.head_dim))
@@ -131,11 +143,16 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             self.policy.attention_backend,
             allow_reference=allow_reference,
             prefill_provider_name=prefill_backend,
+            dense_decode_bytes=dense_decode_bytes,
         )
         self._provider_admission = validate_runtime_provider(self, allow_reference=allow_reference)
+        self._writer_to_close = (self.kv_kernel_backend
+                                 if hasattr(self._provider_admission, "verify_runtime_writer") else None)
         validate_page_capacity = getattr(self._provider_admission, "validate_page_capacity", None)
         if validate_page_capacity is not None:
             validate_page_capacity(self.page_count, reserved_free_pages)
+        # Provider-specific checks retain their stricter ABI and error type.
+        reserved_free_pages = page_reserve(reserved_free_pages, self.page_count)
         self._initialize_active_tier_state()
         self._logical_page_bytes = self._kv_logical_page_bytes()
         if self.policy.storage == KVStoragePolicy.GPU_CPU:
@@ -172,12 +189,7 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
                     ),
                     recent_pages=min(
                         self.policy.page_budget or self.page_count,
-                        int(
-                            math.ceil(
-                                self.policy.recent_window
-                                / float(self.page_size)
-                            )
-                        ),
+                        pages_for_tokens(self.policy.recent_window, self.page_size),
                     ),
                 ),
                 mode=("full" if self.policy.page_budget == 0 else "budget"),
@@ -276,11 +288,12 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             if self.active_tier_enabled:
                 self._tier_abort_append(state)
             return self.ownership.abort_append(state)
-    def append(self, requests, layer, key, value, query_lengths):
+    def append(self, requests, layer, key, value, query_lengths, *, _rotary=None):
         with self._lock:
             self._check_open()
             return self.execution.append(
-                self.request_table.owned_batch(requests), layer, key, value, query_lengths
+                self.request_table.owned_batch(requests), layer, key, value, query_lengths,
+                **({"_rotary": _rotary} if _rotary is not None else {}),
             )
 
     def commit(self, state):
@@ -490,6 +503,16 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         with self._lock:
             self._check_open()
             self._metrics.enable_attention_route_events(sink)
+    def detach_attention_route_events(self, sink):
+        """End a bounded diagnostic after all requests and completion events drain."""
+        with self._lock:
+            self._check_open()
+            if (sink is None or self._metrics._route_event_sink is not sink
+                    or self._metrics.pending_attention_fence_ids() or self._metrics._route_event_ids
+                    or self.request_table or self.page_pool.allocated_pages):
+                raise RuntimeError("live Attention work or mismatched route observer")
+            self._metrics._route_event_sink = None
+
     def enable_migration_trace(self, trace):
         """Attach an optional host-only trace before Attention and migrations."""
         with self._lock:
@@ -535,6 +558,8 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
                 self.prefix_cache.close()
                 if self.active_tier_enabled:
                     self.active_tier.close()
+                if self._writer_to_close is not None:
+                    self._writer_to_close.close_current_modules(self.device)
                 self.ownership.close()
                 close_stores(self.store, self.cpu_store)
                 self._closed = True

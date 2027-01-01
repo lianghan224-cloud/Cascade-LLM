@@ -13,7 +13,7 @@ def fixtures():
         for mode,n in (("diagnostic",1),("timing",3)):
             for i in range(n):
                 duration=1.0 if arm=="sequential" else .8
-                row={"sample_id":"a","request_id":12,"token_ids":[0,3],"status":"finished","error":None,
+                row={"sample_id":"a","request_id":12,"server_request_id":12,"handler_interval":[1,2],"token_ids":[0,3],"status":"finished","error":None,
                      "start":1.0,"end":1.+duration,"token_delivered":[1.2,1.4],"ttft":.2,"tpot":.2,"queue_seconds":.1}
                 trial={"requests":[row],"wall_seconds":duration,"offered_concurrency":1,"observed_http_concurrency":1,
                   "service_cleanup_errors":[],"ticks":[],"routes":[],"resources":{"whole_card_sampled_peak_bytes":None}}

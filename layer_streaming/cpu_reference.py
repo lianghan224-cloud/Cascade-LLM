@@ -5,6 +5,13 @@ from safetensors import safe_open
 from transformers import AutoModelForCausalLM
 
 from .adapter import ExecutionPolicy, adapter_for_config
+from .vocab import ordered_vocab_topk
+
+
+def _select(logits, top_k):
+    if not torch.isfinite(logits).all():
+        raise ValueError("nonfinite CPU reference logits")
+    return ordered_vocab_topk(logits, top_k)
 
 
 def run_cpu_reference(checkpoint, config, tokenizer, prompt, *, max_new_tokens,
@@ -47,7 +54,7 @@ def run_cpu_reference(checkpoint, config, tokenizer, prompt, *, max_new_tokens,
                 output = model(input_ids=input_ids, past_key_values=cache,
                                use_cache=True)
                 logits = output.logits[:, -1].float()
-                values, indices = torch.topk(logits, top_k, dim=-1)
+                values, indices = _select(logits, top_k)
                 token = int(indices[0, 0])
                 generated.append(token)
                 topk.append({"indices": indices[0].tolist(),
@@ -73,6 +80,7 @@ def _run_qwen3_cpu_reference(checkpoint, config, tokenizer, prompt, input_ids,
     """Use Cascade's Qwen3 executor while older Transformers lacks AutoModel."""
     from .checkpoint import CheckpointManifest
     from .qwen3 import Qwen3DecodeExecutor
+    from .kv_policy import KVDataType, KVPolicy
 
     if plan.host_arena_bytes > 128 * 1024 * 1024:
         raise ValueError("Qwen3 CPU reference is limited to 128 MiB tiny fixtures")
@@ -91,17 +99,22 @@ def _run_qwen3_cpu_reference(checkpoint, config, tokenizer, prompt, input_ids,
             weights[name] = weights[spec.alias_of]
     generated = []
     topk = []
+    # This tiny CPU reference follows the BF16 SDPA equation used by the
+    # companion HF reference. The two-pass paged reduction is a distinct
+    # diagnostic path, even when the cache stores the same BF16 operands.
+    kv_policy = KVPolicy(dtype=KVDataType.BF16, page_size=16,
+                         attention_backend="legacy_gather_sdpa_reference")
     with Qwen3DecodeExecutor(
         config, weights, top_k=top_k,
         max_cache_length=input_ids.shape[1] + max_new_tokens,
-        allow_kv_reference=True,
+        allow_kv_reference=True, kv_policy=kv_policy, kv_block_size=kv_policy.page_size,
     ) as executor, torch.inference_mode():
         for _ in range(max_new_tokens):
             state = executor.begin(input_ids)
             for unit in plan.units:
                 state = executor(unit, weights, state)
             logits = executor.finish(state).logits[:, -1].float()
-            values, indices = torch.topk(logits, top_k, dim=-1)
+            values, indices = _select(logits, top_k)
             token = int(indices[0, 0])
             generated.append(token)
             topk.append({"indices": indices[0].tolist(),
@@ -109,6 +122,7 @@ def _run_qwen3_cpu_reference(checkpoint, config, tokenizer, prompt, input_ids,
             input_ids = torch.tensor([[token]], dtype=torch.long)
     return {
         "backend": "cpu_reference_cascade",
+        "attention_backend": kv_policy.attention_backend,
         "model_type": "qwen3",
         "prompt": prompt,
         "generated_token_ids": generated,

@@ -76,6 +76,11 @@ class Int8PerChannelQuantizerPlugin:
                     )
                 )
                 return 0
+            if output_path.exists():
+                # Never overwrite an existing large cache or a concurrent conversion.
+                print(json.dumps({"cache_hit": False, "cache_key": cache_key,
+                                  "output": str(output_path), "error": "incomplete or stale cache"}))
+                return 2
             argv.extend(("--output", str(output_path)))
             output = str(output_path)
         result = run_tool("quantize_llama_checkpoint.py", argv)

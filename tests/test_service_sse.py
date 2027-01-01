@@ -1,8 +1,7 @@
 import unittest
 import json
 from http.client import HTTPConnection
-from threading import Thread
-from time import monotonic, sleep
+from threading import Event, Thread, current_thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -25,6 +24,53 @@ class SSEServiceTest(unittest.TestCase):
 
     def test_token_stream_and_disconnect_cancel(self):
         service, kv = self.service()
+        self.addCleanup(service.close)
+        self._stream_and_disconnect(service, kv)
+
+    def test_fast_second_submit_cancels_and_joins_first_worker(self):
+        # Let the original background pump do its next step before submit
+        # returns. Wait outside the service lock, including on failure.
+        for iteration in range(2):
+            with self.subTest(iteration=iteration):
+                service, kv = self.service()
+                pump, submit = service.pump, service.submit
+                ready, served, detached = Event(), Event(), Event()
+                steps = []
+                timeouts = []
+
+                def gated_pump():
+                    steps.append(current_thread())
+                    result = pump()
+                    if len(steps) == 2 and not ready.wait(5):
+                        timeouts.append("handover")
+                    if len(steps) == 3:
+                        served.set()
+                        if not detached.wait(5):
+                            timeouts.append("disconnect")
+                    return result
+
+                def immediate_submit(request_id, *args, **kwargs):
+                    result = submit(request_id, *args, **kwargs)
+                    if request_id == 2:
+                        ready.set()
+                        self.assertTrue(served.wait(5), "worker missed second submit")
+                    return result
+
+                try:
+                    with patch.object(service, "pump", gated_pump), patch.object(service, "submit", immediate_submit):
+                        self._stream_and_disconnect(service, kv)
+                finally:
+                    ready.set()
+                    detached.set()
+                    service.close()
+                self.assertEqual(timeouts, [])
+                self.assertEqual(len(steps), 3)
+                self.assertEqual(len(set(steps)), 1)
+                self.assertFalse(steps[0].is_alive())
+                self.assertIn((2, "cancelled"), service.scheduler.recent)
+                self.assertFalse(service.cleanup_errors)
+
+    def _stream_and_disconnect(self, service, kv):
         service.submit(1, [1], sampling=SamplingConfig(top_k=1, max_new_tokens=2))
 
         def work(executor, runtime, request_ids, tokens, positions):
@@ -42,8 +88,9 @@ class SSEServiceTest(unittest.TestCase):
         self.assertEqual(kv.released, [1])
         self.assertEqual(service.streams, {})
 
-        service.submit(2, [2], sampling=SamplingConfig(top_k=1, max_new_tokens=20))
         with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+            # The first stream can leave a live pump waiting for this submission.
+            service.submit(2, [2], sampling=SamplingConfig(top_k=1, max_new_tokens=20))
             stream = service.stream(2)
             self.assertIn(b"event: token", next(stream))
             stream.close()
@@ -51,6 +98,8 @@ class SSEServiceTest(unittest.TestCase):
         self.assertIn(next(status for rid, status in service.scheduler.recent if rid == 2),
                       {"cancelled", "finished"})
         self.assertEqual(kv.released, [1, 2])
+        self.assertEqual(service.streams, {})
+        self.assertEqual(service.scheduler.requests, {})
 
     def test_terminal_chat_and_offline_batch_share_scheduler(self):
         class TinyTokenizer:
@@ -233,13 +282,20 @@ class SSEServiceTest(unittest.TestCase):
             return {request_id: (torch.tensor([2.0, 1.0]), torch.tensor([5, 2]))
                     for request_id in request_ids}
 
+        completed, pump = Event(), service.pump
+
+        def observe_completion():
+            result = pump()
+            if {1, 2} <= service.completed:
+                completed.set()
+            return result
+
         try:
-            with patch.object(batch_scheduler, "run_batch_work_item", side_effect=work):
+            with (patch.object(batch_scheduler, "run_batch_work_item", side_effect=work),
+                  patch.object(service, "pump", observe_completion)):
                 slow = service.events(1)
                 next(slow)
-                deadline = monotonic() + 2
-                while not {1, 2} <= service.completed and monotonic() < deadline:
-                    sleep(0.01)
+                self.assertTrue(completed.wait(2))
                 self.assertTrue({1, 2} <= service.completed)
                 self.assertLessEqual(service.streams[1].qsize(), 2)
                 self.assertEqual(list(service.events(2))[-1][0], "done")

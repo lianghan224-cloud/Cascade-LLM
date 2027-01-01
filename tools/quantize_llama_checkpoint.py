@@ -68,7 +68,8 @@ def load_index(checkpoint):
     index_path = checkpoint / "model.safetensors.index.json"
     if index_path.is_file():
         index = json.loads(index_path.read_text(encoding="utf-8"))
-        return index, sorted(set(index["weight_map"].values()))
+        from layer_streaming.quantization_cache import indexed_shards
+        return index, indexed_shards(index)
     single = checkpoint / "model.safetensors"
     if not single.is_file():
         raise FileNotFoundError("checkpoint has no safetensors weights")
@@ -85,6 +86,7 @@ def copy_metadata(source, target):
         "model.safetensors.index.json",
         "quantization.json",
         "quantization_report.json",
+        "manifest.json",
     }
     for path in source.iterdir():
         if not path.is_file() or path.name in ignored:
@@ -117,6 +119,7 @@ def main():
         for shard_index, shard_name in enumerate(shard_names, 1):
             source_path = source_root / shard_name
             target_path = output_root / shard_name
+            target_path.parent.mkdir(parents=True, exist_ok=True)
             tensors = {}
             with safe_open(
                 str(source_path), framework="pt", device="cpu"

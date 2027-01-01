@@ -4,11 +4,12 @@ Caller owns KV pages, producer fences and completion. The provider never
 interprets an ATen return as completion, retries a step or selects another op.
 """
 import math
-from dataclasses import dataclass, KW_ONLY, replace
+from dataclasses import dataclass, field, KW_ONLY, replace
 from functools import partial
-from typing import ClassVar
+from types import MappingProxyType
 import torch
 from ...attention_target import AttentionTarget
+from ...batch_schedule import BatchExecution
 from ...kv.errors import KVUnsupportedError
 from ...kv_policy import KVAccuracy, KVDataType, KVReusePolicy, KVSelectionPolicy, KVStoragePolicy
 from .abi import PagedAttentionInput, PagedAttentionOutput
@@ -16,12 +17,43 @@ from .native_flash_sdpa import NativeFlashSDPAProfile, NativeFlashSDPADecodeBack
 from . import native_varlen_abi as abi
 from .native_varlen_pack import (IDX64, SEQ32, pack_torch_operands, prepare_lookup_torch,
     validate_packing_shape, workspace_requirement, _check_buffers)
-from .reference import GatherSDPAPrefillBackend
-from .workspace import PagedWorkspaceShape
+from .reference import GatherSDPAPrefillBackend, SDPA_OP, SDPA_TICK
 
 NAME = "native_flash_sdpa_decode_varlen_research"
 TICK = "native_packed_varlen"
 LAYOUT = "repeat_kv_packed_varlen"
+SDPA = "native_practical_sdpa"
+SDPA_LAYOUT = "per_request_dense_gqa"
+
+
+@dataclass(frozen=True)
+class _DecodeProfile:
+    layout: str
+    requestwise: bool
+    compact_output: bool
+
+
+# Trusted in-tree registrations only. A new registration does not inherit
+# another provider's qualification or make it part of the default registry.
+DECODE_PROFILES = MappingProxyType({
+    NAME: _DecodeProfile(LAYOUT, requestwise=False, compact_output=False),
+    SDPA: _DecodeProfile(SDPA_LAYOUT, requestwise=True, compact_output=True),
+})
+
+
+def _validate_shared_shape(n, context, geometry, page_size):
+    # Host ABI uses int32 positions, lengths and block-table indptr. The CUDA
+    # writer uses grid.y for KV heads and a single thread group per head.
+    if (type(n) is not int or not 1 <= n < SEQ32
+            or type(context) is not int or not 2 <= context <= SEQ32
+            or type(page_size) is not int or not 1 <= page_size <= SEQ32
+            or n * ((context + page_size - 1) // page_size) > SEQ32
+            or type(geometry) is not tuple or len(geometry) != 3
+            or any(type(x) is not int or not 1 <= x <= SEQ32 for x in geometry)):
+        raise ValueError("invalid Native dimensions or paged metadata index overflow")
+    heads, kv_heads, dim = geometry
+    if heads % kv_heads or kv_heads > 65535 or dim > 256:
+        raise ValueError("unsupported Native head grouping or KV writer geometry")
 
 
 @dataclass(frozen=True)
@@ -38,7 +70,19 @@ class NativeVarlenResearchPlan:
     # None retains the frozen singleton/full-Prefill service exactly. An integer
     # explicitly opts into a group/chunk ABI with a total query-token bound.
     max_prefill_batch_tokens: int | None = None
-    provider: ClassVar[str] = NAME
+    provider: str = NAME
+    attention_mode: str = "requestwise"
+    nested_decode: bool = False
+    lower_right_prefill: bool = False
+    requestwise_suffix_flash: bool = False
+    execution: BatchExecution = field(init=False)
+    _profile: _DecodeProfile = field(init=False, repr=False)
+
+    @property
+    def layout(self):
+        if self.attention_mode == "bucketed_sdpa":
+            return "bucketed_dense_gqa"
+        return self._profile.layout
 
     @property
     def prefill_workloads(self):
@@ -50,8 +94,25 @@ class NativeVarlenResearchPlan:
                 or type(self.device_index) is not int or self.device_index < 0
                 or type(self.workspace_bytes) is not int or not 0 < self.workspace_bytes <= IDX64):
             raise ValueError("missing exact CUDA target and bounded workspace")
+        if type(self.provider) is not str or self.provider not in DECODE_PROFILES:
+            raise ValueError("unsupported Native attention profile")
+        if (type(self.attention_mode) is not str or self.attention_mode not in ("requestwise", "bucketed_sdpa")
+                or (self.attention_mode == "bucketed_sdpa" and self.provider != SDPA)):
+            raise ValueError("bucketed_sdpa requires the explicit Native practical SDPA profile")
+        if type(self.nested_decode) is not bool or (self.nested_decode and self.attention_mode != "bucketed_sdpa"):
+            raise ValueError("nested Decode requires the explicit bucketed SDPA profile")
+        profile = DECODE_PROFILES[self.provider]
+        object.__setattr__(self, "_profile", profile)
         n,s = self.max_batch_requests,self.max_visible_length
-        validate_packing_shape(n,s,self.geometry,self.page_size)
+        _validate_shared_shape(n, s, self.geometry, self.page_size)
+        if type(self.lower_right_prefill) is not bool or (self.lower_right_prefill and (
+                self.attention_mode != "bucketed_sdpa" or self.geometry[-1] % 8
+                or self.max_prefill_batch_tokens is None)):
+            raise ValueError("lower-right Prefill requires chunked bucketed SDPA and aligned Flash heads")
+        if type(self.requestwise_suffix_flash) is not bool or (self.requestwise_suffix_flash and (
+                self.provider != SDPA or self.attention_mode != "requestwise" or self.target.sm != "sm89"
+                or self.geometry[-1] % 8 or self.geometry[0] > 65535 or self.max_prefill_batch_tokens is None)):
+            raise ValueError("requestwise suffix Flash requires chunked practical SDPA and aligned sm89 heads")
         if self.max_prefill_tokens is not None and (
                 type(self.max_prefill_tokens) is not int or not 1 <= self.max_prefill_tokens <= s):
             raise ValueError("full-prefill bound must fit visible context")
@@ -59,9 +120,48 @@ class NativeVarlenResearchPlan:
                 type(self.max_prefill_batch_tokens) is not int or
                 not max(self.max_prefill_tokens or s,n)<=self.max_prefill_batch_tokens<=n*(self.max_prefill_tokens or s)):
             raise ValueError("invalid aggregate ragged Prefill token budget")
-        if (n*s > SEQ32 or n*s*self.geometry[0]*self.geometry[2] > SEQ32
-                or workspace_requirement((s,),self.geometry,self.page_size,replicas=n) > self.workspace_bytes):
-            raise ValueError("worst admitted varlen tick exceeds index or workspace budget")
+        full = self.max_prefill_tokens or s
+        ragged = self.max_prefill_batch_tokens is not None
+        total = self.max_prefill_batch_tokens if ragged else full
+        if total > SEQ32:
+            raise ValueError("Prefill query indptr overflows int32")
+        gather = GatherSDPAPrefillBackend()
+        bucketed = self.attention_mode == "bucketed_sdpa"
+        if bucketed:
+            from .bucketed_kv import bucketed_workspace
+            if self.geometry[-1] % 8 or self.geometry[0] > 65535:
+                raise ValueError("bucketed CUDA SDPA requires aligned heads and bounded grid")
+            decode = bucketed_workspace(n, s, 1, n, *self.geometry, 2, self.page_size,
+                                        nested_decode=self.nested_decode)
+            if decode > self.workspace_bytes:
+                raise ValueError("worst admitted bucketed SDPA Decode exceeds workspace budget")
+        elif profile.requestwise:
+            # No cu_seqlens or packed KV tensor across requests on this route.
+            decode = gather.estimate_ragged_prefill_bound(n, s, 1, n, *self.geometry, 2)
+            if decode > self.workspace_bytes:
+                raise ValueError("worst admitted SDPA Decode exceeds workspace budget")
+        else:
+            validate_packing_shape(n, s, self.geometry, self.page_size)
+            decode = workspace_requirement((s,), self.geometry, self.page_size, replicas=n)
+            if n*s > SEQ32 or n*s*self.geometry[0]*self.geometry[2] > SEQ32 or decode > self.workspace_bytes:
+                raise ValueError("worst admitted varlen tick exceeds index or workspace budget")
+        # A singleton full prompt cannot have a cached prefix. A chunk can
+        # attend to the entire context even when its own query is very short.
+        owners = n if ragged else 1
+        if bucketed:
+            prefill = bucketed_workspace(owners, s if ragged else full, full, total,
+                                         *self.geometry, 2, self.page_size)
+        else:
+            prefill = gather.estimate_ragged_prefill_bound(
+                owners, s if ragged else full, full, total, *self.geometry, 2)
+        object.__setattr__(self, "execution", BatchExecution(
+            compact_output=profile.compact_output, requestwise_decode=profile.requestwise and not bucketed,
+            attention_mode=self.attention_mode, nested_decode=self.nested_decode,
+            lower_right_prefill=self.lower_right_prefill,
+            requestwise_suffix_flash=self.requestwise_suffix_flash,
+            max_prefill_requests=owners, max_decode_requests=n,
+            prefill_required_bytes=prefill, decode_required_bytes=decode,
+            decode_reserved_bytes=self.workspace_bytes))
 
     def check_ordinal(self, device):
         device=torch.device(device)
@@ -77,30 +177,34 @@ class NativeVarlenResearchPlan:
         from .dispatcher import PagedAttentionRegistry
         from ...kv.kernel_backend import TorchPagedKVKernelBackend
         from ...providers.base import PagedProviderBundle
-        from ...providers.generic_cuda.paged_attention import GenericCUDAPagedKVKernelBackend
+        from ...kv.cuda_writer import NativeCUDAKVWriter, writer_identity
         r=PagedAttentionRegistry()
         pre=GatherSDPAPrefillBackend()
         if self.max_prefill_batch_tokens is not None:
             # Only this private registry gets the suffix ABI after exact
             # prefix, absolute positions and frozen workspace validation.
             pre.workload_kinds=self.prefill_workloads
-        kv=GenericCUDAPagedKVKernelBackend()
+        kv=NativeCUDAKVWriter(self.device_index, self.target.sm)
         for cap in (pre.capability(),kv.capability()):
             if (self.target.sm not in cap.architectures or self.page_size not in cap.page_sizes
                     or "bf16" not in cap.dtypes or (cap.head_dims and self.geometry[-1] not in cap.head_dims)):
                 raise ValueError("Prefill or KV writer cannot serve research plan")
         node=NativeVarlenResearchBackend(self,pre)
         r.register(PagedProviderBundle(PREFILL,pre,TorchPagedKVKernelBackend()))
-        r.register(PagedProviderBundle(NAME,node,kv))
-        r._native_batch_research_identity=(r,self,r.get(NAME),r.get(PREFILL))
+        r.register(PagedProviderBundle(self.provider,node,kv))
+        r._native_batch_research_identity=(r,self,r.get(self.provider),r.get(PREFILL),
+            (kv,kv._modules,writer_identity(self.target.sm)))
         return r
 
     def verify_registry(self, registry, decode, prefill):
         stamp=getattr(registry,"_native_batch_research_identity",())
-        if (decode!=NAME or prefill!=PREFILL or len(stamp)!=4
+        if (DECODE_PROFILES.get(self.provider) is not self._profile
+                or decode!=self.provider or prefill!=PREFILL or len(stamp)!=5
                 or stamp[0] is not registry or stamp[1] is not self
-                or stamp[2] is not registry.get(NAME) or stamp[3] is not registry.get(PREFILL)):
+                or stamp[2] is not registry.get(self.provider) or stamp[3] is not registry.get(PREFILL)):
             raise ValueError("varlen research registry/plan changed")
+        from ...kv.cuda_writer import verify_writer
+        verify_writer(stamp[2].kv_kernel_backend,stamp[4],self.device_index,self.target.sm)
         if (type(stamp[3].attention_backend) is not GatherSDPAPrefillBackend or
                 (self.max_prefill_batch_tokens is not None and stamp[3].attention_backend.workload_kinds!=self.prefill_workloads)):
             raise ValueError("bound Gather Prefill phase contract drifted")
@@ -111,7 +215,7 @@ class NativeVarlenResearchPlan:
 
     def resolve_service(self, registry):
         from ...batch_service_plan import resolve_phased_batch_service
-        return resolve_phased_batch_service(registry,decode=NAME,prefill=PREFILL,research_plan=self)
+        return resolve_phased_batch_service(registry,decode=self.provider,prefill=PREFILL,research_plan=self)
 
 
 @dataclass(frozen=True)
@@ -119,15 +223,25 @@ class _Scope:
     owner: object
     plan: NativeVarlenResearchPlan
     profile: NativeFlashSDPAProfile
-    prefill_bytes: int
+    execution: BatchExecution
 
     def checked(self,node):
         if (node is not self.owner or type(node) is not NativeVarlenResearchBackend
                 or node._research_scope is not self or node.plan is not self.plan
-                or node.admission_profile is not self.profile or node.name!=NAME or node.geometry!=self.plan.geometry
+                or node.admission_profile is not self.profile or node.name!=self.plan.provider or node.geometry!=self.plan.geometry
                 or node._experimental_target is not None or node.workspace_bytes!=self.plan.workspace_bytes
                 or node.max_visible_length!=self.plan.max_visible_length or node.max_request_length!=self.plan.max_visible_length
-                or node.operand_layout!=LAYOUT or node.prefill_workspace_bytes!=self.prefill_bytes
+                or DECODE_PROFILES.get(self.plan.provider) is not self.plan._profile
+                or self.execution is not self.plan.execution
+                or self.execution.attention_mode != self.plan.attention_mode
+                or self.execution.nested_decode is not self.plan.nested_decode
+                or self.execution.lower_right_prefill is not self.plan.lower_right_prefill
+                or self.execution.requestwise_suffix_flash is not self.plan.requestwise_suffix_flash
+                or self.execution.requestwise_decode != (self.plan._profile.requestwise
+                                                        and self.plan.attention_mode == "requestwise")
+                or node.operand_layout!=self.plan.layout
+                or self.profile.operand_layout != self.plan.layout
+                or node.prefill_workspace_bytes!=self.execution.prefill_required_bytes
                 or node.max_full_prefill!=(self.plan.max_prefill_tokens or self.plan.max_visible_length)
                 or node.decode_widths!=range(1,self.plan.max_batch_requests+1)):
             raise KVUnsupportedError("Native varlen instance no longer matches sealed research plan")
@@ -142,21 +256,19 @@ class NativeVarlenResearchBackend(NativeFlashSDPADecodeBackend):
         if type(plan) is not NativeVarlenResearchPlan or type(prefill) is not GatherSDPAPrefillBackend:
             raise ValueError("requires explicit NativeVarlenResearchPlan and exact Gather Prefill")
         self.plan=plan
+        self.name=plan.provider
         self._experimental_target=None
         self.geometry=plan.geometry
         self.max_request_length=self.max_visible_length=plan.max_visible_length
         self.workspace_bytes=plan.workspace_bytes
         self.max_full_prefill=plan.max_prefill_tokens or self.max_visible_length
         self.decode_widths=range(1,plan.max_batch_requests+1)
-        self.operand_layout=LAYOUT
-        self.admission_profile=NativeFlashSDPAProfile(NAME,self.geometry,self.max_visible_length,
-            self.max_request_length,self.workspace_bytes,LAYOUT,page_size=plan.page_size,
+        self.operand_layout=plan.layout
+        self.admission_profile=NativeFlashSDPAProfile(self.name,self.geometry,self.max_visible_length,
+            self.max_request_length,self.workspace_bytes,plan.layout,page_size=plan.page_size,
             architecture=plan.target.sm,prefill_workloads=plan.prefill_workloads)
-        shape=PagedWorkspaceShape(1,self.max_full_prefill,*self.geometry,plan.page_size,"bf16",2)
-        self.prefill_workspace_bytes=(prefill.estimate_workspace_shape(shape).bytes if plan.max_prefill_batch_tokens is None
-            else prefill.estimate_ragged_prefill_bound(plan.max_batch_requests,plan.max_visible_length,
-                    self.max_full_prefill,plan.max_prefill_batch_tokens,*self.geometry,2))
-        self._research_scope=_Scope(self,plan,self.admission_profile,self.prefill_workspace_bytes)
+        self.prefill_workspace_bytes=plan.execution.prefill_required_bytes
+        self._research_scope=_Scope(self,plan,self.admission_profile,plan.execution)
 
     def _bound_target(self):
         if type(self._research_scope) is not _Scope:
@@ -170,14 +282,34 @@ class NativeVarlenResearchBackend(NativeFlashSDPADecodeBackend):
 
     def validate_profile(self,policy,prefill,device,geometry,allow_reference=False):
         self._bound_target()
-        self._check(policy.attention_backend==NAME and prefill==PREFILL and not allow_reference
+        self._check(policy.attention_backend==self.name and prefill==PREFILL and not allow_reference
                     and policy.storage==KVStoragePolicy.GPU and policy.accuracy==KVAccuracy.EXACT
                     and policy.selection==KVSelectionPolicy.DENSE and policy.reuse==KVReusePolicy.REQUEST_ONLY
                     and policy.dtype==KVDataType("bf16") and not policy.experimental_dense_decode
                     and policy.page_size==self.plan.page_size and tuple(geometry)==self.geometry,
                     "requires bound exact dense GPU BF16 policy, geometry and configured Gather Prefill")
         self.plan.check_device(device)
+        if self.plan._profile.requestwise:
+            if self.plan.lower_right_prefill or self.plan.requestwise_suffix_flash:
+                from .bucketed_sdpa import check_lower_right_flash
+                check_lower_right_flash()
+            if self.plan.nested_decode:
+                from .native_flash_sdpa import native_flash_op
+                self._check(callable(getattr(getattr(torch, "nested", None), "as_nested_tensor", None)),
+                            "nested SDPA constructor unavailable")
+                native_flash_op()  # Check pinned Flash ABI without submitting work.
+            return torch.nn.functional.scaled_dot_product_attention
         return abi.native_varlen_flash_op()
+
+    def verify_runtime_writer(self, runtime):
+        self.plan.verify_registry(runtime.registry, self.name, runtime.dispatcher.prefill_provider_name)
+        if (runtime.dispatcher.bundle is not runtime.registry.get(self.name)
+                or runtime.attention_backend is not self):
+            raise ValueError("Native KV writer bundle changed")
+
+    def validate_runtime(self, runtime, allow_reference):
+        self.verify_runtime_writer(runtime)
+        super().validate_runtime(runtime, allow_reference)
 
     def admit_append(self,requests,query_lengths):
         self._bound_target()
@@ -241,6 +373,11 @@ class NativeVarlenResearchBackend(NativeFlashSDPADecodeBackend):
                              request.key_pool_view.shape[0])
 
     def decode_route(self,request):
+        if self.plan.attention_mode == "bucketed_sdpa":
+            from .bucketed_sdpa import BUCKETED_TICK
+            return BUCKETED_TICK, SDPA_OP
+        if self.plan.execution.requestwise_decode:
+            return SDPA_TICK, SDPA_OP
         return TICK,abi.VARLEN_OP
 
     def prepare_decode(self,request):
@@ -248,11 +385,23 @@ class NativeVarlenResearchBackend(NativeFlashSDPADecodeBackend):
         self.admit_stream(request.query.device)
         self.admit_attention(request.batch_view,request.query,request.query.device,
                              request.causal,request.return_logsumexp,"decode",request.key_pool_view.shape[0])
+        if self.plan._profile.requestwise:
+            gather = GatherSDPAPrefillBackend()
+            execute = gather.prepare_budgeted_dense(request, self.workspace_bytes, phase="decode",
+                                                     execution=self.plan.execution)
+            return partial(self._run_sdpa, execute)
         op=abi.native_varlen_flash_op()
         lookup=prepare_lookup_torch(request,expected_device=request.query.device,host_abi_type=PagedAttentionInput,
                                     rows=request.batch_view.batch_size,max_visible=self.max_visible_length,
                                     geometry=self.geometry,page_size=self.plan.page_size,workspace_bytes=self.workspace_bytes)
         return partial(self._run,request,lookup,op)
+
+    def _run_sdpa(self, execute):
+        result = execute()
+        metrics = dict(result.provider_metrics, provider=self.name,
+                       actual_attention_provider=self.name, phase="decode",
+                       native_operand_layout=self.operand_layout)
+        return PagedAttentionOutput(result.output, None, metrics)
 
     def _run(self,request,lookup,op):
         (q,k,v,cuq,cuk,mq,mk),metrics=pack_torch_operands(request,lookup)
@@ -260,7 +409,9 @@ class NativeVarlenResearchBackend(NativeFlashSDPADecodeBackend):
         out,*_=op(q,k,v,cuq,cuk,mq,mk,0.0,False,False,scale=request.softmax_scale)
         self._check(out.shape==q.shape and out.dtype==q.dtype and out.device==q.device and out.is_contiguous(),
                     "unexpected varlen result")
-        return PagedAttentionOutput(out,None,dict(metrics,provider=NAME,actual_attention_provider=NAME,
+        self._check((q.shape[0], 1) == self.plan.execution.operator_shape("decode", request.batch_view.batch_size),
+                    "packed Decode call differs from phase plan")
+        return PagedAttentionOutput(out,None,dict(metrics,provider=self.name,actual_attention_provider=self.name,
             phase="decode",native_op=abi.VARLEN_OP,native_tick=TICK,attention_operator_calls=1,
             attention_batch_size=q.shape[0],native_operand_layout=LAYOUT,full_score_matrix=False,
             workspace_bytes=self.workspace_bytes,workspace_estimate_bytes=workspace_requirement(

@@ -5,6 +5,9 @@
 | Purpose | Entry | Status |
 | --- | --- | --- |
 | Current capabilities | [Status](STATUS.md) | Current verified scope and qualification state. |
+| T08 integration | [Local commands](T08_R7_ENTRY.zh-CN.md), [deployment](T08_R77_DEPLOY.zh-CN.md), [quality checks](T08_R75_QUALITY.zh-CN.md) | Candidate for a single-card study. Real 8B results pending. |
+| Native candidate | [Model support](model-compatibility.md), [generation](generation-semantics.md), [CPU verification](native-cpu-verification.md), [single GPU](../deployment/native-practical.md) | Separate CLI, manifest and service eligibility. GPU qualification is per version, device and workload. |
+| Release evidence | [Soak](maturity-soak.md), [paired HTTP trials](maturity-d3.md), [over-VRAM reference](maturity-oversize-hf.md) | A CPU run cannot qualify a GPU. |
 | Continuous batching | [Experimental profiles](CONTINUOUS_BATCHING.md) | Unified scheduler, bounded opt-in profiles. |
 | Numerical gates | [Numerical accuracy](NUMERICAL_ACCURACY.md) | Frozen comparisons and known limitations. |
 | Public CLI | `cascade` (`run`, `chat`, `validate`, `benchmark`, `serve`) | Dispatches to maintained tools in `tools/`; see `cascade --help`. `serve` is experimental. |

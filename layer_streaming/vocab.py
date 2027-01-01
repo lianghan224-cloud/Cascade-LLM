@@ -8,6 +8,25 @@ from .providers.generic_cuda import deterministic_lm_head
 from .weight_store import WeightStoreMode
 
 
+def ordered_vocab_topk(values, top_k):
+    """First index wins a tie. Greedy selection needs just one reduction."""
+    if top_k == 1:
+        return torch.max(values, dim=-1, keepdim=True)
+    return deterministic_topk(values, top_k)
+
+
+def merge_ordered_tiles(values, indices, tile_values, tile_indices, top_k):
+    """Merge stable top-k results from successive increasing vocabulary ranges."""
+    if values is None:
+        return tile_values, tile_indices
+    # Each list already orders ties by token ID and every prior ID is smaller
+    # than every incoming ID, so a second sort on indices is redundant.
+    candidates = torch.cat((values, tile_values), dim=-1)
+    ids = torch.cat((indices, tile_indices), dim=-1)
+    best, order = ordered_vocab_topk(candidates, min(top_k, candidates.size(-1)))
+    return best, torch.gather(ids, dim=-1, index=order)
+
+
 def deterministic_topk(values, top_k, indices=None):
     """Select top-k by value, breaking exact ties by lower token index."""
 
@@ -22,7 +41,7 @@ def deterministic_topk(values, top_k, indices=None):
         )[..., :top_k]
         return (
             torch.gather(values, dim=-1, index=positions),
-            positions,
+            positions.clone(memory_format=torch.contiguous_format),
         )
     if indices.shape != values.shape:
         raise ValueError("top-k values and indices must have the same shape")

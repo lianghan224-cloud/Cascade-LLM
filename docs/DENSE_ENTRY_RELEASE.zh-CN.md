@@ -6,7 +6,7 @@
 
 运营者准备 Linux x86_64、可执行的 Python 3.10、与该 Python 匹配的整套 wheels、带 SHA-256 的发布清单、自己的只读 safetensors/tokenizer 目录和一个新的可写实验目录。不要把 Git 检出目录加入 `PYTHONPATH`。本仓库**不分发模型权重**。小模型资格样例由本地随机数生成，没有下载。真权重使用前独立核查模型卡、许可证、修订及来源。源仓库目前未授予通用开源许可证；不能把本候选当成可公开再分发的已授权作品。第三方依赖保留各 distribution 的 LICENSE/NOTICE；本说明不代替逐项的分发授权审查。不要上传权重、个人路径、密钥、日志中的用户输入。
 
-`cpu_dense_reference`：CPU BF16 对照（single rank、全权重在主机；128 MiB 单 rank 测试上限）。不是 CUDA 数值或性能验收。\
+`cpu_dense_reference` 为单进程全权重 CPU BF16 对照。权重与 KV 默认上限 128 MiB。真实权重见[显式本机额度](native-cpu-verification.md#真实权重的-cpu-对照)。CPU 结果不能签收 CUDA。\
 `native_varlen_research`：显式 Native Decode + Gather Prefill、Dense、BF16、单卡、默认关闭。不支持的 Q/K/V 几何、GQA、RoPE、滑窗、dtype、上下文、页数、工作区等必须拒绝。不是 Generic CUDA 已修复、不是 Qwen4/MoE/任意新模型或各 SM 已上卡通过。量化、多机及多卡不在这个入口的范围。
 
 ## 安装与来源

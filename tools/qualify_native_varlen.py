@@ -70,7 +70,7 @@ def main(argv=None):
     a.output.mkdir(parents=True,exist_ok=False)
     h,stamp,stamps=freeze_checkpoint(ckpt,a.manifest,full=not a.plan_only)
     ident=checkpoint_identity(ckpt)
-    from layer_streaming.attention.paged.native_flash_sdpa_b2 import VARLEN_SCHEMA,native_varlen_flash_op
+    from layer_streaming.attention.paged.native_varlen_abi import VARLEN_SCHEMA,native_varlen_flash_op
     from layer_streaming.attention_target import AttentionTarget
     from layer_streaming.attention.paged.native_varlen_research import NativeVarlenResearchPlan
     from layer_streaming.model_config import load_local_model_config

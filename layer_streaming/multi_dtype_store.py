@@ -4,7 +4,9 @@ from dataclasses import dataclass
 from enum import Enum
 from concurrent.futures import Future, ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
+import sys
 import threading
 import time
 from typing import Dict
@@ -12,7 +14,7 @@ from typing import Dict
 import torch
 from safetensors import safe_open
 
-from .checkpoint import CheckpointManifest
+from .checkpoint import CheckpointManifest, _read_safetensors_header
 from .specs import DTYPE_BYTES
 
 
@@ -26,6 +28,51 @@ _TORCH_DTYPES = {
     "int32": torch.int32,
     "int64": torch.int64,
 }
+
+
+def _file_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _read_weight(handle, start, target):
+    """Fill existing host storage. A partial read never marks an arena ready."""
+    handle.seek(start)
+    with memoryview(target.view(-1).view(torch.uint8).numpy()).cast("B") as data:
+        cursor = 0
+        while cursor < len(data):
+            stop = min(cursor + (1 << 20), len(data))
+            count = handle.readinto(data[cursor:stop])
+            if not count:
+                raise ValueError("truncated checkpoint weight")
+            cursor += count
+
+
+def _load_shard(filename, identity, tensors, destinations):
+    # The safetensors parser still validates the format. Close its mapping
+    # before reading the actual payload into the arena, otherwise copying a
+    # large shard faults in both the file mapping and the whole destination.
+    headers = _read_safetensors_header(filename)
+    with safe_open(filename, framework="pt", device="cpu") as source:
+        if set(source.keys()) != set(headers):
+            raise ValueError("shard tensor keys changed while loading")
+        for name, target in destinations.items():
+            item = tensors[name]
+            if (headers.get(name) != dict(shape=item.shape, dtype=item.dtype, data_offsets=item.data_offsets)
+                    or not target.is_contiguous() or target.device.type != "cpu"
+                    or target.dtype != _TORCH_DTYPES[item.dtype]
+                    or tuple(target.shape) != item.shape or target.nbytes != item.nbytes):
+                raise ValueError("{} changed storage while loading".format(name))
+            if sys.byteorder != "little":
+                # Safetensors converts byte order on big-endian hosts.
+                target.copy_(source.get_tensor(name))
+    if sys.byteorder == "little":
+        with open(filename, "rb", buffering=0) as handle:
+            prefix = handle.read(8)
+            if len(prefix) != 8 or _file_identity(os.fstat(handle.fileno())) != identity:
+                raise ValueError("checkpoint changed while loading")
+            payload = 8 + int.from_bytes(prefix, "little")
+            for name, target in destinations.items():
+                _read_weight(handle, payload + tensors[name].data_offsets[0], target)
 
 
 class MultiDtypeStoreMode(str, Enum):
@@ -179,6 +226,7 @@ class MultiDtypeWeightStore:
         physical_to_logical={self.plan.source_name(key):key for key in self.plan.weights}
         aliases={w.name:w.alias_of for w in physical_specs if w.alias_of}
         manifest = CheckpointManifest.from_path(checkpoint, aliases=aliases)
+        identities = {path: _file_identity(os.stat(path)) for path in manifest.files if Path(path).is_file()}
         manifest.validate(physical_specs,
                           allow_extra=allow_extra).raise_for_error()
         by_file = {}
@@ -188,15 +236,10 @@ class MultiDtypeWeightStore:
                 by_file.setdefault(tensor_manifest.file, []).append(name)
         try:
             for filename, names in by_file.items():
-                with safe_open(filename, framework="pt", device="cpu") as source:
-                    for name in names:
-                        destination = self.view(physical_to_logical[name])
-                        value = source.get_tensor(name)
-                        if value.dtype != destination.dtype:
-                            raise ValueError(
-                                "{} changed dtype while loading".format(name)
-                            )
-                        destination.copy_(value)
+                targets = {name: self.view(physical_to_logical[name]) for name in names}
+                _load_shard(filename, identities[filename], manifest.tensors, targets)
+            if any(_file_identity(os.stat(path)) != identity for path, identity in identities.items()):
+                raise ValueError("checkpoint changed while loading")
         except BaseException:
             # Loaded bytes are not externally visible as a valid store.
             self.close()

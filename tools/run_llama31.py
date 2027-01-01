@@ -42,7 +42,7 @@ from layer_streaming.attention.paged.native_flash_sdpa import (  # noqa: E402
     NATIVE_FLASH_SDPA_MHA_DECODE,
 )
 from layer_streaming.config_cli import (  # noqa: E402
-    parse_cuda_device, parse_with_config, require_visible_cuda,
+    parse_cuda_device, parse_with_config, require_visible_cuda, resolve_kv_prefill_default,
 )
 from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.model_config import (  # noqa: E402
@@ -382,7 +382,7 @@ def parse_args(argv=None):
         default=0,
     )
     parser.add_argument("--output", type=Path)
-    args = parse_with_config(parser, argv)
+    args = resolve_kv_prefill_default(parse_with_config(parser, argv))
     if (args.kv_attention_backend == "flash2_paged_bf16"
             and args._option_sources["kv_prefill_backend"] in {"cli", "config"}):
         parser.error("flash2_paged_bf16 supplies both phases; omit --kv-prefill-backend")
@@ -464,6 +464,27 @@ def checkpoint_eos_ids(checkpoint, vocab_size):
     return tuple(dict.fromkeys(ids))
 
 
+def resolve_host_storage(policy, sources, arena_bytes, limit, *, respect_limit=True, embedding_bytes=0):
+    """Select a feasible staging strategy before binding resources.
+
+    The full arena is a lower bound on full_pinned. This decision does not
+    admit the candidate: the complete planner checks the selected plan.
+    Explicit store and chunk choices remain binding.
+    """
+    if (not respect_limit or sources.get("weight_store") != "default"
+            or policy.cpu_weight_mode != "full_pinned" or limit is None or arena_bytes + embedding_bytes <= limit):
+        return policy, None
+    # Use the same conservative tile ceiling as single-device serving.
+    chunk = policy.vocab_chunk_bytes
+    if sources.get("vocab_chunk_mib") == "default":
+        chunk = min(chunk, 4 * 1024 ** 2)
+    selected = replace(policy, cpu_weight_mode="pinned_staging", vocab_chunk_bytes=chunk)
+    return selected, dict(reason="full pinned weights and embedding staging exceed RLIMIT_MEMLOCK",
+                          arena_bytes=arena_bytes, embedding_bytes=embedding_bytes, memlock_limit_bytes=limit,
+                          requested=policy.cpu_weight_mode, selected=selected.cpu_weight_mode,
+                          vocab_chunk_bytes=chunk)
+
+
 def dense_stop_reason(session):
     # close() clears the current generation turn, including finish_reason.
     if session.finish_reason == "eos_token":
@@ -494,6 +515,8 @@ def main():
                             aligned=args.kv_attention_backend == "flash2_paged_bf16")
     try:
         decision.require()
+        supplied = {} if args._option_sources["top_k"] == "default" else {"top_k": args.top_k}
+        args.top_k = SamplingConfig.resolve_top_k(None, vocab_size=config.vocab_size, **supplied)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     def reject_unconnected(allowed, label):
@@ -738,11 +761,26 @@ def main():
         ),
         linear_backend=plan_backend,
     )
-    effective_policy = effective_policy_report(policy, args._option_sources)
-    print("Effective execution policy: " + json.dumps(effective_policy, sort_keys=True), file=sys.stderr)
     adapter = adapter_for_config(config)
     geometry = adapter.build_geometry(config)
+    encoded = tokenizer(
+        args.prompt,
+        return_tensors="pt",
+        add_special_tokens=True,
+    )
+    from layer_streaming.memory import collect_system_capacity, embedding_staging_bytes
     plan = adapter.build_execution_plan(config, policy)
+    policy, reason = resolve_host_storage(
+        policy, args._option_sources, plan.host_arena_bytes, collect_system_capacity().memlock_limit_bytes,
+        respect_limit=not args.ignore_memlock_limit,
+        embedding_bytes=embedding_staging_bytes(plan, geometry, max(1, int(encoded.input_ids.numel()))),
+    )
+    if reason:
+        plan = adapter.build_execution_plan(config, policy)
+    effective_policy = effective_policy_report(policy, args._option_sources)
+    if reason:
+        effective_policy["host_storage_decision"] = reason
+    print("Effective execution policy: " + json.dumps(effective_policy, sort_keys=True), file=sys.stderr)
     compute_dtype = next(
         spec.compute_dtype
         for spec in plan.weights.values()
@@ -806,8 +844,9 @@ def main():
         )
         kv_policy.require_executable_supported()
         if (
-            kv_policy.attention_backend
-            in {"reference_paged_exact", "legacy_gather_sdpa_reference"}
+            (kv_policy.attention_backend in {"reference_paged_exact", "legacy_gather_sdpa_reference"}
+             or (kv_policy.attention_backend == "generic_cuda"
+                 and args.kv_prefill_backend == "reference_paged_exact"))
             and not args.allow_kv_reference
         ):
             raise ValueError(
@@ -845,11 +884,6 @@ def main():
     validation = adapter.validate_checkpoint(
         args.checkpoint, config, policy
     ).raise_for_error()
-    encoded = tokenizer(
-        args.prompt,
-        return_tensors="pt",
-        add_special_tokens=True,
-    )
     cache_length = int(encoded.input_ids.shape[1]) + args.max_new_tokens
     if cache_length > geometry.max_position_embeddings:
         raise SystemExit(
@@ -939,6 +973,12 @@ def main():
             raise SystemExit("Flash2 alignment requires explicit reference permission, dense GPU BF16 and at most 16384 tokens")
         check_plan(plan, None, config, page_size=args.kv_block_size,
                    requestwise_linear=True, max_batch_tokens=int(encoded.input_ids.shape[1]))
+    from layer_streaming.memory import dense_decode_workspace
+    sdpa_bytes = dense_decode_workspace(geometry, kv_policy, args.kv_prefill_backend, cache_length)
+    if sdpa_bytes:
+        effective_policy["decode_schedule"] = dict(
+            operation="requestwise SDPA", workspace_bytes=sdpa_bytes, reason="exact dense BF16")
+        print("Decode schedule: " + json.dumps(effective_policy["decode_schedule"]), file=sys.stderr)
     preflight = MemoryPlanner(
         plan,
         geometry,
@@ -948,7 +988,7 @@ def main():
         kv_block_size=args.kv_block_size,
         embedding_staging_rows=max(1, int(encoded.input_ids.numel())),
         return_full_logits=args.return_full_logits,
-        temporary_workspace_bytes=native_decode_workspace,
+        temporary_workspace_bytes=max(native_decode_workspace, sdpa_bytes),
         cuda_safety_margin_bytes=args.cuda_safety_margin_mib * 1024 ** 2,
         transformer_placement=transformer_placement,
         kv_policy=kv_policy,
@@ -986,7 +1026,7 @@ def main():
     with ExitStack() as resources:
         opened = open_dense_streaming_resources(
             resources, plan, args.checkpoint, device,
-            weight_store=args.weight_store, slots=args.slots,
+            weight_store=policy.cpu_weight_mode, slots=args.slots,
             prefetch_depth=policy.prefetch_depth,
             embedding_staging_rows=max(1, int(encoded.input_ids.numel())),
             transformer_placement=transformer_placement,
@@ -1010,6 +1050,7 @@ def main():
             kv_block_size=args.kv_block_size,
             kv_dtype=kv_tensor_dtype(kv_policy),
             kv_policy=kv_policy,
+            dense_decode_bytes=sdpa_bytes,
             allow_kv_reference=args.allow_kv_reference,
             kv_prefill_backend=(Flash2PagedBF16.name if aligned else args.kv_prefill_backend),
             requestwise_linear=aligned,

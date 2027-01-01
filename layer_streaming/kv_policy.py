@@ -8,6 +8,8 @@ fully explicit :class:`KVPolicy`.
 from dataclasses import dataclass, replace
 from enum import Enum
 
+from .kv.types import host_index
+
 
 class KVAccuracy(str, Enum):
     EXACT = "exact"
@@ -157,7 +159,7 @@ class KVPolicy:
             "page_budget",
             "recent_window",
         ):
-            object.__setattr__(self, name, int(getattr(self, name)))
+            object.__setattr__(self, name, host_index(getattr(self, name), name))
         if self.page_size <= 0:
             raise ValueError("KV page_size must be positive")
         if not self.attention_backend:
@@ -435,15 +437,14 @@ def kv_page_pool_bytes(
         KVDataType.FP8: 8,
         KVDataType.INT4: 4,
     }[dtype]
-    elements = (
-        2
-        * int(layer_count)
-        * int(page_count)
-        * int(batch_size)
-        * int(num_key_value_heads)
-        * int(page_size)
-        * int(head_dim)
-    )
+    elements = 2  # K and V
+    for name, value in (("layer_count", layer_count), ("page_count", page_count),
+                        ("batch_size", batch_size), ("num_key_value_heads", num_key_value_heads),
+                        ("page_size", page_size), ("head_dim", head_dim)):
+        extent = host_index(value, name)
+        if extent < 0:
+            raise ValueError(name + " must be non-negative")
+        elements *= extent
     return (elements * bits + 7) // 8
 
 

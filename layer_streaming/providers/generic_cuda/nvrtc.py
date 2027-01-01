@@ -6,15 +6,24 @@ from .module_cache import ContextModules, ModuleLifecycle, NVRTCError, context_i
 
 
 
+def compile_options(architecture):
+    """Exact bytes passed to NVRTC, also used for plan and evidence hashing."""
+    return (
+        ("--gpu-architecture=compute_" + architecture.removeprefix("sm")).encode("ascii"),
+        b"--std=c++14",
+        b"--device-as-default-execution-space",
+    )
+
+
 def _load_nvrtc():
     candidates = []
     try:
         import nvidia.cuda_nvrtc
 
-        candidates.append(
-            Path(nvidia.cuda_nvrtc.__file__).resolve().parent
-            / "lib/libnvrtc.so.12"
-        )
+        # Some wheel layouts expose this directory as a namespace package,
+        # with __file__ set to None. Keep the wheel ahead of the linker path.
+        candidates.extend(Path(root) / "lib/libnvrtc.so.12"
+                          for root in nvidia.cuda_nvrtc.__path__)
     except ImportError:
         pass
     candidates.extend((Path("libnvrtc.so.12"), Path("libnvrtc.so")))
@@ -49,10 +58,24 @@ def _check_nvrtc(library, status, operation, program=None):
     )
 
 
+def compile_only(source, architecture, *, options=()):
+    """Produce PTX with the live compiler ABI. Never construct a driver or a context."""
+    class Compiler:
+        _configure_compiler = CUDAKernelModule._configure_compiler
+        _compile = CUDAKernelModule._compile
+
+    unit = Compiler()
+    unit.source, unit.architecture, unit._nvrtc = source, architecture, _load_nvrtc()
+    unit._extra_options = options
+    unit._configure_compiler()
+    return unit._compile()
+
+
 class CUDAKernelModule:
     """Compile CUDA C to PTX with NVRTC and launch through libcuda."""
 
-    def __init__(self, source, architecture, functions, owner):
+    def __init__(self, source, architecture, functions, owner, *, options=()):
+        self._extra_options = options
         self._owner = owner
         self._check_owner()
         self.source = str(source)
@@ -76,7 +99,7 @@ class CUDAKernelModule:
         if context_identity(self._owner[1]) != self._owner:
             raise NVRTCError("CUDA module context is stale or belongs to another device")
 
-    def _configure_apis(self):
+    def _configure_compiler(self):
         nvrtc = self._nvrtc
         nvrtc.nvrtcCreateProgram.argtypes = [
             ctypes.POINTER(ctypes.c_void_p),
@@ -107,6 +130,8 @@ class CUDAKernelModule:
         nvrtc.nvrtcDestroyProgram.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
         nvrtc.nvrtcDestroyProgram.restype = ctypes.c_int
 
+    def _configure_apis(self):
+        self._configure_compiler()
         cuda = self._cuda
         cuda.cuInit.argtypes = [ctypes.c_uint]
         cuda.cuInit.restype = ctypes.c_int
@@ -172,13 +197,7 @@ class CUDAKernelModule:
         )
         _check_nvrtc(self._nvrtc, status, "nvrtcCreateProgram")
         try:
-            options = (
-                "--gpu-architecture=compute_{}".format(
-                    self.architecture.replace("sm", "")
-                ).encode("ascii"),
-                b"--std=c++14",
-                b"--device-as-default-execution-space",
-            )
+            options = compile_options(self.architecture) + getattr(self,"_extra_options",())
             option_array = (ctypes.c_char_p * len(options))(*options)
             status = self._nvrtc.nvrtcCompileProgram(
                 program,

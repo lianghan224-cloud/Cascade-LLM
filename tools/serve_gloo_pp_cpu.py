@@ -30,6 +30,7 @@ from layer_streaming.cross_node import (  # noqa: E402
     CrossNodeEdge, GlooActivationTransport, NCCLActivationTransport,
 )
 from layer_streaming.checkpoint import CheckpointManifest  # noqa: E402
+from layer_streaming.dense_compute import PACKED_LIVE_ROWS  # noqa: E402
 from layer_streaming.config_cli import parse_cuda_device, require_visible_cuda  # noqa: E402
 from layer_streaming.kv import PagedKVRuntime  # noqa: E402
 from layer_streaming.kv_policy import KVPolicy  # noqa: E402
@@ -43,7 +44,7 @@ from layer_streaming.pipeline_n_runtime import (  # noqa: E402
     PipelineBatchRuntime, pipeline_edges, serve_pipeline_batch_rank,
 )
 from layer_streaming.service import BatchDemandPolicy, StreamingBatchService, make_http_server  # noqa: E402
-from layer_streaming.chat import collect_stop_token_ids  # noqa: E402
+from layer_streaming.chat import SamplingConfig, collect_stop_token_ids  # noqa: E402
 from layer_streaming.model_config import check_entry_discovery, load_local_model_config  # noqa: E402
 from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 
@@ -75,7 +76,9 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--page-count", type=int, default=32)
     parser.add_argument("--page-size", type=int, default=16)
-    parser.add_argument("--top-k", type=int, default=10)
+    parser.add_argument("--top-k", type=int, default=SamplingConfig.top_k)
+    parser.add_argument("--max-work-item-tokens", type=int, help="aggregate token budget from the CPU manifest")
+    parser.add_argument("--max-context-tokens", type=int, help="per-request bound from the CPU manifest")
     parser.add_argument("--mode", choices=("single", "pp2", "pp"), default="pp2")
     parser.add_argument("--pp", type=int, help="rank count; must match single or pp2 if specified")
     parser.add_argument("--devices", help="Comma-separated physical devices in rank order")
@@ -93,6 +96,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
     parser.add_argument("--max-batch-size", type=int, default=8)
     parser.add_argument("--slots", type=int, default=2)
     parser.add_argument("--prefetch-depth", type=int, default=2)
+    parser.add_argument("--resident-prefix-layers", type=int, default=0)
     parser.add_argument("--vocab-chunk-mib", type=int, default=4)
     parser.add_argument("--gpu-weight-budget-mib", type=int)
     parser.add_argument("--gpu-memory-budget-mib", type=int,
@@ -104,6 +108,8 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
     parser.add_argument("--idle-lease-seconds", type=int, default=30)
     parser.add_argument("--requestwise-numerics", action="store_true",
                         help="single CUDA Llama with gathered SDPA and per-request GEMM shapes")
+    parser.add_argument("--dense-compute-mode", choices=(PACKED_LIVE_ROWS,),
+                        help="research only: share BF16 projections over live rows, preserving SDPA routing")
     parser.add_argument("--aligned-bf16", action="store_true",
                         help="Llama 3.1 8B, SM86, streamed BF16 and request-wise FlashAttention2")
     native_flags = parser.add_mutually_exclusive_group()
@@ -124,7 +130,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                         help="Pass this date_string to the checkpoint chat template for reproducibility")
     parser.add_argument(
         "--kv-attention-backend",
-        choices=("native_flash_sdpa_decode", "native_flash_sdpa_decode_2k"),
+        choices=("native_flash_sdpa_decode", "native_flash_sdpa_decode_2k", "generic_cuda"),
         help="explicit bounded Qwen3 single-CUDA Decode provider",
     )
     parser.add_argument(
@@ -133,6 +139,8 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
     )
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args(argv)
+    if args.dense_compute_mode is not None and _native_research_plan is None:
+        parser.error("--dense-compute-mode requires the explicit Native research launcher")
     # Private qualification harness only; no public CLI or default registry expansion.
     if _native_research_plan is not None:
         from layer_streaming.research_entry import trusted_batch_research_plan
@@ -141,7 +149,15 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                 or args.mode != "single" or args.device != "cuda" or args.devices is not None
                 or args.kv_prefill_backend != "gather_sdpa_prefill"):
             parser.error("research Native requires its exact model-bound single CUDA phased route")
+        if args.dense_compute_mode is not None and not _native_research_plan.execution.compact_output:
+            parser.error("--dense-compute-mode requires compact --gather-sdpa research execution")
 
+    if args.resident_prefix_layers < 0 or (args.resident_prefix_layers and (
+            _native_research_plan is None or not _native_research_plan.execution.compact_output
+            or _native_research_plan.provider != "native_practical_sdpa")):
+        parser.error("resident prefix requires single-rank Dense Gather SDPA")
+    if _manifest is not None and args.resident_prefix_layers != dict(_manifest.limits).get("resident_prefix_layers",0):
+        parser.error("placement differs from manifest")
     if (min(args.page_count, args.page_size, args.top_k, args.max_queued,
             args.max_active, args.prefill_chunk_tokens, args.max_batch_size,
             args.work_timeout_seconds, args.idle_lease_seconds,
@@ -194,6 +210,9 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
         print(json.dumps({"plan_only":True,"runtime_qualified":False,"model_compatibility":args.model_compatibility}, indent=2))
         raise SystemExit(2)
     cpu_manifest = _manifest is not None and _manifest.profile == 'cpu_dense_reference'
+    cpu_limits = dict(_manifest.limits) if cpu_manifest else {}
+    if any(getattr(args, key) != cpu_limits.get(key) for key in ("max_work_item_tokens", "max_context_tokens")):
+        parser.error("CPU scheduling bounds must come from the execution manifest")
     if cpu_manifest and (args.device != 'cpu' or args.mode != 'single' or args.plan_only):
         parser.error('explicit CPU reference manifest requires single CPU execution')
     if decision.route == "metadata":
@@ -203,6 +222,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
         return 0
     try:
         decision.require()
+        args.top_k = SamplingConfig.resolve_top_k(None, args.top_k, vocab_size=entry_config.vocab_size)
     except ValueError as error:
         parser.error(str(error))
     # A registered explicit phased adapter uses the shared Dense rank assembly,
@@ -344,26 +364,31 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
     dtype_ok = (config.torch_dtype == torch.bfloat16 or
                ((explicit_phased or cpu_manifest) and config.torch_dtype == "bfloat16"))
     if (config.num_hidden_layers < world_size or not dtype_ok
-            or config.tie_word_embeddings or args.top_k > config.vocab_size):
+            or config.tie_word_embeddings):
         parser.error("service requires untied BF16 weights and at least one layer per rank")
     policy = ExecutionPolicy(
             vocab_chunk_bytes=(args.vocab_chunk_mib * 1024 ** 2
-                               if args.device == "cuda" else 4096),
+                               if args.device == "cuda" else max(4096, config.hidden_size * 2)),
             embedding_mode=(PlacementMode.STREAMED if args.device == "cuda"
                             else PlacementMode.RESIDENT),
             lm_head_mode=(PlacementMode.STREAMED if args.device == "cuda" and not args.resident_lm_head
                           else PlacementMode.RESIDENT),
-            slot_count=args.slots,
+            slot_count=args.slots, prefetch_depth=args.prefetch_depth,
             **({"linear_backend":native_model.dense_numerics.linear_backend} if explicit_phased else {}),
         )
     adapter = native_model.adapter if native_batch else spec.adapter()
     plan = adapter.build_execution_plan(config, policy)
+    if _manifest is not None or (explicit_phased and native_batch.capability.dynamic_width):
+        from layer_streaming.model_registry import check_dense_execution
+        declaration = model_facts if _manifest is not None else native_model
+        check_dense_execution(resolve_model(config), plan.geometry, declaration.dense_numerics.executor_type)
     physical_specs = plan.checkpoint_specs()
     if _manifest is not None or plan.schema_version != 1:
         plan.verify_checkpoint_binding(args.checkpoint)
     physical_aliases = {w.name: w.alias_of for w in physical_specs if w.alias_of}
     CheckpointManifest.from_path(args.checkpoint, aliases=physical_aliases).validate(
         physical_specs, allow_extra=not (explicit_phased or cpu_manifest),
+        reject_extra_projection_bias=True,
     ).raise_for_error()
     if devices is None:
         devices = tuple("{}:{}".format(args.device, i) for i in range(world_size))
@@ -380,20 +405,31 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
         * torch.tensor([], dtype=torch.bfloat16).element_size() * 2
         for rank in ranks
     ]
-    if args.device == "cpu" and any(rank.host_weight_bytes + kv > 128 * 1024 * 1024
-                                    for rank, kv in zip(ranks, kv_bytes)):
-        parser.error("CPU service weight and KV capacity exceeds 128 MiB per rank")
+    if args.device == "cpu":
+        from layer_streaming.entry_manifest import check_cpu_capacity, CPU_FIXTURE_MIB
+        try:
+            # A manifest cannot grant itself more memory, and legacy/PP retain the fixture cap.
+            limit = _manifest.cpu_resident_mib if cpu_manifest else CPU_FIXTURE_MIB
+            if cpu_manifest:
+                _manifest.verify()
+            for rank, kv in zip(ranks, kv_bytes):
+                check_cpu_capacity(rank.host_weight_bytes, kv, limit)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
     rank_budgets = []
     max_work_tokens = ((native_batch.capability.aggregate_prefill_tokens or max(prefill_cap, args.max_batch_size)) if native_batch and native_batch.capability.dynamic_width
                        else prefill_cap if native_batch else args.max_batch_size * args.prefill_chunk_tokens)
-    requestwise_linear = args.requestwise_numerics or args.aligned_bf16 or native_batch is not None
+    requestwise_linear = (args.requestwise_numerics or args.aligned_bf16 or
+                          (native_batch is not None and args.dense_compute_mode is None))
+    compute_options = ({"dense_compute_mode": args.dense_compute_mode}
+                       if args.dense_compute_mode is not None else {})
     safety_bytes = safety_margin_mib * 1024 ** 2
-    phase_workspace_bytes = ((native_batch.decode_workspace_bytes + native_batch.prefill_workspace_bytes)
-                             if native_batch else 0)
+    phase_workspace_bytes = native_batch.attention_workspace_bytes if native_batch else 0
     if args.device == "cuda":
         for rank in ranks:
-            _, budget = plan_dense_rank_budget(
-                plan, rank, config, slots=args.slots,
+            local, budget = plan_dense_rank_budget(
+                plan, rank, config, slots=args.slots, prefetch_depth=args.prefetch_depth,
+                resident_prefix_layers=args.resident_prefix_layers,
                 page_count=args.page_count, page_size=args.page_size,
                 max_batch_tokens=max_work_tokens,
                 gpu_weight_budget_bytes=args.gpu_weight_budget_mib * 1024 ** 2,
@@ -402,14 +438,26 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                 safety_margin_bytes=safety_bytes, attention_workspace_bytes=phase_workspace_bytes,
                 requestwise_linear=requestwise_linear,
                 numerics=numerics,
+                practical_sdpa=bool(native_batch and native_batch.capability.compact_output),
             )
             rank_budgets.append(budget)
     if args.plan_only:
+        writer_info = {}
+        if args.resident_prefix_layers:
+            from layer_streaming.placement import build_rank_transformer_placement
+            writer_info["placement"] = build_rank_transformer_placement(local,args.resident_prefix_layers).as_dict()
+        if _native_research_plan is not None:
+            from layer_streaming.kv.cuda_writer import writer_identity
+            native_batch.check_registered_route()
+            writer_info["planned_writer"] = writer_identity(_native_research_plan.target.sm)
+            if native_batch.capability.execution is not None:
+                writer_info["execution"] = native_batch.capability.execution.report()
         native_reservation = native_batch.capability.reservation_tokens if native_batch else None
         print(json.dumps({
             "model_compatibility":args.model_compatibility,
             "mode": args.mode, "device": args.device,
             "numerics": numerics,
+            **compute_options,
             "lm_head": policy.lm_head_mode.value,
             **({("native_phased_decode" if explicit_phased else "native_b2_2k_serial_attention" if args.native_b2_2k_serial_attention else
                  "native_b2_2k" if native_long else "native_b4_short" if args.native_b4_short else "native_b2"): {
@@ -435,7 +483,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                         "requested_max_batch_size": args.max_batch_size,
                         "model_type": config.model_type, "lm_head": policy.lm_head_mode.value,
                         "fallback": False} if explicit_phased else {}),
-                    "phase_separated": True, "workspace_reserve_bytes": native_batch.decode_workspace_bytes,
+                    **writer_info, "phase_separated": True, "workspace_reserve_bytes": native_batch.decode_workspace_bytes,
                     "status": "experimental_not_device_qualified"}}
                if native_batch else {}),
             "capability": ("cpu_reference" if args.device == "cpu"
@@ -484,6 +532,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
         gpu_weight_budget_bytes=args.gpu_weight_budget_mib * 1024 ** 2,
         pinned_budget_bytes=args.pinned_budget_mib * 1024 ** 2,
         kv_page_count=args.page_count, kv_page_size=args.page_size,
+        **({"resident_prefix_layers":args.resident_prefix_layers} if args.resident_prefix_layers else {}),
         topology={"pp": world_size, "ep": 1, "tp": 1,
                   "devices": devices, "layer_counts": layer_counts}),
         synchronize=(lambda: torch.cuda.synchronize(device)
@@ -529,6 +578,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
         def report_startup():
             timing.ready()
             print(json.dumps({"event": "service_startup", "rank": rank_id,
+                              **compute_options,
                               "device": args.device, "timings_seconds": {
                                   "arena_allocation": arena_seconds,
                                   "checkpoint_fill": fill_seconds,
@@ -539,6 +589,8 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
         aligned_backend = "flash2_paged_bf16"
         attention_name = (native_batch.decode if native_batch else aligned_backend if args.aligned_bf16
                           else "legacy_gather_sdpa_reference")
+        # Explicit CPU control only. Never change a Native route or select by model name.
+        cpu_attention = _manifest.cpu_attention if cpu_manifest else None
         with PagedKVRuntime(
             layer_count=rank.layer_stop - rank.layer_start,
             num_query_heads=config.num_attention_heads,
@@ -546,9 +598,9 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
             head_dim=head_dim,
             page_count=args.page_count, page_size=args.page_size,
             dtype=torch.bfloat16, device=device, allow_reference=not (args.aligned_bf16 or native_batch),
-            policy=(KVPolicy(attention_backend=attention_name, page_size=args.page_size)
-                    if requestwise_linear else None),
-            prefill_backend=(aligned_backend if args.aligned_bf16 else
+            policy=(KVPolicy(attention_backend=cpu_attention or attention_name, page_size=args.page_size)
+                    if cpu_manifest or requestwise_linear or native_batch is not None else None),
+            prefill_backend=(cpu_attention if cpu_manifest else aligned_backend if args.aligned_bf16 else
                              native_batch.prefill if native_batch else
                              "gather_sdpa_prefill" if args.requestwise_numerics else "reference_paged_exact"),
             **({"provider_registry": native_batch.registry} if native_batch else {}),
@@ -558,6 +610,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                 engine = DenseRankStreamingEngine(
                     config, args.checkpoint, plan, rank, device, manager,
                     slots=args.slots, prefetch_depth=args.prefetch_depth,
+                    resident_prefix_layers=args.resident_prefix_layers,
                     top_k=args.top_k,
                     max_batch_tokens=max_work_tokens,
                     page_count=args.page_count, page_size=args.page_size,
@@ -569,6 +622,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                     requestwise_linear=requestwise_linear,
                     numerics=numerics,
                     backend_plan=decision,
+                    **compute_options,
                     **({"phased_model": native_model} if explicit_phased else {}),
                 )
                 resident = engine.resident
@@ -617,6 +671,8 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                         ) if args.mode != "single" else
                             streaming_runtime if streaming_runtime is not None
                             else LocalBatchRuntime(plan, resident))
+                        if cpu_manifest:
+                            runtime.max_work_item_tokens = args.max_work_item_tokens
                         scheduler_factory = (ContinuousBatchScheduler.scheduled if _manifest is not None
                                              else ContinuousBatchScheduler.legacy)
                         scheduler = scheduler_factory(
@@ -624,9 +680,14 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                             max_active=args.max_active,
                             prefill_chunk_tokens=args.prefill_chunk_tokens,
                             max_batch_size=args.max_batch_size,
+                            max_context_tokens=args.max_context_tokens,
                             **({"schedule_binding": native_model.bind(manager, executor, runtime)}
                                if native_batch else {}),
                         )
+                        if (_manifest is not None and _manifest.profile == "native_practical_sdpa"
+                                and manager.device.type == "cuda"):
+                            from layer_streaming.execution_precision import WorkerPolicy
+                            scheduler.precision_policy = WorkerPolicy()
                         server = None
                         service = StreamingBatchService(
                             scheduler, timing=timing,
@@ -641,7 +702,7 @@ def main(argv=None, *, on_listening=None, _native_research_plan=None, _manifest=
                                 args.checkpoint, local_files_only=True,
                             )
                             service.tokenizer = tokenizer
-                            service.default_eos_token_ids = collect_stop_token_ids(config, tokenizer)
+                            service.default_eos_token_ids = collect_stop_token_ids(config, tokenizer, checkpoint=args.checkpoint)
                             if _manifest is not None:
                                 from layer_streaming.entry_manifest import observation as manifest_observation
                                 service.entry_identity = _manifest.identity(plan, scheduler, config)

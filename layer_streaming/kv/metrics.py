@@ -323,7 +323,8 @@ class KVMetrics:
             row.update(zip(("requested", "selected", "selection_mode", "is_reference",
                             "completion_source", "returned_provider", "actual_attention_provider",
                             "returned_phase", "work_item_width", "native_tick", "native_op",
-                            "attention_batch_size", "attention_operator_calls"), key[7]))
+                            "attention_batch_size", "attention_operator_calls",
+                            "attention_batch_sizes"), key[7]))
         return row
 
     @property

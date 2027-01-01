@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 from .batch_schedule import BatchSchedule, BatchScheduleCapability, FULL_SINGLETON, RAGGED_CHUNKS
+from .dense_compute import packed_mode
 
 _BINDING_AUTHORITY = object()
 _NO_DISPATCHER = object()
@@ -19,20 +20,83 @@ class _TrustedBatchBinding:
     research_seal: object = field(default=None, compare=False, repr=False)
 
 
+@dataclass(frozen=True, eq=False)
+class _PipelineScheduleBinding:
+    """Join a checked local stage to exactly one in-process coordinator."""
+    stage: object
+    runtime: object
+    local: object
+    authority: object
+
+    @property
+    def capability(self):
+        return self.stage.capability
+
+
+def _bind_pipeline_stage(stage, runtime, local):
+    from .pipeline_rank import PipelineRankEngine
+    if type(stage) is not PipelineRankEngine or stage._local_binding is not local:
+        raise ValueError("pipeline binding requires the exact registered local stage")
+    stage.verify(runtime)
+    return _PipelineScheduleBinding(stage, runtime, local, _BINDING_AUTHORITY)
+
+
+def is_pipeline_binding(binding, kv_runtime, executor, model_runtime):
+    if type(binding) is not _PipelineScheduleBinding or binding.authority is not _BINDING_AUTHORITY:
+        return False
+    stage = binding.stage
+    if (stage.kv_runtime is not kv_runtime or stage.executor is not executor
+            or binding.runtime is not model_runtime or stage._local_binding is not binding.local):
+        raise ValueError("pipeline schedule binding does not belong to the live runtime/executor")
+    stage.verify(model_runtime, executor=executor)
+    return True
+
+
+def _pipeline_schedule(binding, supplied_limits, max_context_tokens):
+    stage, runtime = binding.stage, binding.runtime
+    active, width, tokens, chunk, context = stage.spec.limits
+    queued, requested_active, requested_chunk, requested_width = supplied_limits
+    if (any(type(n) is not int for n in supplied_limits)
+            or (requested_active, requested_width, requested_chunk) != (active, width, chunk)
+            or max_context_tokens not in (None, context)
+            or getattr(runtime, "max_work_item_tokens", tokens) < tokens
+            or getattr(runtime, "max_work_item_requests", width) < width):
+        raise ValueError("pipeline scheduling limits differ from the bound rank or transport")
+    capability = stage.capability
+    if stage.kv_runtime.device.type == "cuda":
+        # Keep the original Native proof, including exact registry, local
+        # operator, partition, workspace, phase and width admission checks.
+        schedule = prepare_batch_schedule(stage.kv_runtime, stage.executor, stage.streaming_runtime,
+            max_queued=queued, max_active=active, prefill_chunk_tokens=chunk, max_batch_size=width,
+            max_context_tokens=context, binding=binding.local)
+        if schedule.capability != capability:
+            raise ValueError("pipeline Native capability changed during scheduler admission")
+        return schedule
+    stage.verify_cpu_attention(stage.kv_runtime)
+    return BatchSchedule(capability, queued, active, width, chunk, context, tokens, width)
+
+
 def _project_batch_capability(backend, selected, *, prefill_name=_NO_DISPATCHER, allow_reference=False):
     """Project the exact phased provider without consulting hardware or a KV pool."""
+    from .legacy_schedule_capability import project_fixed_recipe, uses_fixed_recipe
+    if uses_fixed_recipe(backend, selected):
+        return project_fixed_recipe(backend, selected, prefill_name=prefill_name,
+                                    no_dispatcher=_NO_DISPATCHER, allow_reference=allow_reference)
     backend_name = getattr(backend, "name", None)
     profile = getattr(backend, "admission_profile", None)
-    varlen_name = "native_flash_sdpa_decode_varlen_research"
-    if varlen_name in (selected, backend_name, getattr(type(backend), "name", None),
-                       getattr(profile, "decode_provider", None)):
-        from .attention.paged.native_varlen_research import NativeVarlenResearchBackend, NativeVarlenResearchPlan
-        if (type(backend) is not NativeVarlenResearchBackend or selected != varlen_name
+    names = (selected, backend_name, getattr(type(backend), "name", None), getattr(profile, "decode_provider", None))
+    if not any(names):
+        return None
+    from .attention.paged.native_varlen_research import (
+        DECODE_PROFILES, PREFILL, NativeVarlenResearchBackend, NativeVarlenResearchPlan,
+    )
+    if any(name in DECODE_PROFILES for name in names):
+        if (type(backend) is not NativeVarlenResearchBackend or selected not in DECODE_PROFILES
                 or backend_name != selected or type(backend.plan) is not NativeVarlenResearchPlan
                 or backend._research_scope.checked(backend) is not backend.plan
-                or (prefill_name is not _NO_DISPATCHER and prefill_name != "gather_sdpa_prefill")
+                or (prefill_name is not _NO_DISPATCHER and prefill_name != PREFILL)
                 or allow_reference is not False or profile is None
-                or profile.decode_provider != selected or profile.prefill_provider != "gather_sdpa_prefill"
+                or profile.decode_provider != selected or profile.prefill_provider != PREFILL
                 or profile.prefill_workloads != backend.plan.prefill_workloads or profile.failure_fallback is not False
                 or profile.geometry != backend.plan.geometry or profile.page_size != backend.plan.page_size
                 or profile.max_visible_length != backend.plan.max_visible_length
@@ -47,12 +111,8 @@ def _project_batch_capability(backend, selected, *, prefill_name=_NO_DISPATCHER,
             reservation_tokens=profile.max_request_length, max_consecutive_prefills=2,
             page_size=profile.page_size, phase_routes=(("prefill" if ragged else "full_prefill", profile.prefill_provider),
                                                       ("decode", selected)),
-            aggregate_prefill_tokens=backend.plan.max_prefill_batch_tokens)
-    from .legacy_schedule_capability import project_fixed_recipe, uses_fixed_recipe
-    if not uses_fixed_recipe(backend, selected):
-        return None
-    return project_fixed_recipe(backend, selected, prefill_name=prefill_name,
-                                no_dispatcher=_NO_DISPATCHER, allow_reference=allow_reference)
+            aggregate_prefill_tokens=backend.plan.max_prefill_batch_tokens, execution=backend.plan.execution)
+    return None
 
 
 def registered_batch_capability(kv_runtime):
@@ -114,6 +174,8 @@ def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capabili
     if scope is not None:
         from .batch_service_plan import _ResearchBatchSeal
         plan = scope.checked(backend)
+        if capability.execution is not plan.execution:
+            raise ValueError("scheduler detached from the bound attention execution declaration")
         if (type(_research_seal) is not _ResearchBatchSeal
                 or not _research_seal.matches(plan, kv_runtime, executor, model_runtime)):
             raise ValueError("Native research scheduler requires the exact model-bound scope")
@@ -121,7 +183,16 @@ def bind_trusted_batch_schedule(kv_runtime, executor, model_runtime, *, capabili
     elif _research_seal is not None:
         raise ValueError("research scope cannot bind a production backend")
     route_backends = _registered_route_backends(dispatcher, capability)
-    if (getattr(executor, "requestwise_linear", False) is not True
+    requestwise = getattr(executor, "requestwise_linear", None)
+    packed = packed_mode(getattr(executor, "dense_compute_mode", None), requestwise)
+    if packed:
+        sidecar = getattr(model_runtime, "backend_phase_plan", None)
+        if (_research_seal is None or not capability.dynamic_width or not capability.compact_output
+                or sidecar is None or sidecar.requestwise_linear is not False
+                or sidecar.selection.prefill != "bf16_linear" or sidecar.selection.decode != "bf16_linear"
+                or sidecar.prefill_m_limit != (capability.aggregate_prefill_tokens or capability.full_prefill_tokens)):
+            raise ValueError("packed_live_rows requires a bound compact research BF16 Linear plan")
+    if ((requestwise is not True and not packed)
             or not callable(getattr(executor, "begin", None)) or not callable(getattr(executor, "finish", None))
             or not callable(getattr(model_runtime, "run", None))
             or getattr(model_runtime, "run_batch_work_item", None) is not None):
@@ -157,6 +228,10 @@ def prepare_batch_schedule(kv_runtime, executor, model_runtime, *, max_queued, m
                             max_batch_size=max_batch_size, max_context_tokens=max_context_tokens)
     if kv_runtime.active_tier_enabled or kv_runtime.selection.name != "dense":
         raise ValueError("continuous batching currently requires dense GPU KV")
+    if is_pipeline_binding(binding, kv_runtime, executor, model_runtime):
+        return _pipeline_schedule(binding, supplied_limits, max_context_tokens)
+    if getattr(executor, "_pipeline_binding", None) is not None and binding is None:
+        raise ValueError("pipeline execution requires its rank schedule binding")
 
     if binding is not None and (
             type(binding) is not _TrustedBatchBinding or binding.authority is not _BINDING_AUTHORITY
@@ -175,7 +250,9 @@ def prepare_batch_schedule(kv_runtime, executor, model_runtime, *, max_queued, m
     if capability is not None:
         compatible = binding is not None
         if capability.dynamic_width:
-            if (not compatible or binding.research_seal is None or not executor.requestwise_linear
+            if (not compatible or binding.research_seal is None
+                    or (not executor.requestwise_linear and not packed_mode(
+                        getattr(executor, "dense_compute_mode", None), executor.requestwise_linear))
                     or any(type(n) is not int for n in supplied_limits)
                     or not capability.permits_limits(max_active, max_batch_size)
                     or prefill_chunk_tokens != capability.full_prefill_tokens

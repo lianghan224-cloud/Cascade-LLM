@@ -92,46 +92,8 @@ class GenericCUDAPagedKVKernelBackend(
         )
 
     def append_kv(self, append_input):
-        append_input.validate()
-        if not append_input.key.is_cuda:
-            raise KVProviderError("generic CUDA append requires CUDA tensors")
-        threads = self._threads(append_input.head_dim)
-        key = append_input.key.contiguous()
-        value = append_input.value.contiguous()
-        stream = torch.cuda.current_stream(key.device).cuda_stream
-        module = self._module(key.device)
-        module.launch(
-            "append_kv_u16",
-            (
-                int(key.shape[0]),
-                int(append_input.num_kv_heads),
-                1,
-            ),
-            (threads, 1, 1),
-            stream,
-            (
-                (ctypes.c_void_p, key.data_ptr()),
-                (ctypes.c_void_p, value.data_ptr()),
-                (ctypes.c_void_p, append_input.key_pool_view.data_ptr()),
-                (ctypes.c_void_p, append_input.value_pool_view.data_ptr()),
-                (ctypes.c_void_p, append_input.slot_mapping.page_ids.data_ptr()),
-                (ctypes.c_void_p, append_input.slot_mapping.offsets.data_ptr()),
-                (ctypes.c_int, int(key.shape[0])),
-                (ctypes.c_int, int(append_input.num_kv_heads)),
-                (ctypes.c_int, int(append_input.page_size)),
-                (ctypes.c_int, int(append_input.head_dim)),
-            ),
-        )
-
-    def copy_pages(self, store, source_page_ids, target_page_ids, valid_tokens):
-        if not (
-            len(source_page_ids) == len(target_page_ids) == len(valid_tokens)
-        ):
-            raise ValueError("copy page lists must have equal length")
-        for source, target, valid in zip(
-            source_page_ids, target_page_ids, valid_tokens
-        ):
-            store.copy_page(source, target, valid)
+        from ...kv.cuda_writer import launch_append
+        launch_append(self, append_input)
 
 
 class GenericCUDAPagedAttentionBackend(

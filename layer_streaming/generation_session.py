@@ -6,7 +6,7 @@ import threading
 
 import torch
 
-from .chat import SamplingConfig, first_stop_string, select_next_token
+from .chat import SamplingConfig, first_stop_string, select_next_token, validated_stop_ids
 
 
 class GenerationSessionState(str, Enum):
@@ -26,14 +26,6 @@ class GenerationChunk:
     text_delta: str
     finished: bool
     finish_reason: str | None = None
-
-
-def _normalize_token_ids(value):
-    if value is None:
-        return ()
-    if isinstance(value, int):
-        return (int(value),)
-    return tuple(int(item) for item in value)
 
 
 class GenerationSession:
@@ -61,20 +53,18 @@ class GenerationSession:
     ):
         self.executor = executor
         self.model_runtime = model_runtime
-        self.generation_config = (
-            generation_config or SamplingConfig()
-        ).validate()
+        if generation_config is None or generation_config.top_k is SamplingConfig.top_k:
+            self.generation_config = SamplingConfig.for_executor(
+                executor, **({} if generation_config is None else generation_config.as_dict()))
+        else:
+            SamplingConfig.resolve_top_k(executor, generation_config.top_k)
+            self.generation_config = generation_config.validate()
         self.tokenizer = tokenizer
-        tokenizer_eos = (
-            _normalize_token_ids(getattr(tokenizer, "eos_token_id", None))
-            if tokenizer is not None
-            else ()
-        )
-        configured_eos = _normalize_token_ids(eos_token_ids)
-        self.eos_token_ids = frozenset(
-            tokenizer_eos if eos_token_ids is None else configured_eos
-        )
-        self.stop_token_ids = frozenset(_normalize_token_ids(stop_token_ids))
+        vocab_size = getattr(getattr(executor, "config", None), "vocab_size", None)
+        if eos_token_ids is None:
+            eos_token_ids = getattr(tokenizer, "eos_token_id", None)
+        self.eos_token_ids = validated_stop_ids(eos_token_ids, vocab_size)
+        self.stop_token_ids = validated_stop_ids(stop_token_ids, vocab_size, "stop_token_ids")
         self.stop_strings = tuple(str(item) for item in stop_strings if item)
         if self.stop_strings and tokenizer is None:
             raise ValueError("stop_strings require a tokenizer")
@@ -138,17 +128,22 @@ class GenerationSession:
         from .kv.api import RequestKVCacheV1
         cache = self.kv_cache
         plan = getattr(self.model_runtime, "backend_phase_plan", None)
-        scoped = plan is not None and isinstance(cache, RequestKVCacheV1)
+        paged = isinstance(cache, RequestKVCacheV1)
+        scoped = paged and plan is not None
         if scoped:
             meta = WorkItemMeta.capture(phase, (cache.state,), (int(input_ids.numel()),))
             plan.check_item(meta, False)
             cache.work_item_meta = meta
+        if paged:
+            cache._session_phase = phase
         try:
             with torch.inference_mode():
                 state = self.executor.begin(input_ids)
                 state = self.model_runtime.run(self.executor, state)
                 return self._finish_step(state)
         finally:
+            if paged:
+                cache._session_phase = None
             if scoped:
                 cache.work_item_meta = None
 
@@ -236,6 +231,7 @@ class GenerationSession:
 
         self._ensure_open()
         self._ensure_not_streaming("prefill")
+        SamplingConfig.resolve_top_k(self.executor, self.generation_config.top_k)
         prepared = self._prepare_input_ids(input_ids)
         continuation = self.state != GenerationSessionState.NEW
         submitted = prepared
@@ -303,11 +299,34 @@ class GenerationSession:
             raise RuntimeError("continue_prefill requires an existing context")
         return self.prefill(input_ids)
 
+    def forward_decode(self, input_ids):
+        """Forward one prescribed token after prefill, without sampling or delivery."""
+        with self._lifecycle_lock:
+            self._ensure_open()
+            self._ensure_not_streaming("forward decode")
+            if self.state != GenerationSessionState.PREFILLED or self.pending_token is not None:
+                raise RuntimeError("preset Decode requires prefilled history without pending output")
+            prepared = self._prepare_input_ids(input_ids)
+            if prepared.numel() != 1:
+                raise ValueError("preset Decode requires exactly one token")
+            try:
+                self.model_state = self._run(prepared, "decode")
+            except BaseException as original_error:
+                self._cancel_after_error(original_error)
+                raise
+            self.token_history.append(int(prepared.item()))
+            return self.model_state
+
     def _sample(self):
         config = self.generation_config
-        values = self.model_state.topk_values[..., : config.top_k]
-        indices = self.model_state.topk_indices[..., : config.top_k]
+        # Sessions expose mutable sampling settings. Recheck before slicing
+        # candidates so a later edit cannot silently exceed the executor.
+        SamplingConfig.resolve_top_k(self.executor, config.top_k)
         terminal_ids = self._active_eos_token_ids | self._active_stop_token_ids
+        banned = terminal_ids if len(self.generated_tokens) < config.min_new_tokens else ()
+        values, indices = config.candidates(
+            self.model_state.topk_values, self.model_state.topk_indices, banned
+        )
         token = select_next_token(
             values,
             indices,
@@ -319,11 +338,7 @@ class GenerationSession:
             frequency_penalty=config.frequency_penalty,
             token_history=self.token_history,
             repetition_window=config.repetition_window,
-            banned_token_ids=(
-                terminal_ids
-                if len(self.generated_tokens) < config.min_new_tokens
-                else None
-            ),
+            banned_token_ids=banned or None,
             generator=self.generator,
         ).reshape(1, 1)
         return token
@@ -341,6 +356,7 @@ class GenerationSession:
             raise RuntimeError("decode_one requires a completed prefill")
         try:
             if self.pending_token is not None:
+                SamplingConfig.resolve_top_k(self.executor, self.generation_config.top_k)
                 self.model_state = self._run(self.pending_token, "decode")
             token = self._sample()
         except BaseException as original_error:
@@ -430,13 +446,6 @@ class GenerationSession:
 
         self._ensure_open()
         self._ensure_not_streaming("start another stream")
-        if input_ids is not None:
-            self.prefill(input_ids)
-        if self.state not in {
-            GenerationSessionState.PREFILLED,
-            GenerationSessionState.DECODING,
-        }:
-            raise RuntimeError("stream requires a completed prefill")
         limit = int(
             self.generation_config.max_new_tokens
             if max_new_tokens is None
@@ -447,7 +456,8 @@ class GenerationSession:
         active_stop_ids = (
             self.stop_token_ids
             if stop_token_ids is None
-            else frozenset(_normalize_token_ids(stop_token_ids))
+            else validated_stop_ids(stop_token_ids, getattr(getattr(self.executor, "config", None),
+                                                           "vocab_size", None), "stop_token_ids")
         )
         active_stop_strings = (
             self.stop_strings
@@ -456,6 +466,13 @@ class GenerationSession:
         )
         if active_stop_strings and self.tokenizer is None:
             raise ValueError("stop_strings require a tokenizer")
+        if input_ids is not None:
+            self.prefill(input_ids)
+        if self.state not in {
+            GenerationSessionState.PREFILLED,
+            GenerationSessionState.DECODING,
+        }:
+            raise RuntimeError("stream requires a completed prefill")
         self._active_eos_token_ids = self.eos_token_ids
         self._active_stop_token_ids = active_stop_ids
         self._active_stop_strings = active_stop_strings

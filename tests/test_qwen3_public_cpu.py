@@ -54,6 +54,7 @@ class Qwen3PublicCPUTest(unittest.TestCase):
                 run_llama31.main()
             report = json.loads(output.read_text())
             self.assertEqual(report["backend"], "cpu_reference_cascade")
+            self.assertEqual(report["attention_backend"], "legacy_gather_sdpa_reference")
             self.assertEqual(report["model_type"], "qwen3")
             self.assertEqual(len(report["generated_token_ids"]), 2)
             self.assertEqual(report["generated_token_ids"][0],

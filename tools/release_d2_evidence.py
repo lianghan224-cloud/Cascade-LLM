@@ -26,56 +26,152 @@ def case_check(case,vocab=None):
     if "max_consecutive_prefills" in a:demand(type(a["max_consecutive_prefills"]) is int and a["max_consecutive_prefills"]>=0,"fairness")
     return rs
 
-def validate_runs(case,cap,arm):
+def checked_active(call):
+    """Join the scheduler snapshot to selected rows without trusting the event ID list."""
+    active = call.get("active")
+    demand(type(active) is list and active, "missing scheduler snapshot")
+    by_owner, ids, generations = {}, set(), set()
+    for entry in active:
+        demand(type(entry) is list and len(entry) == 4, "malformed active row")
+        owner, rid, generation, version = entry
+        demand(type(owner) is str and owner and owner not in by_owner
+               and type(rid) is int and rid > 0 and rid not in ids
+               and type(generation) is int and generation > 0 and generation not in generations
+               and type(version) is int and version >= 0, "aliased active owner")
+        by_owner[owner] = (rid, generation, version)
+        ids.add(rid)
+        generations.add(generation)
+    owners, physical, gens = (call.get(k) for k in ("owners", "request_ids", "gens"))
+    demand(all(type(x) is list and x for x in (owners, physical, gens))
+           and len(set(owners)) == len(owners) == len(physical) == len(gens), "aliased work rows")
+    for owner, rid, pair in zip(owners, physical, gens):
+        demand(type(rid) is int and type(pair) is list and len(pair) == 2
+               and all(type(v) is int for v in pair)
+               and by_owner.get(owner) == (rid, *pair), "aliased physical ID or generation")
+    return by_owner
+
+def validate_runs(case,cap,arm,*,practical=False,ordinary=False):
+    """Replay one arm against its own selected rows, including after a free-generation fork."""
     import torch
     rs={r["id"]:r for r in case_check(case)}; raw=cap["raw"]; pos=dict.fromkeys(rs,0); lim=case["limits"]
-    demand(cap.get("projection")=="diagnostic_all" and arm in ("teacher","free","serial") and set(raw)==set(rs)==set(cap["terminal"]),"owners/arm")
+    demand(not ordinary or (practical and arm in ("teacher","free")), "ordinary arm")
+    projection = "ordinary_selected" if ordinary else "diagnostic_all"
+    demand(cap.get("projection")==projection and arm in ("teacher","free","serial") and set(raw)==set(rs)==set(cap["terminal"]),"owners/arm")
+    vocab = None
+    for k,mat in raw.items():
+        demand(mat.ndim==2 and mat.shape[1]>=10 and mat.dtype==torch.float32
+               and mat.device.type=="cpu" and torch.isfinite(mat).all().item(),
+               "ordinary raw logits" if ordinary else "invalid raw rows")
+        if vocab is None:
+            vocab = mat.shape[1]
+        demand(mat.shape[1] == vocab, "inconsistent vocabulary")
+        tokens = cap["terminal"][k]["tokens"]
+        demand(type(tokens) is list and all(type(v) is int and 0 <= v < vocab for v in tokens),
+               "invalid delivered token")
+    case_check(case, vocab)
     gens={};gowners={};widths=set();flags=set();old=set();streak=mx=0;last=-1; emitted={k:[] for k in rs}
+    physical = {key: i for i,key in enumerate(rs,1)}  # same assignment as run_scheduler.submit
+    remaining = set()
+    history = {}
+    commits = dict.fromkeys(rs, 0)
+    peak = 0
     for c in cap["calls"]:
         phase,t,owners=c["phase"],c["tick"],c["owners"]
-        demand(type(t) is int and t>last and phase in ("prefill","decode"),"replayed tick");last=t
+        demand(type(t) is int and t==last+1 and phase in ("prefill","decode"),"replayed tick");last=t
+        active = checked_active(c)
+        peak = max(peak,len(active))
+        demand(peak <= (1 if arm == "serial" else lim["max_active"]), "max_active exceeded")
+        if arm != "serial":
+            remaining -= {k for k in rs if rs[k].get("cancel_tick") == t}
+        demand(remaining <= active.keys(), "active owner disappeared without release")
+        for key, (rid, gen, ver) in active.items():
+            demand(physical.get(key) == rid, "owner and physical ID disagree with submission")
+            spec = rs[key]
+            demand(pos[key] < len(spec["prompt_ids"]) + len(spec["forced_ids"])
+                   and (arm == "serial" or (spec.get("admit_tick",0) <= t and
+                       (spec.get("cancel_tick") is None or t < spec["cancel_tick"]))),
+                   "owner outside lifetime")
+            demand(gowners.setdefault(gen,key) == key and (key not in history or
+                   (history[key][0] == gen and history[key][1] <= ver)), "aliased active generation")
+            if practical:
+                demand(ver == commits[key], "stale or skipped KV version")
+            history[key] = (gen,ver)
         demand(0<len(owners)<=(1 if arm=="serial" else lim["max_batch_requests"]) and len(set(owners))==len(owners)
             and set(owners)<=set(rs) and all(len(c[k])==len(owners) for k in ("ids","positions","gens","selected"))
             and sum(map(len,c["ids"]))<=lim["max_batch_tokens"],"actual work budget/owners")
         if phase=="decode":
             widths.add(len(owners))
-            if any(rs[k].get("admit_tick",0)>0 for k in owners) and old.intersection(owners) and len(owners)>1:
+            # The joining owner must be distinct from a previously decoding
+            # owner in THIS call. An active or prefill-only peer is insufficient.
+            prior = old.intersection(owners)
+            if any(rs[new].get("admit_tick", 0) > rs[peer].get("admit_tick", 0)
+                   for new in owners if new not in old for peer in prior):
                 flags.add("require_live_join")
             old.update(owners)
             if any(r.get("cancel_tick") is not None and t>=r["cancel_tick"] for r in rs.values()):flags.add("require_post_cancel")
         elif len(owners)>1:flags.add("require_multi_prefill")
         due=c["decode_ready"];demand(type(due) is list and set(due)<=set(rs),"decode-ready")
+        demand(len(set(due)) == len(due) and set(due) ==
+               {k for k in active if pos[k] >= len(rs[k]["prompt_ids"])}, "decode readiness mismatch")
         streak=streak+1 if phase=="prefill" and due else 0;mx=max(mx,streak)
-        for k,ids,pp,g,sel in zip(owners,c["ids"],c["positions"],c["gens"],c["selected"]):
+        projected = []
+        for index,(k,ids,pp,g,sel) in enumerate(zip(owners,c["ids"],c["positions"],c["gens"],c["selected"])):
             r=rs[k];p=pos[k];l=len(r["prompt_ids"]);n=len(ids)
-            demand(n>0 and pp==list(range(p,p+n)) and len(g)==2 and all(type(x) is int for x in g),"positions/generation")
+            demand(n>0 and pp==list(range(p,p+n)) and len(g)==2 and
+                   all(type(x) is int for x in (*g,*ids,*pp)), "positions/generation")
             demand(gowners.setdefault(g[0],k)==k and (k not in gens or (gens[k][0]==g[0] and gens[k][1]<=g[1])),"stale/aliased owner")
             gens[k]=g
             if arm!="serial":demand(t>=r.get("admit_tick",0) and (r.get("cancel_tick") is None or t<r["cancel_tick"]),"late/cancelled work")
-            tok=cap["terminal"][k]["tokens"];seq=r["prompt_ids"]+(tok if arm=="free" else r["forced_ids"])
-            demand(ids==seq[p:p+n] and phase==("prefill" if p<l else "decode") and (p+n<=l if p<l else n==1),"wrong prefix or phase")
+            # A free Decode consumes the immediately preceding emission of this
+            # same owner and path, never another capture's prediction.
+            if p < l:
+                expected = r["prompt_ids"][p:p+n]
+            elif arm == "free":
+                expected = emitted[k][-1:]
+            else:
+                expected = r["forced_ids"][p-l:p-l+1]
+            demand(ids==expected and phase==("prefill" if p<l else "decode") and (p+n<=l if p<l else n==1),"wrong prefix or phase")
             if p<l:
                 demand(n<=lim["prefill_chunk_tokens"],"chunk bound")
                 if p>0:flags.add("require_chunked_prefill")
                 if p>0 and n==1 and p+n==l:flags.add("require_q1_suffix")
             if p+n>lim["page_size"]:flags.add("require_cross_page")
-            row=raw[k][p+n-1]
-            demand(sel==int(row.argmax()),"wrong last-row selection")
+            if practical and p+n<l:
+                demand(sel is None,"unused prompt row was selected")
+            else:
+                projected.append(index)
+                j = len(emitted[k]) if ordinary else p+n-1
+                demand(j < len(raw[k]), "missing ordinary head row" if ordinary else "missing raw row")
+                row=raw[k][j]
+                demand(type(sel) is int and sel==int(row.argmax()),"wrong last-row selection")
             if p>=l or p+n==l:emitted[k].append(sel)
             pos[k]+=n
+            commits[k]+=1
+        if practical and "output_indices" in c:
+            demand(c["output_indices"] == projected and all(type(i) is int for i in c["output_indices"]),
+                   "wrong projection owners")
+        remaining = {k for k in active if pos[k] < len(rs[k]["prompt_ids"]) + len(rs[k]["forced_ids"])}
+        after = c.get("remaining")
+        demand(type(after) is list and all(type(i) is int for i in after)
+               and len(after) == len(remaining) and set(after) == {physical[k] for k in remaining},
+               "missing or inconsistent active release")
     for k,r in rs.items():
         z=cap["terminal"][k];m=raw[k];cancel=arm!="serial" and r.get("cancel_tick") is not None
         demand(z["status"]==("cancelled" if cancel else "finished") and z["tokens"]==emitted[k],"terminal/delivery")
         n=len(r["prompt_ids"])+len(r["forced_ids"])
         demand((0<pos[k]<n if cancel else pos[k]==n),"partial or overlong run")
-        demand(m.ndim==2 and m.shape[0]==pos[k] and m.shape[1]>=10 and m.dtype==torch.float32
-            and m.device.type=="cpu" and torch.isfinite(m).all().item(),"invalid raw rows")
+        if practical and cancel:
+            t = r["cancel_tick"]
+            demand(t <= len(cap["calls"]) and physical[k] in cap["calls"][t-1]["remaining"],
+                   "cancellation without live owner")
+        demand(m.shape[0]==(len(emitted[k]) if ordinary else pos[k]),
+               "extra ordinary head rows" if ordinary else "invalid raw rows")
     if arm!="serial":
         a=case.get("assertions",{});demand(set(a.get("required_widths",[]))<=widths,"missing width")
         missing=[k for k in FLAGS if a.get(k) and k not in flags]
         demand(not missing,"missing actual observation: "+str(missing))
         demand("max_consecutive_prefills" not in a or mx<=a["max_consecutive_prefills"],"fairness exceeded")
-    return dict(widths=sorted(widths),flags=sorted(flags),rows=pos,max_prefill_streak_while_decode_ready=mx)
+    return dict(peak_active=peak,widths=sorted(widths),flags=sorted(flags),rows=pos,max_prefill_streak_while_decode_ready=mx)
 
 def score(rows):
     """Compare raw full vocab; float64 stable signed-log KL; ties ordered by vocabulary ID."""
@@ -144,18 +240,88 @@ def grade_numbers(case,teacher,hf,serial1,serial2,free):
             v["same_prefix_score"] is None or v["same_prefix_score"]["strict_pass"] for v in nat.values()),
         practical=all(v["practical_pass"] for v in scores.values()) and all(rep.values()))
 
-def check_ordinary_projection(full,ordinary):
-    """Fail if widening the LM head changed even one original selected row or service-issued token."""
+def check_ordinary_projection(full,ordinary,*,practical=False,case=None,arm="teacher"):
+    """Check the same schedule, but independently validate each practical trajectory.
+
+    Both paths must execute the same work. Only the predictions and, for free
+    Decode, their downstream token inputs may differ. C8 retains exact equality.
+    """
+    if practical:
+        validate_runs(case,full,arm,practical=True)
+        validate_runs(case,ordinary,arm,practical=True,ordinary=True)
+        demand(len(full["calls"]) == len(ordinary["calls"]), "ordinary tick count")
+        for a,b in zip(full["calls"],ordinary["calls"]):
+            independent = {"selected"}
+            if arm=="free" and a["phase"]=="decode":
+                independent.add("ids")
+            demand({k:v for k,v in a.items() if k not in independent} ==
+                   {k:v for k,v in b.items() if k not in independent}, "ordinary schedule differs")
+        for k,mat in ordinary["raw"].items():
+            demand(mat.shape[1]==full["raw"][k].shape[1],"ordinary vocabulary mismatch")
+            demand({key:v for key,v in full["terminal"][k].items() if key!="tokens"} ==
+                   {key:v for key,v in ordinary["terminal"][k].items() if key!="tokens"},
+                   "ordinary stop differs")
+        return sum(map(len,ordinary["raw"].values()))
+
     from tools.qualify_generic_decode import bitwise_equal
     demand(full.get("projection")=="diagnostic_all" and ordinary.get("projection")=="ordinary_selected"
            and full["terminal"]==ordinary["terminal"] and len(full["calls"])==len(ordinary["calls"])
            and set(full["raw"])==set(ordinary["raw"]),"ordinary execution mismatch")
     cursor=dict.fromkeys(full["raw"],0); checked=0
     for a,b in zip(full["calls"],ordinary["calls"]):
+        checked_active(a)
+        checked_active(b)
         demand(a==b,"ordinary work-item/selected tokens diverged")
-        for k,pp in zip(a["owners"],a["positions"]):
+        for k,pp in zip(a["owners"],a["positions"],strict=True):
+            demand(cursor[k]<len(ordinary["raw"][k]),"missing ordinary head row")
             x=full["raw"][k][pp[-1]];y=ordinary["raw"][k][cursor[k]]
             demand(bitwise_equal(x,y),"widened LM-head changed ordinary selected logits")
             cursor[k]+=1;checked+=1
     demand(all(ordinary["raw"][k].shape[0]==v for k,v in cursor.items()),"extra ordinary head rows")
     return checked
+
+
+def independent_trajectory(case, teacher, hf, serial1, serial2, free, numbers):
+    """Additional acceptance gate, separate from the frozen teacher distribution metrics.
+
+    Call after grade_numbers validates inputs, row counts, terminals and stops. A
+    cancelled client can lack outputs, but its committed prefix still counts.
+    """
+    from tools.qualify_generic_decode import bitwise_equal
+    owners = {}
+    for spec in case["requests"]:
+        key = spec["id"]
+        ref = hf["teacher"][key]
+        pred = hf["free"][key]
+        p = len(spec["prompt_ids"])
+        expected = p + len(spec["forced_ids"])
+        demand(len(ref["logits"]) == len(pred["logits"]) == expected and
+               ref["tokens"] == ref["logits"][p-1:].argmax(-1).tolist(),
+               "reference teacher outputs or length")
+        demand(bitwise_equal(pred["logits"][:p], ref["logits"][:p]),
+               "HF trajectory prompt changed")
+        natural = numbers["natural_greedy"][key]
+        full = spec.get("cancel_tick") is None
+        n = len(teacher["raw"][key])
+        same = natural["same_prefix_score"]
+        scores = {}
+        for label, cap in (("serial1", serial1), ("serial2", serial2)):
+            values = cap["raw"][key]
+            demand(len(values) == expected, "incomplete serial reference")
+            scores[label] = {phase: score(zip(values[sl], ref["logits"][sl]))
+                             for phase, sl in (("prefill", slice(0, p)), ("decode", slice(p, None)))}
+        controls = {
+            "batch_equals_serial": all(bitwise_equal(teacher["raw"][key], cap["raw"][key][:n])
+                                       for cap in (serial1, serial2)),
+            "serial_equals_repeat": numbers["serial_independent_bitwise"][key],
+            "serial_hf_strict": all(s["strict_pass"] for arm in scores.values() for s in arm.values()),
+            "serial_hf_practical": all(s["practical_pass"] for arm in scores.values() for s in arm.values()),
+            "free_hf_strict": same is not None and same["strict_pass"],
+            "free_hf_practical": same is not None and same["practical_pass"],
+            "free_trajectory": natural["first_divergent_generated_index"] is None and
+                natural["same_prefix_rows"] == len(free["raw"][key]) and
+                (not full or (natural["candidate_tokens"] == pred["tokens"] and
+                              len(free["raw"][key]) == expected)),
+        }
+        owners[key] = dict(checks=controls, serial_vs_hf=scores, passed=all(controls.values()))
+    return dict(owners=owners, passed=all(owner["passed"] for owner in owners.values()))

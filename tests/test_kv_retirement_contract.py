@@ -2,6 +2,7 @@
 
 These tests use an on-CPU page store and explicit reference attention, never a GPU.
 """
+import math
 import unittest
 from unittest.mock import patch
 
@@ -153,7 +154,15 @@ class KVRetirementContractTest(unittest.TestCase):
                     keys = k64[:visible, key_group[head]]
                     vals = v64[:visible, value_group[head]]
                     logits = (keys @ q64[pos, head]) / dim ** 0.5
-                    heads.append(logits.softmax(dim=0) @ vals)
+                    # BLAS GEMV can leave a nonzero residual even when pairs
+                    # cancel exactly. Sum the FP64 products independently so
+                    # changing CPU dispatch cannot turn exact zero into a
+                    # nonzero BF16 value. Keep the comparison exact.
+                    products = logits.softmax(dim=0)[:, None] * vals
+                    heads.append(torch.tensor(
+                        [math.fsum(column) for column in products.T.tolist()],
+                        dtype=torch.float64,
+                    ))
                 rows.append(torch.stack(heads))
             return torch.stack(rows).to(q.dtype)
 
@@ -183,6 +192,13 @@ class KVRetirementContractTest(unittest.TestCase):
                 torch.testing.assert_close(got, want, atol=0, rtol=0)
                 # Same production reference path, with only the K head
                 # assignment swapped in the fixture. Keep V untouched.
+                if start == 0:
+                    # At position 3 the swapped K scores are symmetric and
+                    # the four V terms antisymmetric, so this lane must be zero.
+                    dots = k64[:4, 1] @ q64[3, 0]
+                    self.assertTrue(torch.equal(dots, dots.flip(0)))
+                    self.assertTrue(torch.equal(v64[:4, 0, 1], -v64[:4, 0, 1].flip(0)))
+                    self.assertEqual(wrong_k[3, 0, 1].item(), 0.0)
                 torch.testing.assert_close(bad, wrong_k, atol=0, rtol=0)
                 self.assertGreater((bad.float() - want.float()).abs().max().item(), 0.125)
                 self.assertGreater((got.float() - wrong_v.float()).abs().max().item(), 0.125)

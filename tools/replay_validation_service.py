@@ -9,8 +9,58 @@ import time
 from urllib.request import ProxyHandler, Request, build_opener
 
 
+def checked_events(stream, owner, *, strict=True):
+    """Parse our one-data-line SSE protocol. Never infer a missing owner for release runs."""
+    if owner is not None and type(owner) is not int:
+        raise ValueError("invalid SSE request id")
+    event = None
+    count = 0
+    done = False
+    for raw in stream:
+        line = raw.decode("utf-8").rstrip("\r\n")
+        if not line:
+            if event is not None:
+                raise ValueError("missing SSE data")
+            continue
+        if done:
+            raise ValueError("event after termination")
+        if line.startswith("event: ") and event is None:
+            event = line[7:]
+            continue
+        if not line.startswith("data: ") or event not in ("token", "error", "done"):
+            raise ValueError("unexpected SSE framing")
+        data = json.loads(line[6:])
+        if not isinstance(data, dict):
+            raise ValueError("invalid SSE payload")
+        # Anonymous submissions receive an ID from the first delivered token.
+        if owner is None and event == "token":
+            owner = data.get("request_id")
+        if "request_id" in data or (strict and event == "token"):
+            if type(data.get("request_id")) is not int or data["request_id"] != owner:
+                raise ValueError("SSE owner mismatch")
+        if event == "token":
+            if type(data.get("token_id")) is not int or data["token_id"] < 0:
+                raise ValueError("invalid SSE token")
+            count += 1
+        else:
+            done = True
+            if event == "done":
+                status = data.get("status")
+                if status not in ("finished", "cancelled"):
+                    raise ValueError("invalid SSE terminal state")
+                if "output_tokens" in data or (strict and status == "finished"):
+                    if type(data.get("output_tokens")) is not int or data["output_tokens"] != count:
+                        raise ValueError("wrong SSE output count")
+                if strict and status == "finished" and (not count or data.get("finish_reason") not in ("length","eos")):
+                    raise ValueError("missing SSE completion or stop reason")
+        yield event, data
+        event = None
+    if not done or event is not None:
+        raise ValueError("missing SSE termination")
+
+
 def replay_one(url, sample, request_id, *, seed, max_new_tokens, eos_ids,
-               timeout, cancel_after_first):
+               timeout, cancel_after_first, strict=False):
     body = json.dumps({"request_id": request_id,
                        "prompt_tokens": sample["input_ids"],
                        "sampling": {"top_k": 1, "max_new_tokens": max_new_tokens},
@@ -23,25 +73,25 @@ def replay_one(url, sample, request_id, *, seed, max_new_tokens, eos_ids,
     tokens, first_at, last_at, status = [], None, None, "missing_terminal_event"
     try:
         with build_opener(ProxyHandler({})).open(request, timeout=timeout) as response:
-            event = None
-            for raw in response:
-                line = raw.decode("utf-8").strip()
-                if line.startswith("event: "):
-                    event = line[7:]
-                elif line.startswith("data: "):
-                    data = json.loads(line[6:])
-                    if event == "token":
-                        now = time.perf_counter()
-                        first_at = first_at or now
-                        last_at = now
-                        tokens.append(int(data["token_id"]))
-                        if cancel_after_first:
-                            status = "client_disconnect_after_first_token"
-                            break
-                    elif event == "done":
-                        status = data["status"]
-                    elif event == "error":
-                        status = "server_error: " + data["error"]
+            for event, data in checked_events(response, request_id, strict=strict):
+                if event == "token":
+                    now = time.perf_counter()
+                    first_at = first_at or now
+                    last_at = now
+                    tokens.append(data["token_id"])
+                    if cancel_after_first:
+                        status = "client_disconnect_after_first_token"
+                        break
+                elif event == "done":
+                    status = data["status"]
+                    if strict and status == "finished":
+                        eos = tokens[-1] in eos_ids
+                        if (len(tokens) > max_new_tokens or set(tokens[:-1]).intersection(eos_ids)
+                                or (not eos and len(tokens) != max_new_tokens)
+                                or data["finish_reason"] != ("eos" if eos else "length")):
+                            raise ValueError("wrong SSE generation or stop reason")
+                else:
+                    status = "server_error: " + data["error"]
     except Exception as error:
         status = "transport_error: " + str(error)
     ended = time.perf_counter()

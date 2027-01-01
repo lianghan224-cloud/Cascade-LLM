@@ -1,12 +1,13 @@
 """Exact architecture discovery. Reading a config is not permission to execute it."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 import json
 from threading import RLock
 from pathlib import Path
 from typing import Mapping
 
-from .model_contracts import Family, HeadGeometry, LayerSpec, undeclared, validate_layer, value
+from .model_contracts import (Family, HeadGeometry, LayerSpec, LLAMA_DENSE, QWEN3_DENSE,
+                              undeclared, validate_layer, value)
 from .model_families import BUILTIN_FAMILIES
 
 def raw_config(source):
@@ -59,6 +60,11 @@ def register_many(model_types, factory, origin=None, *, architectures=(), layer_
     semantics = undeclared if layer_semantics is None else layer_semantics
     if not callable(semantics) or type(independent_attention_width) is not bool:
         raise TypeError("invalid external model semantics")
+    # Only a registered adapter class with an explicit layer declaration can
+    # opt into a shared implementation. No checkpoint field selects a class.
+    implementation = getattr(factory, "dense_math", None) if layer_semantics is not None else None
+    if implementation is not LLAMA_DENSE and implementation is not QWEN3_DENSE:
+        implementation = None
     provided_origin = origin
     origin = origin or getattr(factory, "__module__", "external")
     with _LOCK:
@@ -72,11 +78,15 @@ def register_many(model_types, factory, origin=None, *, architectures=(), layer_
                 pending[name] = Family(name, aliases, factory, "external", origin,
                                        layer_semantics=semantics,
                                        independent_attention_width=independent_attention_width,
+                                       dense_math=implementation,
+                                       config_loader=("qwen_dense_metadata" if implementation is QWEN3_DENSE
+                                                      else "metadata"),
                                        route="external", public_entries=("serve",), execution_style="external",
                                        phased_route="phased", metadata_only_serve=False)
                 continue
             if (existing.factory is factory and existing.origin == origin and existing.architectures == aliases
                     and existing.layer_semantics is semantics
+                    and existing.dense_math is implementation
                     and existing.independent_attention_width == independent_attention_width):
                 continue
             if (name in _BUILTINS and isinstance(existing.factory, str)
@@ -104,7 +114,11 @@ class ModelSpec:
     @property
     def executor_kind(self): return self.family.executor_kind
     @property
-    def text_config(self): return value(self.config, "text_config") or self.config
+    def text_config(self):
+        config = value(self.config, "text_config") or self.config
+        if self.family.dense_math is not None:
+            return self.family.dense_math.normalize(config)
+        return config
     @property
     def origin(self): return self.family.origin
     @property
@@ -173,6 +187,31 @@ def resolve_model(config_or_checkpoint, task="text"):
             config = copy(config)
             config.model_type = family.model_type
     return ModelSpec(family, config, task, tuple(arch))
+
+def check_dense_execution(spec, geometry, executor_type):
+    """Reconcile a trusted Dense implementation with this exact config and layer ABI.
+
+    Physical tensors and their roles are checked separately by lower_dense_layout
+    and the checkpoint manifest, before arena allocation.
+    """
+    impl = spec.family.dense_math
+    if (impl is None or resolve_model(spec.config).family is not spec.family
+            or spec.family.independent_attention_width is not impl.independent_attention_width
+            or executor_type is not getattr(import_module(impl.executor[0]), impl.executor[1])):
+        raise ValueError("unregistered or incompatible Dense executor binding")
+    # Recompute the canonical geometry, independently of extension overrides.
+    base = getattr(import_module(impl.adapter[0], __package__), impl.adapter[1])
+    expected = base().build_geometry(spec.config)
+    if replace(expected, model_id=geometry.model_id) != geometry:
+        raise ValueError("registered Dense geometry disagrees with executor")
+    layers = spec.layers
+    impl.causal_window(spec.config)
+    if (len(layers) != expected.num_hidden_layers
+            or any(layer.qk_norm != impl.qk_norm for layer in layers)):
+        raise ValueError("registered layer semantics conflict with Dense executor")
+    from .dense_weight_layout import slots
+    slots(expected, layers)
+
 
 def require_entry(spec, command):
     if not isinstance(spec, ModelSpec) or resolve_model(spec.config, task=spec.task).family is not spec.family:

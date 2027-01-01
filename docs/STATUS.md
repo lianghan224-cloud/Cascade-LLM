@@ -1,5 +1,19 @@
 # Current status
 
+## T08 integration candidate
+
+This branch combines the Native runtime, Docker Quickstart and the T08
+single-GPU validation tools. The release inputs still need to be frozen,
+built and installed in a clean environment. No 8B result is claimed for
+this source revision. The first planned study uses one approved dense
+BF16 model on one L40S. Validation applies only to the tested revision,
+model, hardware and configuration.
+
+See the [local entry points](T08_R7_ENTRY.zh-CN.md), [single-card
+preflight](T08_R77_DEPLOY.zh-CN.md) and [quality checks](T08_R75_QUALITY.zh-CN.md).
+The external verification files and deployment media are supplied separately.
+The historical results below refer to their original builds.
+
 ## Unified continuous batching V3 test candidate
 
 Source inventory tested on one RTX 3090 (SM86), Torch 2.4.1+cu121:

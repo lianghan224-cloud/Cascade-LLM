@@ -835,7 +835,7 @@ def initialize(args):
     print(preflight.format_text(), flush=True)
 
     sampling = sampling_from_args(args)
-    stop_token_ids = collect_stop_token_ids(config, tokenizer)
+    stop_token_ids = collect_stop_token_ids(config, tokenizer, checkpoint=args.checkpoint)
     profile_enabled = args.profile or args.run_report is not None
     c6_timing = GenerationTiming(resource_config(
         args.checkpoint, config, policy, device,

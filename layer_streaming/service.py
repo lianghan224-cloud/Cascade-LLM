@@ -2,18 +2,27 @@
 
 import json
 from collections import deque
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Empty, Queue
 import select
-from threading import Event, RLock, Thread, current_thread
+from threading import Event, Lock, RLock, Thread, current_thread
 from time import perf_counter
 
 import torch
 
 from .batch_scheduler import BatchAdmissionQueueFull
-from .chat import SamplingConfig
+from .chat import SamplingConfig, validated_stop_ids
+from .kv.types import host_index
+
+
+_AUTO_HTTP_ID = object()
+
+
+def _check_http_request_id(value):
+    if type(value) is not int or not 0 <= value < 2 ** 63 - 1:
+        raise ValueError("request_id must be a non-negative integer below 2^63-1")
 
 
 def sse_event(event, value):
@@ -58,8 +67,14 @@ class StreamingBatchService:
                  timing=None, timing_sink=None, default_eos_token_ids=(), chat_template_date=None,
                  pull_delivery=False, batch_demand_policy=None):
         self.scheduler = scheduler
+        self._window = getattr(scheduler, "_window", None)
+        self.delivery_observer = None
+        from .dense_fusion import selected
+        self._worker_fusions = selected()
         self.tokenizer = tokenizer
-        self.default_eos_token_ids = frozenset(default_eos_token_ids)
+        config = getattr(getattr(scheduler, "executor", None), "config", None)
+        self.default_eos_token_ids = validated_stop_ids(
+            default_eos_token_ids, getattr(config, "vocab_size", None), "service")
         self.chat_template_date = chat_template_date
         self.streams = {}
         self.generated = {}
@@ -76,6 +91,8 @@ class StreamingBatchService:
         self.completed_timings = deque(maxlen=64)
         self.token_counts = {}
         self.lock = RLock()
+        self._cancel_guard = Lock()
+        self._cancel_waiters = 0
         self.max_pending_events = int(max_pending_events)
         if self.max_pending_events < 2:
             raise ValueError("max_pending_events must be at least two")
@@ -105,7 +122,7 @@ class StreamingBatchService:
         """Legacy service output-row count. Not a physical Attention batch width."""
         return self.peak_emitted_rows
 
-    def submit(self, request_id, prompt_tokens, *, _borrow_for_http=False, **kwargs):
+    def submit(self, request_id, prompt_tokens, *, _borrow_for_http=False, _sampling_options=None, **kwargs):
         with self.lock:
             if self._stop.is_set():
                 raise RuntimeError("streaming service is closed")
@@ -113,13 +130,25 @@ class StreamingBatchService:
                 raise ValueError("early HTTP queue binding requires the batch demand policy")
             request_start_seconds = kwargs.pop("request_start_seconds", None)
             timing_scope = kwargs.pop("_timing_scope", None)
-            if request_id is None:
+            if request_id is _AUTO_HTTP_ID or request_id is None:
+                http = request_id is _AUTO_HTTP_ID
                 request_id = 1 if self.last_request_id is None else self.last_request_id + 1
-            request_id = int(request_id)
+                if http:
+                    # Check exhaustion under the same lock as allocation.
+                    _check_http_request_id(request_id)
+            request_id = host_index(request_id, "request_id")
             if self.last_request_id is not None and request_id <= self.last_request_id:
                 raise ValueError("stream request IDs must increase within one service instance")
             if request_id in self.streams:
                 raise ValueError("duplicate stream request ID")
+            if _sampling_options is not None:
+                # Select the capability of the actual destination under the same
+                # lock as dispatch, including round-robin replica selection.
+                target = self.scheduler
+                if hasattr(target, "next_replica"):
+                    target = target.replicas[target.next_replica]
+                kwargs["sampling"] = SamplingConfig.for_executor(
+                    getattr(target, "executor", None), **_sampling_options)
             kwargs.setdefault("eos_token_ids", self.default_eos_token_ids)
             request = self.scheduler.submit(request_id, prompt_tokens, **kwargs)
             self.last_request_id = request_id
@@ -243,9 +272,19 @@ class StreamingBatchService:
             record = timing.end(self.token_counts[request_id])
             self.completed_timings.append((request_id, record))
             if self.timing_sink is not None:
-                self.timing_sink(request_id, record)
+                # A callback may synchronously detach its own stream. Reserve
+                # the terminal event before re-entry, but keep sink failures
+                # eligible for the normal fail-closed error notification.
+                self.completed.add(request_id)
+                try:
+                    self.timing_sink(request_id, record)
+                except Exception as error:
+                    self.completed.discard(request_id)
+                    if request_id not in self.streams:
+                        queue.put_nowait(("error", {"error": str(error)}))
+                    raise
         queue.put_nowait((event, value))
-        if event in {"done", "error"}:
+        if event in {"done", "error"} and request_id in self.streams:
             self.completed.add(request_id)
         if cleanup_error is not None:
             self._check_scheduler_health(cleanup_error)
@@ -290,38 +329,53 @@ class StreamingBatchService:
 
     @torch.inference_mode()
     def _run_background(self):
+        # ContextVars do not propagate to a new service thread. Recreate just
+        # the explicit selection, with its own launch context and module lifetime.
+        from .dense_fusion import fusion_scope
         try:
-            while not self._stop.is_set():
-                with self.lock:
-                    self._retry_pending_cleanup()
-                    if self._stop.is_set():
-                        return
-                    has_cleanup = any(attempts < 3 for _, attempts in self._cleanup_retries.values())
-                    if not self.streams and not has_cleanup:
-                        if self._pump_thread is current_thread():
-                            self._pump_thread = None
-                        return
-                    if self.batch_demand_policy is not None:
-                        try:
-                            self._expire_batch_consumers()
-                            pending = self.scheduler.has_consumer_work(frozenset(self._consumer_demand))
-                        except Exception as error:
-                            self._fail_pending_streams(error)
-                            pending = False
-                    elif self.pull_delivery:
-                        pending = self.scheduler.next_single_request_id() in self._consumer_demand
-                    else:
-                        pending = any(item not in self.completed for item in self.streams)
-                    self._wake.clear()
-                if not pending or not self.pump():
-                    self._wake.wait(0.1)
+            observer = (self._window.trace.fusion if self._window is not None
+                        and self._window.trace.observe else None)
+            with (fusion_scope(self._worker_fusions, observer=observer)
+                  if self._worker_fusions else nullcontext()):
+                self._pump_loop()
         except Exception as error:
             with self.lock:
+                if self._worker_fusions:
+                    self.cleanup_errors.append((None, str(error)))
                 self._fail_pending_streams(error)
         finally:
             with self.lock:
                 if self._pump_thread is current_thread():
                     self._pump_thread = None
+
+    def _pump_loop(self):
+        while not self._stop.is_set():
+            with self.lock:
+                self._retry_pending_cleanup()
+                if self._stop.is_set():
+                    return
+                has_cleanup = any(attempts < 3 for _, attempts in self._cleanup_retries.values())
+                # A fused actor owns lazily compiled modules for its entire
+                # service lifetime, including back-to-back timing requests.
+                if (not self.streams and not has_cleanup and not self._worker_fusions
+                        and (self._window is None or not self.scheduler.has_consumer_work(frozenset()))):
+                    if self._pump_thread is current_thread():
+                        self._pump_thread = None
+                    return
+                if self.batch_demand_policy is not None:
+                    try:
+                        self._expire_batch_consumers()
+                        pending = self.scheduler.has_consumer_work(frozenset(self._consumer_demand))
+                    except Exception as error:
+                        self._fail_pending_streams(error)
+                        pending = False
+                elif self.pull_delivery:
+                    pending = self.scheduler.next_single_request_id() in self._consumer_demand
+                else:
+                    pending = any(item not in self.completed for item in self.streams)
+                self._wake.clear()
+            if not pending or not self.pump():
+                self._wake.wait(0.1)
 
     def _start_background(self):
         with self.lock:
@@ -350,9 +404,18 @@ class StreamingBatchService:
             self._retire_completed_batch_streams()
         thread = self._pump_thread
         if thread is not None and thread is not current_thread():
-            thread.join(timeout=2)
-        with self.lock:
+            timeout = (self._window.timeout_seconds if self._window is not None else
+                       10 if self._worker_fusions else 2)
+            thread.join(timeout=timeout)
+            if self._window is not None and thread.is_alive():
+                raise TimeoutError("pipeline service worker did not drain")
+        if self._worker_fusions and thread is not None and thread.is_alive():
+            raise RuntimeError("fused service worker did not finish module teardown")
+        if self._window is not None:
             self.scheduler.close()
+        with self.lock:
+            if self._window is None:
+                self.scheduler.close()
             # Finalization retries outstanding cleanup, irrespective of whether
             # the client is still attached.
             for request_id in tuple(self._cleanup_pending):
@@ -361,6 +424,8 @@ class StreamingBatchService:
                 if request_id not in self.streams:
                     self._retire_request(request_id)
             self._retire_completed_batch_streams()
+            if self._worker_fusions and self._fatal_error is not None:
+                raise RuntimeError("fused service worker failed: " + self._fatal_error)
 
     def is_ready(self):
         return (not self._stop.is_set()
@@ -402,9 +467,8 @@ class StreamingBatchService:
                                  "sampling", "eos_token_ids", "seed"}
         if unknown:
             raise ValueError("unsupported request field")
-        if "request_id" in body and (type(body["request_id"]) is not int
-                                     or not 0 <= body["request_id"] < 2 ** 63 - 1):
-            raise ValueError("request_id must be a non-negative integer below 2^63-1")
+        if "request_id" in body:
+            _check_http_request_id(body["request_id"])
         if type(body.get("seed", 0)) is not int or not 0 <= body.get("seed", 0) < 2 ** 63:
             raise ValueError("seed must be an unsigned 63-bit integer")
         keys = body.keys() & {"prompt", "prompt_tokens", "messages"}
@@ -428,16 +492,30 @@ class StreamingBatchService:
             raise ValueError("sampling must be an object")
         if _timing_scope is not None:
             options["_timing_scope"] = _timing_scope
-        sampling = SamplingConfig(**body.get("sampling", {})).validate()
         if _borrow_for_http:
             options["_borrow_for_http"] = True
         return self.submit(
-            body.get("request_id"), prompt, sampling=sampling,
+            body.get("request_id", _AUTO_HTTP_ID), prompt, _sampling_options=body.get("sampling", {}),
             seed=body.get("seed", 0), request_start_seconds=started, **options,
         )
 
+    @contextmanager
+    def _cancellation(self):
+        # The model step owns the service lock and must finish before KV can
+        # be released. Announce the waiter first: RLock has no FIFO guarantee.
+        with self._cancel_guard:
+            self._cancel_waiters += 1
+        try:
+            with self.lock:
+                yield
+        finally:
+            with self._cancel_guard:
+                self._cancel_waiters -= 1
+            self._wake.set()
+
     def cancel(self, request_id):
-        with self.lock:
+        request_id = host_index(request_id, "request_id")
+        with self._cancellation():
             if request_id not in self.streams or request_id in self.completed:
                 # Explicit cancellation can retry cleanup without publishing a
                 # second terminal event. HTTP finalizers do not take this path.
@@ -450,6 +528,10 @@ class StreamingBatchService:
                         self._retire_request(request_id)
                 return
             error = self._cancel_scheduler_request(request_id)
+            if (error is None and self._window is not None
+                    and self.scheduler.completion_won(request_id)):
+                # Commit already won this race. The pump owns its terminal event.
+                return
             try:
                 if error is None:
                     self._enqueue(request_id, "done", {"status": "cancelled"})
@@ -470,12 +552,34 @@ class StreamingBatchService:
             self._fail_pending_streams(error)
 
     def pump(self):
+        if self._window is not None:
+            # Snapshot credits only. A disconnect can cancel a live owner
+            # during compute without blocking on PP transport or fence waits.
+            try:
+                with self.lock:
+                    if self._stop.is_set():
+                        return
+                    self._retry_pending_cleanup()
+                    self._expire_batch_consumers()
+                    demand = frozenset(self._consumer_demand)
+                    if self._stop.is_set() or not self.scheduler.has_consumer_work(demand):
+                        return
+                result = self.scheduler.step(consumer_demand=demand)
+                with self.lock:
+                    return self._publish(result)
+            except Exception as error:
+                with self.lock:
+                    self._fail_pending_streams(error)
+                return
         with self.lock:
             if self._stop.is_set():
                 return
             try:
                 self._retry_pending_cleanup()
                 if not self._stop.is_set():
+                    with self._cancel_guard:
+                        if self._cancel_waiters:
+                            return False
                     return self._pump_once()
             except Exception as error:
                 self._fail_pending_streams(error)
@@ -494,6 +598,9 @@ class StreamingBatchService:
                     and self.scheduler.next_single_request_id() not in self._consumer_demand):
                 return
             result = self.scheduler.step()
+        return self._publish(result)
+
+    def _publish(self, result):
         emitted = getattr(result, "emitted", result)
         self.peak_emitted_rows = max(self.peak_emitted_rows, len(emitted))
         failures = getattr(result, "failures", {})
@@ -551,6 +658,7 @@ class StreamingBatchService:
 
     def events(self, request_id, *, disconnected=None, _borrowed_queue=None):
         """Yield structured events for terminal chat and offline batch callers."""
+        request_id = host_index(request_id, "request_id")
         if self.batch_demand_policy is None:
             queue = self.streams[request_id]
         elif _borrowed_queue is not None:
@@ -614,7 +722,8 @@ class StreamingBatchService:
 
     def release_stream(self, request_id, *, cancel=True):
         """Detach the consumer without forgetting unfinished scheduler cleanup."""
-        with self.lock:
+        request_id = host_index(request_id, "request_id")
+        with (self._cancellation() if cancel else self.lock):
             if request_id not in self.streams:
                 return
             try:
@@ -625,7 +734,8 @@ class StreamingBatchService:
                         # cancel recorded the failure and published a terminal error.
                         pass
             finally:
-                self.streams.pop(request_id, None)
+                # A timing callback may already have retired this owner.
+                registered = self.streams.pop(request_id, None) is not None
                 self._consumer_demand.discard(request_id)
                 if self.batch_demand_policy is not None:
                     self._consumer_idle_since.pop(request_id, None)
@@ -635,7 +745,7 @@ class StreamingBatchService:
                 self.request_timings.pop(request_id, None)
                 self.token_counts.pop(request_id, None)
                 self.completed.discard(request_id)
-                if request_id not in self._cleanup_pending:
+                if registered and request_id not in self._cleanup_pending:
                     self._retire_request(request_id)
 
     def stream(self, request_id, *, disconnected=None, _borrowed_queue=None):
@@ -649,6 +759,7 @@ class StreamingBatchService:
 
     def collect(self, request_id, *, disconnected=None, _borrowed_queue=None):
         """Collect one submitted request through the same scheduler as SSE."""
+        request_id = host_index(request_id, "request_id")
         tokens = []
         text = None
         kwargs = {}
@@ -664,8 +775,12 @@ class StreamingBatchService:
                     tokens.append(value["token_id"])
                     text = value.get("text")
                 elif event == "done":
-                    return {"request_id": request_id, "token_ids": tokens,
-                            "text": text, "status": value["status"]}
+                    result = {"request_id": request_id, "token_ids": tokens,
+                              "text": text, "status": value["status"]}
+                    if hasattr(self, "entry_identity"):
+                        # Manifest CLI and HTTP JSON expose the same reason as SSE.
+                        result["finish_reason"] = value.get("finish_reason", value["status"])
+                    return result
         raise RuntimeError("batch request ended without a terminal event")
 
 
@@ -676,6 +791,11 @@ def make_http_server(service, host="127.0.0.1", port=0, *, readiness=None):
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            if getattr(service, "_window", None) is not None:
+                self.connection.settimeout(service.batch_demand_policy.write_timeout_seconds)
 
         def do_POST(self):
             request_started = perf_counter()
@@ -726,6 +846,18 @@ def make_http_server(service, host="127.0.0.1", port=0, *, readiness=None):
             if borrowed_queue is not None:
                 delivery["_borrowed_queue"] = borrowed_queue
             stream = None
+            delivery_observer = getattr(service, "delivery_observer", None)
+            token_offset = 0
+
+            def record_frame(frame):
+                nonlocal token_offset
+                if delivery_observer is not None:
+                    owner = request if borrowed_queue is not None else None
+                    receipt = getattr(owner, "remote_admission_receipt", None)
+                    delivery_observer(request_id, frame, receipt, token_offset)
+                    if frame is not None and frame.startswith(b"event: token"):
+                        token_offset += 1
+
             try:
                 if service.batch_demand_policy is not None:
                     self.connection.settimeout(service.batch_demand_policy.write_timeout_seconds)
@@ -756,9 +888,11 @@ def make_http_server(service, host="127.0.0.1", port=0, *, readiness=None):
                 for event in stream:
                     self.wfile.write(event)
                     self.wfile.flush()
+                    record_frame(event)
             except (BrokenPipeError, ConnectionResetError):
-                pass
+                record_frame(None)
             except TimeoutError:
+                record_frame(None)
                 if service.batch_demand_policy is None:
                     raise
             finally:

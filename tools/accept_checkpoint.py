@@ -27,7 +27,7 @@ from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
     resolve_execution_policy,
 )
-from layer_streaming.config_cli import parse_with_config  # noqa: E402
+from layer_streaming.config_cli import parse_with_config, resolve_kv_prefill_default  # noqa: E402
 from layer_streaming.model_config import load_local_model_config, require_qualified_streaming_model  # noqa: E402
 from compare_reference import (  # noqa: E402
     compare,
@@ -140,7 +140,7 @@ def parse_args():
             "Use this only after verifying that the CUDA pinned allocator works."
         ),
     )
-    return parse_with_config(parser)
+    return resolve_kv_prefill_default(parse_with_config(parser))
 
 
 def tokenizer_report(tokenizer, geometry):

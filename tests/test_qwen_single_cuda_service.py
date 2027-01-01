@@ -33,6 +33,13 @@ class QwenSingleServeTest(unittest.TestCase):
         parser=argparse.ArgumentParser()
         with mock.patch.dict("os.environ",{},clear=True):
             validate_qwen_service_args(SimpleNamespace(**args),parser)
+            generic = dict(args, kv_attention_backend="generic_cuda", page_count=7, prefill_chunk_tokens=81)
+            limits = validate_qwen_service_args(SimpleNamespace(**generic), parser)
+            self.assertEqual((limits.max_request_length, limits.max_visible_length), (112, 81))
+            for bad in (dict(page_count=5), dict(max_active=2), dict(host="0.0.0.0"),
+                        dict(kv_prefill_backend=None), dict(page_size=32)):
+                with self.subTest(bad=bad), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    validate_qwen_service_args(SimpleNamespace(**dict(generic, **bad)), parser)
             long_args = {**args, "kv_attention_backend": "native_flash_sdpa_decode_2k",
                          "page_count": 129, "prefill_chunk_tokens": 2050}
             long = validate_qwen_service_args(SimpleNamespace(**long_args),parser)

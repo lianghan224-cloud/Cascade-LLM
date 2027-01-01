@@ -113,10 +113,11 @@ class GatewayTests(unittest.TestCase):
                             config=SimpleNamespace(vocab_size=99, max_position_embeddings=128)),
             SimpleNamespace(device=torch.device("cpu")))
         tok = SimpleNamespace(chat_template="template", eos_token_id=5, unk_token_id=98,
+            all_special_tokens=["<|eom_id|>"], all_special_ids=[9],
             encode=Mock(return_value=[1, 2]), apply_chat_template=Mock(return_value=[1, 7, 8]),
             convert_tokens_to_ids=lambda s: 9 if s == "<|eom_id|>" else 98,
             decode=lambda tokens, **kw: "")
-        stops = collect_stop_token_ids(SimpleNamespace(eos_token_id=[5, 6]), tok)
+        stops = collect_stop_token_ids(SimpleNamespace(model_type="llama", eos_token_id=[5, 6]), tok)
         self.service = StreamingBatchService(self.scheduler, tokenizer=tok,
                                              default_eos_token_ids=stops)
         self.addCleanup(self.service.close)

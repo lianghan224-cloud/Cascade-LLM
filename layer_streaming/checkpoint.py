@@ -243,7 +243,35 @@ class CheckpointManifest:
             weight_map=dict(weight_map or {}),
         )
 
-    def validate(self, expected_specs, allow_extra=False):
+    def validate_word_tie(self, aliases):
+        """Verify any redundant physical Head without materializing either full weight."""
+        alias, target = "lm_head.weight", "model.embed_tokens.weight"
+        if aliases.get(alias) != target:
+            return
+        if target not in self.tensors:
+            raise ValueError("missing tied embedding")
+        if alias not in self.tensors:
+            return
+        a, b = self.tensors[target], self.tensors[alias]
+        if a.shape != b.shape or a.dtype != b.dtype or a.nbytes != b.nbytes:
+            raise ValueError("conflicting tied embedding and output geometry")
+        # Safetensors data_offsets are relative to the payload, including in
+        # sharded models. Compare bytes to distinguish signed zero and NaN payloads.
+        with open(a.file, "rb") as source, open(b.file, "rb") as extra:
+            for handle, meta in ((source, a), (extra, b)):
+                raw = handle.read(8)
+                if len(raw) != 8:
+                    raise ValueError("truncated tied weight header")
+                handle.seek(8 + int.from_bytes(raw, "little") + meta.data_offsets[0])
+            remaining = a.nbytes
+            while remaining:
+                size = min(1 << 20, remaining)
+                chunk = source.read(size)
+                if len(chunk) != size or chunk != extra.read(size):
+                    raise ValueError("conflicting or truncated tied embedding and output weights")
+                remaining -= size
+
+    def validate(self, expected_specs, allow_extra=False, *, reject_extra_projection_bias=False):
         expected_specs = tuple(expected_specs)
         expected = {
             spec.name: spec for spec in expected_specs if spec.alias_of is None
@@ -287,9 +315,25 @@ class CheckpointManifest:
                 dtype_mismatches.append(
                     ManifestMismatch(name, tensor.dtype, spec.storage_dtype)
                 )
+        # A tied export may physically store the same embedding twice.
+        # The expected model, never an untrusted serialized alias table, owns
+        # this exception. Keep both records for disk and index accounting.
+        extra = set(self.tensors).difference(expected)
+        if expected_aliases.get("lm_head.weight") == "model.embed_tokens.weight":
+            try:
+                self.validate_word_tie(expected_aliases)
+            except (OSError, ValueError) as error:
+                errors.append(str(error))
+            else:
+                extra.discard("lm_head.weight")
         unexpected = ()
         if not allow_extra:
-            unexpected = tuple(sorted(set(self.tensors).difference(expected)))
+            unexpected = tuple(sorted(extra))
+        elif reject_extra_projection_bias:
+            unexpected = tuple(sorted(
+                k for k in self.tensors if k not in expected and k.endswith(".bias")
+                and (".self_attn." in k or ".mlp." in k)
+            ))
         return ManifestValidation(
             checkpoint=self.root,
             missing=tuple(sorted(set(expected).difference(self.tensors))),
