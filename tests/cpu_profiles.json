@@ -4,6 +4,9 @@
   "hf_reference_profiles": ["backend_plan", "hf_reference", "native_runtime", "dense_controls", "t08_regression"],
   "supervised_t08": ["test_t08_pipe_faults", "test_t08_pipe_runtime", "test_t08_rank_physical"],
   "loopback": {
+    "test_hc_public_entry_loopback": ["PublicEntryLoopback.test_new_dense_through_three_real_commands_exact_aten_and_hf"],
+    "test_unified_entry_loopback": ["ManifestHTTP.test_wire_concurrence_refusal_disconnect_and_recovery"],
+    "test_native_varlen_http_loopback": ["NativeVarlenHTTPLoopback.test_real_clients_share_scheduler_join_and_cancel"],
     "test_maturity_generation_http": ["TinyGenerationHTTP.test_http_json_and_sse_share_defaults_and_reject_bad_limits"],
     "test_maturity_integration_http": ["InstalledDelivery.test_repeated_prompt_owner_order_and_real_sse_reasons_match_cli_hf"],
     "test_release_d2_http": ["ReleaseD2HTTP.test_sse_packed_ragged_admission_cancel_and_committed_delivery"],

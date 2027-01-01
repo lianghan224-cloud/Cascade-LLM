@@ -1,5 +1,7 @@
 # Cascade-LLM
 
+**使用范围**　项目自研内容保留所有权利，暂未授予开源许可。商业使用或再分发请事先联系项目权利人。适用法律、托管平台条款及第三方许可赋予的权利不受影响。详见[权利说明](NOTICE)和[第三方声明](docs/THIRD_PARTY_NOTICES.md)。
+
 Cascade-LLM 面向**大内存、小显存 GPU 工作站**。模型权重常驻主机内存，执行时只把接下来需要的权重单元传到 GPU。GPU 权重槽、分页 KV 和临时工作区分别预算。项目目标是让整套权重超过显存的模型也能运行。
 
 > **T08 集成候选**　当前分支汇集 Native、Docker Quickstart 和单卡验证工具。正式套件、安装复核和真实 8B 验证尚未完成。详见[验证范围](docs/STATUS.md)和[首组验证说明](docs/T08_R77_DEPLOY.zh-CN.md)。
@@ -68,7 +70,7 @@ V3 在单张 RTX 3090 上用 Qwen3-8B 处理四条短 HTTP 请求，合计生成
 
 在正确性测试中，批宽为 1、2、4 时，每步记录的模型主机到 GPU（H2D）逻辑传输量都约为 **14.10 GiB**。这是框架记录的传输字节数，不是实测的 PCIe 带宽。以上结果只适用于这组短序列负载，不宜外推。
 
-后续要将生产准入与实际模型权重绑定，扩大数值验证矩阵，补齐长时间 GPU 资源生命周期测试，并验证模型权重确实超过显存的负载。详见[架构说明](docs/ARCHITECTURE_FINAL.md)、[待验证清单](docs/VALIDATION_QUEUE.md)和[文档索引](docs/README.md)。本仓库尚未发布维护者选定的许可证；第三方组件见[第三方声明](docs/THIRD_PARTY_NOTICES.md)。
+后续要将生产准入与实际模型权重绑定，扩大数值验证矩阵，补齐长时间 GPU 资源生命周期测试，并验证模型权重确实超过显存的负载。详见[架构说明](docs/ARCHITECTURE_FINAL.md)、[待验证清单](docs/VALIDATION_QUEUE.md)和[文档索引](docs/README.md)。
 
 显式研究入口和部署回滚：[单卡 Dense 清单、CPU 对照及离线运行](docs/DENSE_ENTRY_RELEASE.zh-CN.md)。现有默认后端不变。
 

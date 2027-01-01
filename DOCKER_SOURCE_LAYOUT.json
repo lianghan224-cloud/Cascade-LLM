@@ -12,6 +12,9 @@
     ".github/workflows/tests.yml": {
       "executable": false
     },
+    "NOTICE": {
+      "executable": false
+    },
     "README.md": {
       "executable": false
     },
@@ -1046,6 +1049,9 @@
     },
     "scripts/chat_llama31_70b.sh": {
       "executable": true
+    },
+    "scripts/check_wheel_notice.py": {
+      "executable": false
     },
     "scripts/download_codellama34b_bf16.sh": {
       "executable": true

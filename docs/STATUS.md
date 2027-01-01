@@ -71,4 +71,4 @@ For that earlier milestone, see [architecture](ARCHITECTURE_FINAL.md), [test sta
 
 The generic NVRTC provider supports only sm80/sm86/sm89/sm90 in its current code. GPU/model experiments require a separately authorized target GPU and fresh environment checks. A single request short smoke is the first target; full logits, model correctness, Dense actual hits and cleanup proof are separate gates.
 
-The repository has no maintainer-selected LICENSE. Private local testing does not settle redistribution rights; preserve third-party and model licenses.
+The project reserves rights in its original material. See [NOTICE](../NOTICE) and the [third-party inventory](THIRD_PARTY_NOTICES.md) for the scope of this decision.

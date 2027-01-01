@@ -14,6 +14,8 @@ on:
       - ".github/workflows/tests.yml"
       - "compose*.yaml"
       - "pyproject.toml"
+      - "NOTICE"
+      - "scripts/check_wheel_notice.py"
       - "requirements.lock"
       - ".dockerignore"
       - "SOURCE_SHA256SUMS"
@@ -23,11 +25,16 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   compose-and-contracts:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify source and test inventory
         run: python3 -I deployment/docker/source_integrity.py verify --root .
       - name: Check the same source inventory as the CPU suite
@@ -50,6 +57,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify source and test inventory
         run: python3 -I deployment/docker/source_integrity.py verify --root .
       - uses: docker/setup-buildx-action@v3
@@ -102,6 +111,10 @@ jobs:
           image=$(docker image inspect --format '{{.Id}}' cascade-llm:source-integrity-ci)
           [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+          container=$(docker create --network none "$image")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/opt/cascade/NOTICE" "$RUNNER_TEMP/NOTICE"
+          cmp NOTICE "$RUNNER_TEMP/NOTICE"
           docker run --pull=never --rm -e CUDA_VISIBLE_DEVICES=-1 -e NVIDIA_VISIBLE_DEVICES=void --network none --read-only --no-healthcheck \
             --cap-drop ALL --security-opt no-new-privileges:true \
             --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \

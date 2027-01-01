@@ -82,8 +82,14 @@ class CPUProfileMatrix(unittest.TestCase):
     def test_loopback_is_separate_and_includes_every_declared_test(self):
         config = load(CONFIG)
         ids = expected_ids(config)
-        self.assertEqual(len(ids), 9)
-        self.assertEqual(len(config["loopback"]), 8)
+        declared = config["loopback"]
+        self.assertEqual(len(ids), sum(len(methods) for methods in declared.values()))
+        for source in (ROOT / "tests").glob("test_*_loopback.py"):
+            self.assertIn(source.stem, declared)
+            bad = copy.deepcopy(config)
+            del bad["loopback"][source.stem]
+            with self.subTest(omitted=source.stem), self.assertRaisesRegex(ValueError, source.stem):
+                expected_ids(bad)
         self.assertIn("tools/run_cpu_loopback.py --output",
                       (ROOT / ".github/workflows/tests.yml").read_text())
         module = next(iter(config["loopback"]))

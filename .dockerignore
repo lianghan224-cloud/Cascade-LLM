@@ -3,6 +3,7 @@
 !.dockerignore
 !.env.example
 !README.md
+!NOTICE
 !compose.dev.yaml
 !compose.yaml
 !pyproject.toml

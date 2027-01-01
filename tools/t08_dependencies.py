@@ -177,7 +177,7 @@ def _source(data, extra):
 
     def keep(name, folder, regular):
         root = _member(name, seen)
-        if not folder and (root in _PACKAGES or name in wanted or name == "SOURCE_SHA256SUMS"):
+        if not folder and (root in _PACKAGES or name in wanted or name in ("SOURCE_SHA256SUMS", "NOTICE")):
             if not regular or name in _PACKAGES:
                 raise ValueError("non-regular source member "+name)
             return True

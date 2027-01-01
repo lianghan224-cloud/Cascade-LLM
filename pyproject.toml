@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "CPU-resident weight streaming inference for memory-rich, VRAM-constrained workstations"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
-license = {text = "License pending maintainer selection; see docs/OPEN_SOURCE_READINESS.md"}
+license = {text = "All rights reserved for original Cascade-LLM material. See NOTICE for scope and third-party terms."}
 authors = [{name = "Cascade-LLM contributors"}]
 dependencies = [
   "torch",
@@ -32,6 +32,9 @@ llama = "layer_streaming.plugin_builtins:create_llama_adapter_plugin"
 
 [project.entry-points."cascade_llm.quantizers"]
 int8_per_channel = "layer_streaming.plugin_builtins:create_int8_per_channel_quantizer"
+
+[tool.setuptools]
+license-files = ["NOTICE"]
 
 [tool.setuptools.dynamic]
 version = {attr = "layer_streaming.version.__version__"}

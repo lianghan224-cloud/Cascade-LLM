@@ -16,8 +16,8 @@
 | Historical results | Date-stamped reports in `docs/` and the [external history index](HISTORY_ARCHIVE_INDEX.md) | Evidence for their recorded code, model, and device versions; not current qualification. |
 
 `tools/benchmark.py` and `tools/soak_tiny.py` use the paged KV runtime. The
-obsolete ablation cache is no longer shipped. The repository license, third-party provenance, and public
-release policy remain maintainer decisions in the [release checklist](OPEN_SOURCE_READINESS.md).
+obsolete ablation cache is no longer shipped. See [NOTICE](../NOTICE) for the rights reserved in project material and the
+[release checklist](OPEN_SOURCE_READINESS.md) for distribution requirements.
 
 `cascade run`, `validate`, `chat`, and `benchmark` accept `--config` with a JSON
 object of CLI destination names, for example `{"weight_store":"pinned_staging",
@@ -39,7 +39,7 @@ current streaming call chain, four minimal configurations and capability gate.
 - [Development guide](DEVELOPMENT_GUIDE.md) describes the local development
   workflow.
 - [Docker guide](DOCKER_GUIDE.md) describes containerized setup.
-- [Open-source readiness](OPEN_SOURCE_READINESS.md) tracks publication gates.
+- [Release readiness](OPEN_SOURCE_READINESS.md) tracks publication gates.
 
 ## Technical contracts
 

@@ -57,11 +57,23 @@ def wheel_contract(wh, read_source, python_files, name):
     for package, files in proj["tool"]["setuptools"]["package-data"].items():
         payload.update(package.replace(".", "/")+"/"+key for key in files)
     required = {"METADATA", "RECORD", "WHEEL", "entry_points.txt"}
+    # Earlier snapshots do not declare notices. Never accept arbitrary dist-info files.
+    notices = proj["tool"]["setuptools"].get("license-files", [])
+    require(notices in ([], ["NOTICE"]), "unsupported wheel notice policy")
+    required.update(notices)
     actual = {key[len(dist):] for key in entries if key.startswith(dist)}
     require(required <= actual <= required | {"top_level.txt"} and python_files
             and len(entries) == len(set(entries)) and set(entries) == payload | {dist+k for k in actual},
             "wheel package member drift")
     metadata = BytesParser().parsebytes(wh.read(dist+"METADATA"))
+    require(metadata.get_all("License-File", []) == notices, "wheel notice metadata drift")
+    if notices:
+        statement = proj["project"]["license"]["text"]
+        require(statement.strip() and metadata.get_all("License") == [statement],
+                "wheel rights statement drift")
+        for notice in notices:
+            data = read_source(notice)
+            require(data.strip() and wh.read(dist+notice) == data, "wheel notice drift")
     wheel = BytesParser().parsebytes(wh.read(dist+"WHEEL"))
     require(metadata.get_all("Name") == [proj["project"]["name"]] == ["cascade-llm"]
             and metadata.get_all("Version") == [release] and wheel.get_all("Tag") == ["py3-none-any"]

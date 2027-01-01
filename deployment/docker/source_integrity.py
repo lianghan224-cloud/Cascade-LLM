@@ -14,7 +14,7 @@ LAYOUT = "DOCKER_SOURCE_LAYOUT.json"
 SEAL_FILES = (*CHECKSUMS, LAYOUT)
 SOURCE_DIRS = frozenset((".github", "benchmarks", "configs", "deployment",
                         "docker", "layer_streaming", "providers", "requirements", "scripts", "tools"))
-SOURCE_FILES = frozenset((".dockerignore", ".env.example", "README.md",
+SOURCE_FILES = frozenset((".dockerignore", ".env.example", "README.md", "NOTICE",
                          "compose.dev.yaml", "compose.yaml", "pyproject.toml",
                          "requirements.cpu.lock", "requirements.lock"))
 SKIP_DIRS = frozenset(("__pycache__", "_build", ".pytest_cache", ".mypy_cache",

@@ -15,6 +15,12 @@ def expected_ids(config):
     offline = {name for group in config["profiles"].values() for name in group}
     require(type(expected) is dict and expected and not offline.intersection(expected),
             "empty or overlapping HTTP module inventory")
+    # Dedicated loopback modules may not silently disappear from the CI inventory.
+    required = {path.stem for path in (ROOT / "tests").glob("test_*_loopback.py")}
+    required.update(name for name, reason in config["excluded_from_default"].items()
+                    if reason.startswith("REAL_LOCALHOST;"))
+    missing = sorted(required - expected.keys())
+    require(not missing, "unregistered HTTP modules: " + ", ".join(missing))
     ids = []
     for name, methods in expected.items():
         require(name.isidentifier() and name.startswith("test_")

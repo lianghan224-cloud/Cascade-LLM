@@ -1,10 +1,14 @@
 name: tests
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   unit:
@@ -17,6 +21,8 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.10"
@@ -44,7 +50,13 @@ jobs:
             if [[ "$py" == "$ref" ]]; then
               "$py" -m pip install -r requirements/cpu-hf-reference.lock
             fi
-            "$py" -m pip install --no-deps --no-build-isolation .
+            if [[ "$py" == python ]]; then
+              python -IB -m pip wheel --no-index --no-build-isolation --no-deps -w "$RUNNER_TEMP/project-wheel" .
+            fi
+            project_wheel=("$RUNNER_TEMP"/project-wheel/cascade_llm-*.whl)
+            test "${#project_wheel[@]}" -eq 1
+            "$py" -IB -m pip install --no-index --no-deps "${project_wheel[0]}"
+            "$py" -IB scripts/check_wheel_notice.py "${project_wheel[0]}"
             "$py" -m pip check
           done
           (cd "$RUNNER_TEMP" && cascade --help)
