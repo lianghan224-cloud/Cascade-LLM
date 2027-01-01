@@ -818,7 +818,10 @@ class LegacyGatherSDPAReferenceBackend(PagedAttentionBackend):
         suffix_policy = getattr(execution, "requestwise_suffix_flash", False)
         if suffix_policy and (checked_rows is None or not request.query.is_cuda):
             raise KVUnsupportedError("requestwise suffix Flash needs a prepared CUDA snapshot")
-        for owner_index, row in enumerate(rows):
+
+        def append_owner(owner_index, row):
+            # A profiler can keep deleted locals in the frame snapshot.
+            # End each owner's frame before gathering again or merging outputs.
             keys = []
             values = []
             # A suffix uses its actual absolute query positions. Q=1 at the
@@ -920,6 +923,9 @@ class LegacyGatherSDPAReferenceBackend(PagedAttentionBackend):
                 lse_outputs.append(torch.logsumexp(scores, dim=-1).squeeze(0).transpose(0, 1))
                 del scores
             del query, key, mask
+
+        for owner_index, row in enumerate(rows):
+            append_owner(owner_index, row)
         observed = {}
         if execution is not None:
             width, calls = execution.operator_shape(phase, request.batch_view.batch_size)

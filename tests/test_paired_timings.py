@@ -1,10 +1,12 @@
 """Synthetic D3 evidence exercises only offline checks. No CUDA access."""
 import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from layer_streaming.execution_precision import contract
 from tools import practical_bench as pb
 
 
@@ -13,14 +15,14 @@ V = "b"*40
 SESSION = "c"*32
 
 
-def burst(profile, at, token=5):
+def burst(profile, at, token=5, *, pid=None):
     pre = "gather_sdpa_prefill"
     p = [profile,pre,"configured_prefill",False,"cuda_event",pre,pre,"prefill",1,None,None,None,None,1]
     if profile == pb.NEW:
         p[9:13] = ["requestwise_gather_sdpa","aten::scaled_dot_product_attention",1,1]
     d = [profile,profile,"native_decode",False,"cuda_event",profile,profile,"decode",1,
          "requestwise_gather_sdpa","aten::scaled_dot_product_attention",1,1,1]
-    return dict(requests=[dict(sample_id="a",request_id=1,server_request_id=1,status="finished",
+    trial = dict(requests=[dict(sample_id="a",request_id=1,server_request_id=1,status="finished",
                                error=None,token_ids=[4,token],start=at,end=at+1,
                                token_delivered=[at+.25,at+.75],ttft=.25,tpot=.5)],
                 wall_seconds=1, service_cleanup_errors=[],ticks=[],routes=[],
@@ -34,6 +36,21 @@ def burst(profile, at, token=5):
                 resources=dict(whole_card_sampling_errors=[],whole_card_samples=1,
                                whole_card_sampled_peak_bytes=2048<<20,
                                torch_process_allocated_peak_bytes=8,torch_process_reserved_peak_bytes=16))
+    if profile == pb.NEW:
+        # Mirror WorkerPolicy.window for this synthetic single-owner trajectory.
+        policy = contract()
+        worker = os.getpid() if pid is None else pid
+        owner, = trial["work_owners"]
+        trial["actual_workers"] = []
+        start = 0
+        for phase in ("prefill", "decode"):
+            length = len(owner[phase])
+            obs = dict(policy["required"], pid=worker, thread=worker, env=dict.fromkeys(policy["env"]),
+                       cuda_autocast_dtype="torch.float16", cudnn_sdp=False)
+            trial["actual_workers"].append(dict(thread=worker, precision=obs, fusions=[], phase=phase,
+                                                owners=[owner["request_id"]], starts=[start], lengths=[length]))
+            start += length
+    return trial
 
 
 def campaign(folder, old, repeat, n, *, foreign=False, drift=False, uid=UUID, session=SESSION,
@@ -49,6 +66,12 @@ def campaign(folder, old, repeat, n, *, foreign=False, drift=False, uid=UUID, se
     trial.mkdir(parents=True)
     gate = dict(head=version[0], profile=profile, gpu_uuid=uid, practical_pass=True, identity_pass=True,
                 checkpoint_sha256="model")
+    if not old:
+        # Repeats of the same arm share the same pinned qualification report.
+        report = folder.parent / (uid + ".json")
+        if not report.exists():
+            pb.save(report, dict(card=dict(contract()["required"], uuid=uid)))
+        gate["reports"] = {str(report): pb.sha(report)}
     pb.save(trial/"gate.json",gate)
     entry = dict(profile=profile, checkpoint_sha256="model", native={"sm":"sm86"},configured_limits={},
                  effective_limits={}, writer={},weights_sha256="weights",model_config_sha256="config",
@@ -65,15 +88,16 @@ def campaign(folder, old, repeat, n, *, foreign=False, drift=False, uid=UUID, se
                     weights=dict(unique_weight_bytes=123,method="actual_loaded_cpu_tensors_sha256"))
     workload = dict(requests=[dict(id="a",input_ids=[2,3],max_new_tokens=2)])
     pb.save(trial/"workload.json",workload)
-    warmups = [burst(profile,t+1, token=7 if drift else 5),burst(profile,t+3)]
-    sample = burst(profile,t+5)
+    warmups = [burst(profile,t+1, token=7 if drift else 5, pid=int(pid)), burst(profile,t+3, pid=int(pid))]
+    sample = burst(profile,t+5, pid=int(pid))
     sample["resources"]["whole_card_sampled_peak_bytes"] = peak << 20
     for i,r in enumerate([*warmups,sample]):
         pb.save(trial/("burst-%02d.json" % i),r)
     data = dict(identity=identity, git_provenance=version, scope="SHARED", mode="timing",arm="batch",
                 status="ok",workload=workload,warmups=warmups,trial=sample,repeat_id=repeat,
                 session_id=session,allocation_sha256=pb.binding_digest(binding),
-                process_run_id="boot:"+pid+":10",started_ns=t*10**9,ended_ns=(t+7)*10**9,monotonic=[t,t+7],
+                worker_pid=int(pid), process_run_id="boot:"+pid+":10",
+                started_ns=t*10**9,ended_ns=(t+7)*10**9,monotonic=[t,t+7],
                 runner_sha256=pb.sha(Path(pb.__file__)), qualification_sha256=pb.sha(trial/"gate.json"))
     pb.save(trial/"raw.json",data)
     raw = pb.sha(trial/"raw.json")
@@ -154,6 +178,20 @@ class PairedTimings(unittest.TestCase):
         (a[0]/"trial"/"burst-01.json").write_text("{}")
         with self.assertRaisesRegex(ValueError,"burst changed"):
             pb.paired(a,b)
+
+        a, b = self.panel()
+        trial = b[0]/"trial"
+        data = pb.read(trial/"raw.json")
+        minimum = pb.read(b[0]/"run.json")["allocation"]["limits"]["min_free_mib"]
+        with self.assertRaisesRegex(ValueError, "wrong execution worker"):
+            pb.check_bursts(trial, dict(data, worker_pid=data["worker_pid"]+1), minimum)
+        data["trial"]["actual_workers"].pop()
+        with self.assertRaisesRegex(ValueError, "incomplete timed worker evidence"):
+            pb.validate_trial(data["trial"], dict(data["identity"], requests=data["workload"]["requests"]), pb.NEW)
+        report = Path(next(iter(pb.read(trial/"gate.json")["reports"])))
+        report.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "timing reference card changed"):
+            pb.paired(a, b)
 
     def test_divergent_warmup_blocks_ratio(self):
         result = pb.paired(*self.panel(drift=True))

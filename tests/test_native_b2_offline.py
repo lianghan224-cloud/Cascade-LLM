@@ -4,71 +4,26 @@ Scheduler/pack are CPU-only. CLI uses actual config resolution and plan construc
 Native op PyTorch integration is tested separately
 by test_native_b2_provider.py with real CPU tensors and mocked CUDA.
 """
-import argparse
-import ast
 from contextlib import redirect_stderr, redirect_stdout
-from collections import deque
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field, replace
-from enum import IntEnum
-from inspect import getattr_static
+from dataclasses import replace
 from io import StringIO
 import json
-import math
-import os
 from pathlib import Path
 import runpy
-import sys
-import threading
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import numpy as np
+import torch
+
+from layer_streaming import batch_scheduler
+from layer_streaming.attention.paged.native_flash_sdpa_b2 import NativeFlashSDPAB2DecodeBackend
+from layer_streaming.chat import SamplingConfig
+from layer_streaming.llama31 import Llama31DecodeExecutor
 
 ROOT=Path(__file__).resolve().parents[1]
 PACK=ROOT/"layer_streaming/attention/paged/native_flash_sdpa_b2_pack.py"
-SCHED=ROOT/"layer_streaming/batch_scheduler.py"
-SCHEDULE=ROOT/"layer_streaming/batch_schedule.py"
-COMPAT=ROOT/"layer_streaming/batch_schedule_compat.py"
-CLI=ROOT/"tools/serve_gloo_pp_cpu.py"
 NAME="native_flash_sdpa_decode_b2"
-
-
-def selected_defs(path,names):
-    source=ast.parse(path.read_bytes(),filename=str(path))
-    source.body=[n for n in source.body if getattr(n,"name",None) in names]
-    return compile(source,str(path),"exec")
-
-
-class Backend:
-    phase_separated_native_b2=True
-    name=NAME
-    workspace_bytes=4 << 20
-    admission_profile=SimpleNamespace(
-        prefill_provider="gather_sdpa_prefill", prefill_workloads=("full_prefill",),
-        failure_fallback=False, max_visible_length=64, max_request_length=64, page_size=16,
-        phase_provider=lambda workload: {"full_prefill":"gather_sdpa_prefill","decode":NAME}.get(workload),
-    )
-
-
-class BaseLlama:
-    config=SimpleNamespace(vocab_size=128256,max_position_embeddings=131072)
-    requestwise_linear=True
-    top_k=10
-
-    def __init__(self):
-        self.kv_cache=object()
-
-
-class MockRaggedCache:
-    @classmethod
-    def legacy(cls, runtime, states): return cls(runtime, states)
-    def __init__(self,runtime,states): self.states=states
-
-
-class MockGenerator:
-    def __init__(self,device): pass
-    def manual_seed(self,seed): return self
 
 
 class MockRuntime:
@@ -93,19 +48,17 @@ class MockRuntime:
         self.released.append(state.request_id)
 
 
-def probe_modules():
-    b=ModuleType("offline_b2_probe.attention.paged.native_flash_sdpa_b2")
-    b.NativeFlashSDPAB2DecodeBackend=Backend
-    l=ModuleType("offline_b2_probe.llama31")
-    l.Llama31DecodeExecutor=BaseLlama
-    return {m.__name__:m for m in (b,l)}
-
-
 class ScheduleTests(unittest.TestCase):
     def setUp(self):
         self.calls=[]
         self.fail=False
-        self.executor=BaseLlama()
+        # Use the real scheduler and provider with no model weights or device work.
+        self.executor = object.__new__(Llama31DecodeExecutor)
+        self.executor.config = SimpleNamespace(vocab_size=128256, max_position_embeddings=131072)
+        self.executor.requestwise_linear = True
+        self.executor.top_k = 10
+        self.executor.kv_cache = object()
+        self.sampling = SamplingConfig(max_new_tokens=3, repetition_window=0)
 
         def invoke(executor, runtime, ids, tokens, pos):
             lens=tuple(map(len,tokens))
@@ -113,58 +66,23 @@ class ScheduleTests(unittest.TestCase):
             if self.fail and lens==(1,1):
                 raise RuntimeError("synthetic operator failure")
             for s,l in zip(executor.kv_cache.states,lens): s.sequence_length+=l
-            return dict((i,(np.ones(10),np.arange(10))) for i in ids)
+            return {i: (torch.arange(10., 0., -1.), torch.arange(19, 9, -1)) for i in ids}
 
-        module=ModuleType("offline_b2_probe.scheduler")
-        module.__package__="offline_b2_probe"
-        ns=dict(torch=SimpleNamespace(Generator=MockGenerator),deque=deque,threading=threading,
-                getattr_static=getattr_static,Iterable=Iterable,Mapping=Mapping,
-                dataclass=dataclass,field=field,run_batch_work_item=invoke,
-                IntEnum=IntEnum, math=math, select_next_token=lambda *a,**kw:np.int64(19),
-                pages_for_tokens=lambda n,p:math.ceil(n/p),
-                decide_admission=lambda *a:SimpleNamespace(admitted=True),
-                RaggedBatchKVCache=MockRaggedCache)
-        module.__dict__.update(ns)
-        self.addCleanup(patch.stopall)
-        schedule=ModuleType("offline_b2_probe.batch_schedule")
-        compat=ModuleType("offline_b2_probe.batch_schedule_compat")
-        compat.__package__="offline_b2_probe"
-        patch.dict(sys.modules,{**probe_modules(),module.__name__:module,
-                                schedule.__name__:schedule,compat.__name__:compat}).start()
-        legacy = ModuleType("offline_b2_probe.legacy_schedule_capability")
-        legacy.__package__ = "offline_b2_probe"
-        patch.dict(sys.modules, {legacy.__name__: legacy}).start()
-        for source,target in ((SCHEDULE,schedule),(COMPAT.with_name("legacy_schedule_capability.py"),legacy),(COMPAT,compat)):
-            exec(compile(source.read_bytes(),str(source),"exec"),target.__dict__)
-        module.WorkItemMeta=schedule.WorkItemMeta
-        module.RAGGED_CHUNKS=schedule.RAGGED_CHUNKS
-        module.pack_prefill_chunks=schedule.pack_prefill_chunks
-        module.prepare_batch_schedule=compat.prepare_batch_schedule
-        exec(selected_defs(SCHED.with_name("chat.py"),
-                           {"legal_candidates", "_eos_ids", "validated_stop_ids", "_Default",
-                            "SamplingConfig"}), module.__dict__)
-
-        @dataclass
-        class Sampling(module.SamplingConfig):
-            max_new_tokens: int = 3
-            repetition_window: int = 0
-
-        self.Sampling = module.SamplingConfig = Sampling
-        exec(selected_defs(SCHED,{"ContinuousBatchScheduler","BatchRequest",
-                                   "BatchAdmissionQueueFull"}),module.__dict__)
-        self.cls=module.ContinuousBatchScheduler
-        self.kv=MockRuntime(Backend())
+        work_item = patch.object(batch_scheduler, "run_batch_work_item", invoke)
+        work_item.start()
+        self.addCleanup(work_item.stop)
+        self.kv = MockRuntime(NativeFlashSDPAB2DecodeBackend())
         self.rt=SimpleNamespace(device="cpu")
         self.cache=self.executor.kv_cache
 
     def make(self):
-        return self.cls(self.kv,self.executor,self.rt,max_active=2,
-                        max_batch_size=2,prefill_chunk_tokens=64)
+        return batch_scheduler.ContinuousBatchScheduler(
+            self.kv, self.executor, self.rt, max_active=2, max_batch_size=2, prefill_chunk_tokens=64)
 
     def test_pair_then_cancel_and_clean_singleton_tick(self):
         s=self.make()
-        s.submit(1,range(15))
-        s.submit(2,range(17))
+        s.submit(1, range(15), self.sampling)
+        s.submit(2, range(17), self.sampling)
         self.assertEqual(s.step(),{1:19})
         self.assertEqual(s.step(),{2:19})
         self.assertEqual(s.step(),{1:19,2:19})
@@ -178,7 +96,8 @@ class ScheduleTests(unittest.TestCase):
 
     def test_failure_no_retry_releases_both_and_restores_cache(self):
         s=self.make()
-        s.submit(1,range(15));s.submit(2,range(17))
+        s.submit(1, range(15), self.sampling)
+        s.submit(2, range(17), self.sampling)
         s.step();s.step()
         self.fail=True
         with self.assertRaisesRegex(RuntimeError,"synthetic operator failure"): s.step()
@@ -191,10 +110,11 @@ class ScheduleTests(unittest.TestCase):
     def test_unbounded_prefills_cannot_starve_survivor_and_limit_precedes_admit(self):
         s=self.make()
         with self.assertRaisesRegex(ValueError,"context"):
-            s.submit(99,range(64),self.Sampling(max_new_tokens=1))
+            s.submit(99, range(64), replace(self.sampling, max_new_tokens=1))
         self.assertFalse(self.kv.live)
-        s.submit(1,range(15),self.Sampling(max_new_tokens=5))
-        for r in (2,3,4,5): s.submit(r,(0,),self.Sampling(max_new_tokens=1))
+        s.submit(1, range(15), replace(self.sampling, max_new_tokens=5))
+        for r in (2, 3, 4, 5):
+            s.submit(r, (0,), replace(self.sampling, max_new_tokens=1))
         s.step();s.step();s.step()
         self.assertEqual(self.calls[:3],[((1,),(15,),(0,)),((2,),(1,),(0,)),((1,),(1,),(15,))])
         s.close()
@@ -203,7 +123,8 @@ class ScheduleTests(unittest.TestCase):
     def test_legacy_scheduler_still_batches_prefills(self):
         self.kv.attention_backend=object()
         s=self.make()
-        s.submit(1,range(15));s.submit(2,range(17))
+        s.submit(1, range(15), self.sampling)
+        s.submit(2, range(17), self.sampling)
         self.assertEqual(s.step(),{1:19,2:19})
         self.assertEqual(self.calls[-1],((1,2),(15,17),(0,0)))
         s.close()

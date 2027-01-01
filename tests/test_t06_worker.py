@@ -43,7 +43,9 @@ class Execution(TestCase):
             with dense_fusion.fusion_scope(["qkv"]):
                 svc=StreamingBatchService(NS(close=lambda:None))
             @contextmanager
-            def fault(names):
+            def fault(names, observer=None):
+                self.assertEqual(names, svc._worker_fusions)
+                self.assertIsNone(observer)
                 if fail_in=="open":
                     raise RuntimeError("open failure")
                 yield

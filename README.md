@@ -27,6 +27,8 @@ Cascade-LLM 面向**大内存、小显存 GPU 工作站**。模型权重常驻�
 
 ## 安装与快速预览
 
+> **核对安装来源**　[PyPI 同名项目](https://pypi.org/project/cascade-llm/0.1.0/)提供另一套软件，版本号和 wheel 文件名也可能完全一致。请从本仓库的指定提交安装，或使用已独立核对来源和 SHA256 的本地 wheel。不要用 `pip install cascade-llm` 获取本项目。
+
 使用 Python 3.10。以下命令用于 CPU 开发环境，无需实体 GPU：
 
 ```bash

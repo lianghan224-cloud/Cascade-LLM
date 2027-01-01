@@ -35,6 +35,7 @@ jobs:
           python3 -I tools/check_hardcoding.py --root . --strict-inventory
           python3 -m unittest discover -s tests -p test_hardcoding_audit.py -v
       - name: Install the locked CPU runtime and the independent reference environment
+        id: cpu_env
         shell: bash
         run: |
           set -euo pipefail
@@ -64,15 +65,18 @@ jobs:
         run: |
           python -I -B tools/run_cpu_matrix.py --reference-python "$RUNNER_TEMP/hf-reference/bin/python" --output "$RUNNER_TEMP/ci-cpu"
       - name: Verify local HTTP and streaming responses
+        if: ${{ !cancelled() && steps.cpu_env.outcome == 'success' }}
         run: |
           python -I -B tools/run_cpu_loopback.py --output "$RUNNER_TEMP/ci-loopback"
       - name: Verify mixed-module HTTP methods and mocked loader separately
+        if: ${{ !cancelled() && steps.cpu_env.outcome == 'success' }}
         timeout-minutes: 6
         run: |
           for profile in mixed_loopback mocked_loader; do
             "$RUNNER_TEMP/hf-reference/bin/python" -I -B tests/run_isolated_cpu.py --profile "$profile" --output "$RUNNER_TEMP/ci-isolated/$profile"
           done
       - name: Supervised Linux CPU Gloo and loopback
+        if: ${{ !cancelled() && steps.cpu_env.outcome == 'success' }}
         env:
           CUDA_VISIBLE_DEVICES: "-1"
           NVIDIA_VISIBLE_DEVICES: "void"
