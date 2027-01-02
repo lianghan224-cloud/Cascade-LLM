@@ -54,7 +54,7 @@ jobs:
             if [[ "$py" == python ]]; then
               python -IB -m pip wheel --no-index --no-build-isolation --no-deps -w "$RUNNER_TEMP/project-wheel" .
             fi
-            project_wheel=("$RUNNER_TEMP"/project-wheel/cascade_llm-*.whl)
+            project_wheel=("$RUNNER_TEMP"/project-wheel/cascade_llm_runtime-*.whl)
             test "${#project_wheel[@]}" -eq 1
             "$py" -IB -m pip install --no-index --no-deps "${project_wheel[0]}"
             "$py" -IB scripts/check_wheel_notice.py "${project_wheel[0]}"

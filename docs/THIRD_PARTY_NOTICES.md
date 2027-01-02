@@ -34,7 +34,17 @@ Use the matching dependency set for [CPU](../requirements.cpu.lock), [CPU refere
 
 - The optional SM86 implementation references [NVIDIA CUTLASS v3.5.1](https://github.com/NVIDIA/cutlass/tree/v3.5.1) headers. See [upstream terms](https://github.com/NVIDIA/cutlass/blob/v3.5.1/LICENSE.txt) and [build notes](CUTLASS_PROVIDER.md). Confirm the actual header revision before shipping a binary.
 - The paged attention wrappers use PyTorch ATen interfaces and optional external operator bindings. [FlashAttention integration notes](DIRECT_FLASH2_PHYSICAL.md) identify the vLLM and FlashAttention revisions, ABI and runtime checks.
-- [Qwen4 metadata mapping](../layer_streaming/qwen4_text_weights.py) cites the [Transformers Qwen4 MoE implementation](https://github.com/huggingface/transformers/tree/v5.27.0/src/transformers/models/qwen4_moe). Preserve applicable source notices for any adapted upstream material.
+- [Qwen4 metadata mapping](../layer_streaming/qwen4_text_weights.py) reads the text layout for [Qwen/Qwen4-35B-A3B on ModelScope](https://modelscope.cn/models/Qwen/Qwen4-35B-A3B/files) at revision `be841953a262e728c8cee0ce171d052a070ad512`. The configuration and weight index match the [Hugging Face snapshot](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8). Each host has its own revision ID.
+- The mapping references the Transformers v5.27.0 [configuration](https://github.com/huggingface/transformers/blob/v5.27.0/src/transformers/models/qwen4_moe/configuration_qwen4_moe.py) and [modeling code](https://github.com/huggingface/transformers/blob/v5.27.0/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py). The upstream attribution and Apache 2.0 terms are included in [NOTICE](../NOTICE). This reference version is independent of the installed dependency pins. The core wheel does not ship those modules or model files.
 - The selected deployment models are identified in [model pins](../deployment/l40s/model-pins.json). For example, review the [Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B) and [Llama 3.1](https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct) terms independently. Use authorized copies for validation.
 
 When preparing a distribution, reconcile these references with the actual files, revisions, compiled libraries and destination. Record any additional terms alongside the artifact.
+
+## Evaluation inputs
+
+| Input | Origin and use |
+| --- | --- |
+| [T08 public panel](T08_R7_L3.json) | Six synthetic cases written in the project using Codex. The generation record reproduces the checked-in file. Count these as public regression inputs and keep independent holdouts separate. |
+| [KV quality micro suite](../tests/fixtures/kv_quality_suite_v1.json) | Added with the SM86 quality checks in commit `a614b485`. The project constructs the four long retrieval tasks from parameters. The first drafting records for the short passages, multiple-choice prompts and dialogues have not been recovered. No external benchmark import was identified. Keep these inputs outside the core wheel and check provenance before distributing the fixture separately. |
+
+Both fixtures are maintained separately from the installable packages. A regression pass on either fixture covers only the specified inputs.

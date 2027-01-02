@@ -18,7 +18,7 @@ def _source_version():
 
 def _installed_version():
     try:
-        return metadata.version("cascade-llm")
+        return metadata.version("cascade-llm-runtime")
     except metadata.PackageNotFoundError:
         return None
 

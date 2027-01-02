@@ -33,7 +33,8 @@ def permit(path, plan, expected):
 
 
 def _path(name):
-    require(type(name) is str and Path(name).is_absolute() and not Path(name).is_symlink(),
+    require(type(name) is str and Path(name).is_absolute() and not Path(name).is_symlink()
+            and Path(name).resolve() == Path(name),
             "absolute unlinked paths required")
     return Path(name).resolve()
 
@@ -58,7 +59,11 @@ def _inputs(spec):
                 and all(out != p and dest != p and p not in out.parents and p not in dest.parents
                         and out not in p.parents and dest not in p.parents for p in paths)
                 and out != dest and out not in dest.parents, "ambiguous output or existing export")
-        paths.update([out, dest])
+        incident = dest.with_name(dest.name + ".incident.zip")
+        require(not os.path.lexists(incident) and incident != out
+                and all(p != incident and incident not in p.parents and p not in incident.parents
+                        for p in paths), "ambiguous incident export")
+        paths.update([out, dest, incident])
         require({p.name for p in out.iterdir()} <= {".owner", "profile.json", "manifest.json", "plan.json"}
                 and all(not p.is_symlink() and p.is_file() for p in out.iterdir()), "expected an unstarted plan")
         grant = _path(row["permit"])
@@ -129,6 +134,64 @@ def _dispatch(groups, spec, check):
             require(not remaining, "incomplete registration")
 
 
+def _link_probe(parent, *, check_lock):
+    """Probe the actual target directory. Never link across two volumes."""
+    import fcntl
+    import tempfile
+    from uuid import uuid4
+
+    with tempfile.NamedTemporaryFile(dir=parent, prefix=".probe-", delete=False) as stream:
+        src = Path(stream.name)
+        try:
+            stream.write(b"probe")
+            stream.flush()
+            os.fsync(stream.fileno())
+            if check_lock:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with src.open("r+b") as other:
+                    try:
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        raise ValueError("concurrent work locks allowed")
+            dst = parent / (".probe-link-" + uuid4().hex)
+            os.link(src, dst)
+            try:
+                require(src.samefile(dst) and dst.read_bytes() == b"probe", "bad hard link")
+                try:
+                    os.link(src, dst)
+                except FileExistsError:
+                    pass
+                else:
+                    raise ValueError("exclusive link failed")
+            finally:
+                dst.unlink()
+            require(not os.path.lexists(dst), "link cleanup failed")
+        finally:
+            src.unlink()
+    require(not os.path.lexists(src), "temporary cleanup failed")
+    return parent.stat().st_dev
+
+
+def probe_storage(args):
+    """Success and incident are alternative exports, staged beside each other."""
+    from .t08_actors import narrowed_file
+    out, dest = args.out, args.destination
+    failure = dest.with_name(dest.name + ".incident.zip")
+    for path in (out, args.permit, dest, failure):
+        require(path.is_absolute() and not path.is_symlink() and path.resolve() == path,
+                "linked or nonphysical staging path")
+    require(not os.path.lexists(dest) and not os.path.lexists(failure), "existing export")
+    with narrowed_file(args.permit.parent, {}) as probe:
+        require(load(probe) == {}, "unreadable temporary scope")
+    return dict(permit_volume=args.permit.parent.stat().st_dev,
+                work_volume=_link_probe(out, check_lock=True),
+                export_volume=_link_probe(dest.parent, check_lock=False),
+                incident_volume=_link_probe(failure.parent, check_lock=False),
+                incident_destination=str(failure))
+
+
 def gate(spec, entries, *, execute):
     groups = [_pending(*entry) for entry in entries]
     def check():
@@ -136,6 +199,8 @@ def gate(spec, entries, *, execute):
     check()
     report = check_sequence(groups, cleanup_seconds=spec["cleanup_seconds"], now=time.time(),
                             deadline=spec["deadline"])
+    report["storage"] = [probe_storage(args) for args, _, _, _ in groups]
+    check()
     # First physical observation only AFTER checking every task and approval.
     devices, readings = practical_launch.sample()
     for _, _, _, grant in groups:
@@ -165,9 +230,8 @@ def main():
     spec = anchored(args.reservation, args.sha256)
     entries = _inputs(spec)
     with ExitStack() as stack:
-        if args.command == "run":
-            for out in sorted(a.out for a, _, _ in entries):
-                stack.enter_context(t08_campaign.lock(out))
+        for out in sorted(a.out for a, _, _ in entries):
+            stack.enter_context(t08_campaign.lock(out))
         gate(spec, entries, execute=args.command == "run")
 
 

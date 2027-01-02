@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import json
 
+from . import DISTRIBUTION_NAME
 from .practical_device import require
 from .practical_launch import digest
 from .t08_protocol import load
@@ -20,7 +21,7 @@ def software(args):
            for p in sorted((root/sub).rglob("*.py"))}
     wheel=None
     try:
-        dist=metadata.distribution("cascade-llm")
+        dist=metadata.distribution(DISTRIBUTION_NAME)
         origin=dist.read_text("direct_url.json")
         if origin:
             import json

@@ -203,6 +203,152 @@ def _rescore(target, jobs, report, manifest):
     require(pin(actual)==pin({k:report.get(k) for k in actual}),"raw scores differ from archived verdict")
 
 
+def quality_case(row, page, chunk):
+    prompt, labels = row["prompt"], row["labels"]
+    require(len(labels) >= 2 and prompt, "short trajectory needs both phases")
+    context = len(prompt) + len(labels)
+    chunk = min(chunk, context)
+    return dict(schema="cascade.d2.case.v1", case_id="l3-" + row["key"], panel="boundary",
+                requests=[dict(id=row["key"], prompt_ids=prompt, forced_ids=labels[:-1])],
+                limits=dict(max_active=1, max_batch_requests=1, max_batch_tokens=chunk,
+                            prefill_chunk_tokens=chunk, page_size=page,
+                            page_count=(context + page - 1)//page, max_context_tokens=context))
+
+
+QUALITY = "cascade.t08.quality.v2"
+
+
+def quality_reader():
+    """Use identical code at registration and in the independently installed reader."""
+    from .t08_l3_replay import identity as scoring_identity
+    # The reader uses lazy imports, including the wheel and registration checks.
+    # Seal the tools package by relative name so moving an intact install is safe.
+    package = Path(__file__).resolve().parent
+    readers = {}
+    for path in sorted(package.rglob("*.py")):
+        require(path.is_file() and not path.is_symlink(), "invalid reader source")
+        readers[path.relative_to(package).as_posix()] = digest(path)
+    return pin(dict(scoring=scoring_identity(), readers=readers))
+
+
+def _hex(value, width=64):
+    return type(value) is str and len(value) == width and all(c in "0123456789abcdef" for c in value)
+
+
+def _anchored(path, expected):
+    require(_hex(expected) and path.is_file() and not path.is_symlink()
+            and digest(path) == expected, "untrusted quality input " + path.name)
+    data = load(path)
+    require(digest(path) == expected, "quality input changed " + path.name)
+    return data
+
+
+def quality_sources(script, panel, panel_sha256, release, release_sha256, model_pins):
+    """Verify original bytes. No dependency on paths under the original installation."""
+    from .t08_l3 import panel as validate_panel
+    doc = _anchored(release, release_sha256)
+    key = doc["files"]["model-pins.json"]
+    locks = _anchored(model_pins, key["sha256"])
+    require(model_pins.stat().st_size == key["bytes"] and script.is_file()
+            and not script.is_symlink(), "untrusted script or model lock")
+    return dict(script_sha256=digest(script), panel=validate_panel(_anchored(panel, panel_sha256)),
+                panel_sha256=panel_sha256, release=doc, release_sha256=release_sha256,
+                lock=locks, lock_sha256=key["sha256"])
+
+
+def check_enrollment(binding, profile, manifest, *, panel, script_sha256, panel_sha256,
+                     release, release_sha256, lock, lock_sha256):
+    """Cross-check the pinned registration, release records and full input identity."""
+    from .t08_deployment import wheel_name
+    require(binding.get("schema") == QUALITY and binding["qualification"] is False
+            and binding["quality_decision"] is None and binding["reader"] == quality_reader()
+            and binding["script"] == script_sha256 and binding["panel"] == panel_sha256,
+            "quality script, reader or panel changed")
+    v = release["src"]
+    wheel = release["files"][wheel_name(release)]["sha256"]
+    require(type(v) is list and len(v) == 2 and all(_hex(value, 40) for value in v)
+            and all(_hex(x) for x in (wheel, release_sha256, script_sha256, panel_sha256, lock_sha256))
+            and release["files"]["model-pins.json"]["sha256"] == lock_sha256, "incomplete deployment pins")
+    proof = binding["kit"]
+    require(set(proof) == {"version","release","wheel","software","checkpoint","model_lock"}
+            and proof["release"] == release_sha256 and proof["version"] == v and proof["wheel"] == wheel
+            and type(proof["software"]) is dict and type(proof["software"].get("python")) is str
+            and proof["software"]["python"].strip(), "registration release mismatch")
+    model = lock[profile["model"]]
+    require(proof["model_lock"] == pin(model) and Path(proof["checkpoint"]).name == model["name"]
+            and binding["model"] == pin(manifest) and binding["profile"] == pin(profile)
+            and set(model["files"]) == set(manifest["files"]) and model["files"]
+            and all((p["bytes"],p["sha256"]) == (manifest["files"][n]["bytes"],
+                    manifest["files"][n]["sha256"]) for n,p in model["files"].items()),
+            "unbound model, checkpoint or profile")
+    cfg = manifest["config"]
+    require(profile["device"] == "cuda" and profile["scope"] == "diagnostic"
+            and len(profile["layer_counts"]) == len(profile["cases"]) == len(profile["topology"]["devices"]) == 1
+            and validate(profile,cfg) == ["teacher-ordinary","free-ordinary"], "wrong quality scope")
+    tok = manifest["tokenizer"]
+    template = tok["template_sha256"]
+    stops = (manifest["generation_config"] or {}).get("eos_token_id", cfg.get("eos_token_id"))
+    stops = stops if type(stops) is list else [stops]
+    require(tok["mode"] == "local" and _hex(binding["template"])
+            and (tok["external_templates"] or template == binding["template"])
+            and binding["eos"] == stops and stops, "template or EOS mismatch")
+    encoded = binding["encoded"]
+    ids = list(stops)
+    for row, task in zip(encoded, panel["items"], strict=True):
+        labels = row["labels"]
+        require(row["key"] == task["id"] and row["task"] == task["kind"]
+                and row["expected"] == task["target"] and row["prompt"]
+                and row["limit"] == task.get("max_new_tokens",panel["max_new_tokens"])
+                and len(labels) >= 2 and labels[-1] in stops and not set(stops).intersection(labels[:-1]),
+                "quality task or label mismatch")
+        ids.extend(row["prompt"] + labels)
+    enrolled = binding["tokenizer"]
+    require(type(enrolled["tokenizer"]) is str and enrolled["tokenizer"] and _hex(enrolled["vocab_sha256"])
+            and all(type(i) is int and 0 <= i < cfg["vocab_size"] for i in ids)
+            and 0 < enrolled["size"] <= cfg["vocab_size"] and enrolled["tokens"] == len(ids)
+            and enrolled["ids_sha256"] == pin(ids), "tokenizer receipt mismatch")
+    row = binding["item"]
+    case, = profile["cases"]
+    require(sum(pin(item) == pin(row) for item in encoded) == 1
+            and pin(case) == pin(quality_case(row, panel["page_size"], panel["prefill_chunk_tokens"])), "wrong selected task")
+    return proof
+
+
+def check_registration(binding, profile, manifest, plan, ident, **sources):
+    proof = check_enrollment(binding, profile, manifest, **sources)
+    require(type(plan) is list and len(plan) == len(profile["cases"]), "wrong plan length")
+    for jobs,case in zip(plan,profile["cases"],strict=True):
+        roles = profile["roles"]
+        require([(j["actor"], j["role"]) for j in jobs] ==
+                [("hf",roles[0])] + [("single",r) for r in roles], "incomplete quality role set")
+        for job in jobs:
+            installed = job.get("installation")
+            require(type(installed) is dict
+                    and set(installed) == {"version","release","wheel","software","python","isolated"}
+                    and all(pin(installed[k]) == pin(proof[k])
+                    for k in ("version","release","wheel","software")), "unregistered role installation")
+            require(pin(installed) == ident["environment"] and installed["isolated"] is True
+                    and installed["python"] == proof["software"]["python"]
+                    and job["work"]["checkpoint"] == proof["checkpoint"]
+                    and job["scene"] == case["case_id"] and pin(job["case"]) == pin(case)
+                    and job["model"] == profile["model"] and job["mode"] == "pipeline"
+                    and job["inputs"] == dict(case=pin(case),profile=pin(profile),manifest=pin(manifest)),
+                    "unbound quality actor or environment")
+    _check_campaign(profile,manifest,plan,ident)
+
+
+def _check_campaign(profile,manifest,panel,ident):
+    require(panel and all(panel), "empty campaign scene")
+    binding=identity(profile,manifest,{},panel[0][0]["installation"])
+    binding["authorization"]=ident["authorization"]
+    if profile.get("archive")=="shortlist":
+        binding["registry"]=ident["registry"]
+    if profile["device"]=="cpu":
+        require(binding["authorization"]==pin(dict(scope="CPU_ONLY",profile=pin(profile))),
+                "foreign CPU study")
+    require(pin(binding)==pin(ident) and len(panel)==len(profile["cases"]),"changed campaign")
+
+
 def audit(root,*,identity_sha256,tip_sha256):
     """Both hashes must be obtained independently of the evidence being checked."""
     from .t08_actors import folder, service_template
@@ -219,14 +365,7 @@ def audit(root,*,identity_sha256,tip_sha256):
     require(not any((root/n).exists() for n in ("paired-stop.json","comparison-loss.json","numerical-loss.json")),
             "failed panel is not a completed archive")
     roles=validate(profile,manifest["config"])
-    binding=identity(profile,manifest,{},panel[0][0]["installation"])
-    binding["authorization"]=ident["authorization"]
-    if profile.get("archive")=="shortlist":
-        binding["registry"]=ident["registry"]
-    if profile["device"]=="cpu":
-        require(binding["authorization"]==pin(dict(scope="CPU_ONLY",profile=pin(profile))),
-                "foreign CPU study")
-    require(pin(binding)==pin(ident) and len(panel)==len(profile["cases"]),"changed campaign")
+    _check_campaign(profile,manifest,panel,ident)
     scope="T08_FORMAL" if profile["scope"]=="formal" else "T08_DIAGNOSTIC"
     order=ident["input_order"]
     timed=timing_scene(profile)

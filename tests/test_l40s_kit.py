@@ -60,7 +60,7 @@ class Transport(TestCase):
     def test_bundle_omissions(self):
         with mock.patch.object(kit,"KIT",self.path.parent):
             kit.save(kit.KIT/"release.json",dict(schema="cascade.rental.kit.v1",target="sm89",
-                       files={},wheel="cascade_llm-0.whl"))
+                       files={},wheel="cascade_llm_runtime-0-py3-none-any.whl"))
             with self.assertRaises(ValueError):
                 kit.release()
 

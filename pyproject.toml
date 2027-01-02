@@ -3,7 +3,7 @@ requires = ["setuptools", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "cascade-llm"
+name = "cascade-llm-runtime"
 dynamic = ["version"]
 description = "CPU-resident weight streaming inference for memory-rich, VRAM-constrained workstations"
 readme = "README.md"

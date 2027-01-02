@@ -226,12 +226,12 @@ def compare(plan, before, after, *, before_source=None, before_wheel=None,
                             metrics = ROW_FIELDS - {"policy", "phase", "position", "prefix"}
                             bind((ref, out), {k: row[k] for k in metrics}, label)
     old, new = before["build"], after["build"]
-    inventory, inheritance_issues = {}, []
+    inventory, inheritance_issues, snapshots = {}, [], []
     if any(type(item) is dict and set(item) == {"inherit"} for item in after["cases"].values()):
         policies = []
         for key, build, src, wh in (("before", old, before_source, before_wheel),
                                     ("after", new, after_source, after_wheel)):
-            audit, policy = inventory_proof(build, src, wh)
+            audit, policy = inventory_proof(build, src, wh, snapshots=snapshots)
             inventory[key] = audit
             if not audit["verified"]:
                 inheritance_issues.append(key+" inventory unverified")
@@ -252,7 +252,8 @@ def compare(plan, before, after, *, before_source=None, before_wheel=None,
         inherited = type(b) is dict and set(b) == {"inherit"}
         if inherited:
             issues.extend(inheritance_issues)
-            changed = inheritance_changes(case, old["files"], new["files"])
+            if all(item["verified"] for item in inventory.values()):
+                changed = inheritance_changes(case, old["files"], new["files"], snapshots=snapshots)
             # Inheritance carries no fresh dispatch observation. A plan with
             # multiple allowed routes cannot prove which one ran on this build.
             if (not x or x["ok"] is not True or b["inherit"] != digest(a)
@@ -287,6 +288,7 @@ def compare(plan, before, after, *, before_source=None, before_wheel=None,
             delta = {k: y[k]-x[k] for k in ("elapsed_ns", "peak")}
         results[label] = dict(identity=case["identity"], target=case["target"], state=state,
                               changed=changed, inherited=inherited, issues=issues,
+                              inheritance_accepted=inherited and state == "kept",
                               before=x, after=y, delta=delta)
     return dict(schema=SCHEMA, policy=VERSION, plan=digest(plan), before=left, after=right,
                 unregistered=unregistered, blocked=blocked, cases=results, inventory=inventory,

@@ -3195,6 +3195,9 @@
     "tools/t08_policy.py": {
       "executable": false
     },
+    "tools/t08_portable.py": {
+      "executable": false
+    },
     "tools/t08_precision.py": {
       "executable": false
     },

@@ -204,15 +204,17 @@ class OperatorAndClient(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root/"ready.json").write_text(json.dumps(dict(host="127.0.0.1", port=1, session="test")))
-                # Collect requires a service clock from a different process on this host.
-                clock = subprocess.check_output(
-                    [sys.executable, "-B", "-c",
-                     "import json; from tools.t08_clock import stamp; print(json.dumps(stamp('test', 'service')))"],
-                    cwd=Path(__file__).resolve().parents[1], timeout=30)
-                (root/"clock.json").write_bytes(clock)
+                # A separate process must attest the service side of the clock pair.
+                service = subprocess.check_output([
+                    sys.executable, "-B", "-c",
+                    "import json; from tools.t08_clock import stamp; "
+                    "print(json.dumps(stamp('test', 'service')))",
+                ], cwd=Path(__file__).resolve().parents[1], timeout=30)
+                (root/"clock.json").write_bytes(service)
                 replies = [dict(delivered_ids=[2 if i == bad_index else 3]*64) for i in range(4)]
                 with patch.object(t08_client, "request", side_effect=replies), self.assertRaisesRegex(
-                        ValueError, f"timing sample {bad_index} differs from independent predictions"):
+                    ValueError, f"^timing sample {bad_index} differs from independent predictions$"
+                ):
                     t08_client.collect(root, request, root/"client", correct)
                 self.assertTrue((root/"stop").is_file())
                 self.assertTrue((root/"client"/f"sample-{bad_index}.json").is_file())

@@ -13,7 +13,7 @@
 
 在包含 `release.sha256`、已审查程序 wheel、依赖 wheelhouse 的交付目录执行，将 *RELEASE* 替换成版本目录。先验证清单来源（与维护者交付摘要核对）；本地重算哈希不等于验证发布者签名。依赖锁在源码的 requirements/dense-entry-cp310-linux-x86_64.lock，随交付复制为 dependency-lock.txt。依赖锁须与 Python/系统匹配，不要从浮动 PyPI 安装：
 
-从独立核准的发布记录读取 `PROJECT_WHEEL` 文件名和 `PROJECT_SHA256` 摘要。PyPI 上存在同名异物，仅用名称或版本号无法区分。
+从独立核准的发布记录读取 `PROJECT_WHEEL` 文件名和 `PROJECT_SHA256` 摘要。本版分发名为 `cascade-llm-runtime`。旧分发名 `cascade-llm` 在 PyPI 上对应其他软件。使用独立的全新环境，不要把旧包改名后安装。
 
 ```sh
 set -eu
@@ -21,7 +21,7 @@ set -eu
 : "${PROJECT_SHA256:?set its independently verified SHA256}"
 case "$PROJECT_WHEEL" in
   *[!A-Za-z0-9._+-]*) exit 1 ;;
-  cascade_llm-*.whl) ;;
+  cascade_llm_runtime-[0-9]*-py3-none-any.whl) ;;
   *) exit 1 ;;
 esac
 test -f "./$PROJECT_WHEEL"

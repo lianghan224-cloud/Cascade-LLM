@@ -105,7 +105,7 @@ def controls():
 
 
 
-def physical(directory, p, a, b, *, omit=None, defect=None):
+def physical(directory, p, a, b, *, omit=None, defect=None, modules=None, assets=None):
     """Build independent archive/RECORD fixtures and rebind every receipt to its real side."""
     import base64
     import hashlib
@@ -125,11 +125,13 @@ def physical(directory, p, a, b, *, omit=None, defect=None):
         bad = defect if name == "after" or (defect or "").startswith("both_") else None
         root = Path(directory)/name
         root.mkdir()
-        source, wheel = root/"source.zip", root/"cascade_llm-1.0-py3-none-any.whl"
+        source, wheel = root/"source.zip", root/"cascade_llm_runtime-1.0-py3-none-any.whl"
         pairs.update({name+"_source": source, name+"_wheel": wheel})
         data = {"tools/__init__.py": b"", "layer_streaming/__init__.py": b"",
                 "tools/panel.txt": b"data", "layer_streaming/kernel.h": b"/* source only */"}
         data.update({k: ("# "+v+"\n").encode() for k, v in side["build"]["files"].items()})
+        if modules:
+            data.update(modules[name == "after"])
         text = {"both_direct":"from layer_streaming.bridge import prepare",
                 "both_relative":"from . import bridge",
                 "both_sub":"import tools.bridge as helper",
@@ -140,9 +142,11 @@ def physical(directory, p, a, b, *, omit=None, defect=None):
         if omit and name in omit[0]:
             del inventory[omit[1]]
         files = dict(data)
+        if assets:
+            files.update(assets[name == "after"])
         files["deployment/docker/versions.env"] = b"CASCADE_VERSION=1.0\n"
         files["pyproject.toml"] = (
-            b'[project]\nname="cascade-llm"\n[project.scripts]\ncascade="layer_streaming:main"\n'
+            b'[project]\nname="cascade-llm-runtime"\n[project.scripts]\ncascade="layer_streaming:main"\n'
             b'[tool.setuptools.packages.find]\ninclude=["layer_streaming*", "tools*"]\n'
             b'[tool.setuptools.package-data]\ntools=["panel.txt"]\n')
         if bad == "rules":
@@ -158,7 +162,7 @@ def physical(directory, p, a, b, *, omit=None, defect=None):
         with ZipFile(source,"w") as z:
             for key, raw in files.items():
                 z.writestr(key,raw)
-        dist = "cascade_llm-1.0.dist-info/"
+        dist = "cascade_llm_runtime-1.0.dist-info/"
         payload = {k:v for k,v in data.items() if k.startswith(("tools/","layer_streaming/"))
                    and k.endswith((".py",".txt"))}
         if bad == "missing_data":
@@ -167,7 +171,7 @@ def physical(directory, p, a, b, *, omit=None, defect=None):
             del payload["layer_streaming/__init__.py"]
         if bad == "wheel_alias":
             payload["tools/../tools/panel.txt"] = data["tools/panel.txt"]
-        payload[dist+"METADATA"] = b"Name: cascade-llm\nVersion: 1.0\n"
+        payload[dist+"METADATA"] = b"Name: cascade-llm-runtime\nVersion: 1.0\n"
         payload[dist+"WHEEL"] = b"Root-Is-Purelib: true\nTag: py3-none-any\n"
         payload[dist+"entry_points.txt"] = b"[console_scripts]\ncascade = layer_streaming:main\n"
         record = dist+"RECORD"
@@ -209,6 +213,103 @@ def checked(*args, **mutations):
 
 
 class TestChangeGate(unittest.TestCase):
+
+    def _inherit(self, roots, old, new, changed, *, phase="admission", assets=None, entry="public"):
+        """Only Keep asks for reuse. Beta is a fresh measured control on the same report."""
+        p, a, b = fixture()
+        b["build"]["files"] = a["build"]["files"].copy()
+        contract = p["cases"]["Keep"]
+        contract.update(dependencies=roots)
+        contract["identity"].update(phase=phase, entry=entry)
+        a["cases"]["Keep"]["identity"] = contract["identity"].copy()
+        b["cases"]["Keep"] = dict(inherit=digest(a["cases"]["Keep"]))
+        result = checked(p, a, b, modules=(old, new), assets=assets)
+        self.assertTrue(all(s["verified"] for s in result["inventory"].values()))
+        case = result["cases"]["Keep"]
+        self.assertTrue(case["inherited"])
+        self.assertEqual(case["inheritance_accepted"], not changed)
+        self.assertEqual(case["changed"], sorted(changed))
+        self.assertEqual(case["state"], "missing" if changed else "kept")
+        self.assertEqual(result["passed"], not changed)
+        self.assertEqual(result["blocked"], {"keep": ["Keep"]} if changed else {})
+        self.assertEqual(result["cases"]["Beta"]["state"], "kept")
+        self.assertFalse(result["cases"]["Beta"]["inheritance_accepted"])
+
+    def test_admission_four_controls(self):
+        directory = "layer_streaming/attention/paged/"
+        entry = directory+"native_flash_sdpa_b4_short.py"
+        helper = directory+"native_flash_sdpa_b2_pack.py"
+        old = {entry: b"from .native_flash_sdpa_b2_pack import MAX_VISIBLE\n",
+               helper: b"MAX_VISIBLE = 64\n"}
+        new = dict(old, **{helper: b"MAX_VISIBLE = 63\n"})
+        self._inherit([entry], old, new, [helper])
+        self._inherit([entry, helper], old, new, [helper])
+        self._inherit([entry], old, new, [helper], phase="execution")
+        self._inherit([entry], old, old, [])
+
+    def test_physical_roots_follow_packages_relative_imports_and_optional_changes(self):
+        entry = "layer_streaming/slot/entry.py"
+        parent = "layer_streaming/slot/__init__.py"
+        child = "layer_streaming/allocator.py"
+        controls = "tools/control.py"
+        leaf = "layer_streaming/limits.py"
+        peer = "layer_streaming/unrelated.py"
+        old = {entry: b"from ..allocator import check\n", parent: b"from tools import control\n",
+               child: b"from . import limits\ndef check(): return limits.allow\n",
+               controls: b"allow = True\n", leaf: b"allow = True\n", peer: b""}
+        for key in (parent, child, leaf, controls, peer):
+            with self.subTest(key=key):
+                new = dict(old, **{key: old[key]+b"allow = False\n"})
+                self._inherit([entry], old, new, [] if key == peer else [key])
+        # A module-valued identity can be an additional entry, not a replacement
+        # for explicit dependencies. The root may also be outside both packages.
+        new = dict(old, **{leaf: b"allow = False\n"})
+        self._inherit([peer], old, new, [leaf], entry="layer_streaming.slot.entry:check")
+        for side in (old, new):
+            side["common.py"] = b"from layer_streaming.slot import entry"
+        self._inherit(["common.py"], old, new, [leaf])
+        optional = {entry: b"try:\n    from .. import limits\nexcept ImportError:\n    pass\n"}
+        extra = dict(optional, **{leaf: old[leaf]})
+        self._inherit([entry], optional, extra, [leaf])
+        self._inherit([entry], extra, optional, [leaf])
+        self._inherit([entry], extra, dict(optional, **{peer: old[leaf]}), [leaf])
+
+    def test_resources_dynamic_selection_and_independent_cases(self):
+        entry = "layer_streaming/ext/select.py"
+        provider = "layer_streaming/ext/impl.py"
+        peer = "tools/unrelated.py"
+        for selection in (b"import importlib\nimportlib.import_module('.impl', __package__)",
+                          b"from importlib import import_module as choose\nchoose(selected[name])",
+                          b"import importlib\nlookup = importlib.import_module\ndef select(x): return lookup(x)\n",
+                          b"import importlib\nresolve = getattr(importlib,'import_module')\n",
+                          b"__import__('layer_streaming.ext.impl')"):
+            with self.subTest(selection=selection):
+                old = {entry: selection, provider: b"allow=True\n"}
+                new = dict(old, **{provider: b"allow=False\n"})
+                self._inherit([entry], old, new, [provider])
+                self._inherit([entry], old, old, [])
+                self._inherit(["common.py"], old, new, [])
+        config = "config/rules.json"
+        settings = ({config: b'{"allow":true}'}, {config: b'{"allow":false}'})
+        old = {entry: b"from pathlib import Path\nrules = Path('config') / 'rules.json'\n",
+               peer: b"pass\n"}
+        self._inherit([entry], old, old, [config], assets=settings)
+        self._inherit([peer], old, old, [], assets=settings)
+        late = {entry: b"from pathlib import Path\nuse = Path.read_bytes\ndef read(key): return use(key)\n"}
+        self._inherit([entry], late, late, [config], assets=settings)
+        self._inherit([entry], old, old, [],
+                      assets=({"docs/notes.md": b"old"}, {"docs/notes.md": b"new"}))
+        import hashlib
+        docs = tuple({"README.md": value, "SOURCE_SHA256SUMS":
+                      hashlib.sha256(value).hexdigest().encode()+b"  README.md\n"}
+                     for value in (b"old", b"new"))
+        self._inherit([entry], late, late, [], assets=docs)
+        used = {entry: b"document = open('SOURCE_SHA256SUMS')\n"}
+        self._inherit([entry], used, used, ["SOURCE_SHA256SUMS"], assets=docs)
+        data = "tools/panel.txt"
+        old = {entry: b"from importlib.resources import files\nfiles('tools').joinpath('panel.txt')",
+               data: b"yes"}
+        self._inherit([entry], old, dict(old, **{data: b"no"}), [data])
 
     def test_inventory_is_proven_for_each_side_before_inheritance(self):
         p, a, b = fixture()

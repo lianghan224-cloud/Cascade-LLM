@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -108,7 +109,9 @@ def release():
     required = {"source.bundle","kit.py","dependencies.json","requirements.lock","site.template.json",
                 "permit.template.json","model-pins.json",wheel}
     suite = {(p.relative_to(KIT)).as_posix() for p in (KIT/"suite-sm89").rglob("*") if p.is_file()}
-    need(Path(wheel).name==wheel and wheel.startswith("cascade_llm-") and wheel.endswith(".whl")
+    # This bootstrap runs before any project package is installed.
+    need(type(wheel) is str and re.fullmatch(
+             r"cascade_llm_runtime-[0-9][a-zA-Z0-9._+]*-py3-none-any\.whl", wheel)
          and len(suite)==110 and set(info["files"])==required|suite,"incomplete release")
     for name,pin in info["files"].items():
         need((KIT/name).resolve().is_relative_to(KIT), "kit member outside root")

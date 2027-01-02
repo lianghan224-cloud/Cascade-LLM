@@ -19,7 +19,7 @@ class Deployment(unittest.TestCase):
         self.kit = kit = root/"kit"
         suite = kit/"suite-sm89"
         suite.mkdir(parents=True)
-        wheel = "cascade_llm-test.whl"
+        wheel = "cascade_llm_runtime-0.1.0-py3-none-any.whl"
         pins = {}
         names = list(deploy.LOCKS | deploy.BOOTSTRAP | {"source.bundle", wheel})
         names.extend("suite-sm89/"+name for name in ["inputs.json"]+[str(i) for i in range(109)])
@@ -54,6 +54,22 @@ class Deployment(unittest.TestCase):
         self.save(self.release)
         (self.kit/"suite-sm89"/"15").unlink()
         self.both()
+
+    def test_reject_other_distributions_even_with_consistent_member_hashes(self):
+        old = self.release["wheel"]
+        for name in ("cascade_llm-0.1.0-py3-none-any.whl", "cascade_llm_runtime_fork-0.1.0-py3-none-any.whl",
+                     "cascade_llm_runtime-0.1.0-cp310-none-any.whl", "cascade_llm_runtime-0.1.0.whl"):
+            with self.subTest(name=name):
+                changed = deepcopy(self.release)
+                changed["wheel"] = name
+                changed["files"][name] = changed["files"].pop(old)
+                (self.kit/old).rename(self.kit/name)
+                try:
+                    self.save(changed)
+                    self.both()
+                finally:
+                    (self.kit/name).rename(self.kit/old)
+                    self.save(self.release)
 
     def test_missing_file_wrong_digest_or_changed_stamp(self):
         source = self.kit/"source.bundle"

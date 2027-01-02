@@ -1,8 +1,8 @@
 """Source dependencies for reusing T08 receipts. Never import the compared build.
 
-A v1 build records hashes, not source text. Trace the reviewer's packaged sources
-and verify the hashes before using a *negative* reachability result. Additions,
-renames, unknown modules, or unresolved dynamic loads require fresh evidence.
+Trace each authenticated source archive separately. The v1 hash map on its own
+is diagnostic only. Never use the reviewer's own modules as the dependency
+graph of a compared build, even for an admission with no numerical rows.
 """
 import ast
 from functools import lru_cache
@@ -95,13 +95,38 @@ def _closure(roots, old, new):
     return seen, uncertain
 
 
-def inheritance_changes(case, old, new):
-    """Report dependency differences. Only inventory_proof can prove completeness."""
+def inheritance_changes(case, old, new, *, snapshots=None):
+    """Report differences in either dependency closure. A hash-only call cannot approve reuse."""
     declared = set(case["dependencies"])
     delta = {k for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
     changed = (declared & delta) | (declared - old.keys()) | (declared - new.keys())
     runtime = bool(case["rows"]) or case["identity"]["phase"] == "execution"
-    roots = {k for k in declared if k.startswith("tools/")}
+    roots = declared.copy()
+    if runtime:
+        # The product can select providers at runtime. Preserve the original
+        # phase-wide execution and scorer obligations in addition to tracing.
+        changed.update(k for k in delta if k.startswith("layer_streaming/") or
+                       k in _COMMON | _FORMAL | _LOCAL)
+        roots.update(_COMMON)
+        if not declared.intersection(_LOCAL) or declared.intersection(_FORMAL):
+            roots.update(_FORMAL)
+        roots.update(_LOCAL)
+    changed.update(delta & _tools("t08_regression", "t08_dependencies", "t08_policy"))
+    if snapshots is not None:
+        before, after = snapshots
+        # A build's hash list need not repeat every external source asset. The
+        # independently pinned archives bind those bytes, including additions.
+        extra = {p for p in before.files.keys() | after.files.keys()
+                 if before.files.get(p) != after.files.get(p)} - delta
+        # An unregistered checksum index may change solely because a README
+        # changed. Check the differing rows against the actual document bytes.
+        # Explicit imports or reads of the index still take precedence.
+        docs = {p for p in extra if _documentation_index(p, before.files, after.files)}
+        delta.update(extra)
+        for graph in snapshots:
+            changed.update(graph.affected(roots, case["identity"]["entry"], delta, docs))
+        return sorted(changed)
+    # Legacy hash-only diagnostics. Do not treat a non-tool root as an empty graph.
     # Even the diagnostic helper reports known omissions on a trace with matching
     # entry bytes. A negative here is never proof of either physical inventory.
     pending, seen = set(roots), set()
@@ -115,20 +140,6 @@ def inheritance_changes(case, old, new):
                     changed.add(child)
                 else:
                     pending.add(child)
-    if runtime:
-        # The product's registries can select arbitrary providers at runtime.
-        # The original direct gates stay mandatory even on a local-only capture.
-        changed.update(k for k in delta if k.startswith("layer_streaming/") or
-                       k in _COMMON | _FORMAL | _LOCAL)
-        roots.update(_COMMON)
-        if not declared.intersection(_LOCAL) or declared.intersection(_FORMAL):
-            roots.update(_FORMAL)
-        roots.update(_LOCAL)
-    # Admission-only contracts may register a separate helper graph. Changes
-    # to the shared gate itself still invalidate any inherited verdict.
-    changed.update(delta & _tools("t08_regression", "t08_dependencies", "t08_policy"))
-    if not roots:
-        return sorted(changed)
     candidates = {n for n in delta - changed
                   if n.startswith(("tools/", "layer_streaming/"))
                   or not n.lower().endswith((".md", ".rst"))}
@@ -167,7 +178,7 @@ def _member(name, seen):
     return path.parts[0]
 
 
-def _source(data, extra):
+def _source(data, extra, *, trace=False):
     import io
     import stat
     import tarfile
@@ -181,7 +192,9 @@ def _source(data, extra):
             if not regular or name in _PACKAGES:
                 raise ValueError("non-regular source member "+name)
             return True
-        return False
+        # Assets beyond the packages can be dependencies of a registered
+        # source entry. Do not extract, import, or dereference archive paths.
+        return trace and not folder and regular
 
     stream = io.BytesIO(data)
     if zipfile.is_zipfile(stream):
@@ -207,13 +220,43 @@ def _source(data, extra):
 
 
 
+def _documentation_index(path, before, after):
+    if not (path in before and path in after and before[path][:64].isalnum()
+            and before[path][64:66] == after[path][64:66] == b"  "):
+        return False
+    left, right = before[path].splitlines(True), after[path].splitlines(True)
+    if len(left) != len(right):
+        return False
+    for x, y in zip(left, right):
+        if x == y:
+            continue
+        if x[64:] != y[64:] or x[64:66] != b"  ":
+            return False
+        doc = x[66:].rstrip(b"\r\n").decode("utf8", "replace")
+        if (not doc.lower().endswith((".md", ".rst")) or doc not in before or doc not in after
+                or x[:64] != _sha(before[doc]).encode() or y[:64] != _sha(after[doc]).encode()):
+            return False
+    return True
+
+
+_LOADERS = {"import_module", "__import__", "run_module", "run_path", "spec_from_file_location",
+            "SourceFileLoader", "load_module", "invoke", "find_spec"}
+_READERS = {"open", "read_binary", "get_resource_reader",
+            "glob", "rglob", "iterdir", "listdir", "scandir", "read_text", "read_bytes",
+            "get_data", "open_binary", "open_text", "is_file", "exists"}
+
+
 @lru_cache(maxsize=1024)
 def _imports(path, raw):
     """Read literal imports from these archive bytes, never the reviewer's import path."""
     from importlib.util import resolve_name
-    base = path.rsplit("/", 1)[0].replace("/", ".")
+    base = path.rpartition("/")[0].replace("/", ".")
     tree = ast.parse(raw.decode("utf-8-sig"), filename=path)
     targets, exposed, optional = set(), set(), set()
+    modules, hints, unknown = set(), set(), set()
+    aliases = {item.asname: item.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+               for item in node.names if item.asname and item.name in _LOADERS | _READERS}
+    direct = {node.func for node in ast.walk(tree) if isinstance(node, ast.Call)}
     for node in ast.walk(tree):
         if isinstance(node, ast.Try):
             caught = {n.id for handler in node.handlers if handler.type
@@ -226,24 +269,164 @@ def _imports(path, raw):
             exposed.add(node.id)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             exposed.update(item.asname or item.name.split(".")[0] for item in node.names)
-            if node in optional:
-                continue
             if isinstance(node, ast.Import):
-                targets.update((item.name, None) for item in node.names)
+                refs = {(item.name, None) for item in node.names}
             else:
                 name = node.module or ""
                 if node.level:
                     name = resolve_name("." * node.level + name, base)
-                targets.update((name, item.name) for item in node.names)
+                refs = {(name, item.name) for item in node.names}
+            # An optional provider can appear, disappear or be replaced without
+            # changing the import site. It is an edge, not a required member.
+            for name, attr in refs:
+                modules.add(name)
+                if attr and attr != "*":
+                    modules.add(name+"."+attr)
+            if node not in optional:
+                targets.update(refs)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            value = node.value
+            if value and "\n" not in value:
+                hints.add(value)
+        elif (isinstance(node, (ast.Attribute, ast.Name)) and isinstance(node.ctx, ast.Load)
+              and node not in direct):
+            # The callable escaped its import site (assignment, callback, table,
+            # partial, return, ...). Its eventual argument cannot be inferred.
+            name = node.attr if isinstance(node, ast.Attribute) else node.id
+            name = aliases.get(name, name)
+            if name in _LOADERS:
+                unknown.add("module")
+            if name in _READERS:
+                unknown.add("data")
+        elif isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            name = aliases.get(name, name)
+            if name in _LOADERS:
+                arg = node.args[0] if node.args else None
+                if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
+                    unknown.add("module")
+                elif name == "invoke":
+                    modules.add("tools."+arg.value)
+                elif name in {"spec_from_file_location", "SourceFileLoader"}:
+                    # The first argument here is a name, not the physical file.
+                    unknown.add("module")
+                elif arg.value.startswith("."):
+                    package = node.args[1] if len(node.args) > 1 else None
+                    if isinstance(package, ast.Constant) and isinstance(package.value, str):
+                        try:
+                            modules.add(resolve_name(arg.value, package.value))
+                        except ImportError:
+                            unknown.add("module")
+                    elif getattr(package, "id", None) != "__package__":
+                        unknown.add("module")
+            elif name in {"exec", "eval", "exec_module", "entry_points", "iter_modules"}:
+                unknown.add("module")
+            elif name in _READERS:
+                unknown.add("data")
+            elif name == "getattr" and len(node.args) >= 2:
+                value = getattr(node.args[1], "value", None)
+                if value in _LOADERS:
+                    unknown.add("module")
+                if value in _READERS:
+                    unknown.add("data")
     local = {(m, attr) for m, attr in targets if m.partition(".")[0] in _PACKAGES}
-    return local, exposed
+    return local, exposed, modules, hints, unknown
+
+
+class _Snapshot:
+    """Archive-local edges. Expand package initialization and both sides of optional loads."""
+
+    def __init__(self, files, scripts):
+        self.files = files
+        self.scripts = scripts
+        self.edges = {}
+        self.members = {}
+        for name in files:
+            self.members.setdefault(name.rsplit("/", 1)[-1], set()).add(name)
+
+    def modules(self, dotted):
+        # Include all executed package initializers, including the parent of a
+        # registered submodule. A module/package replacement is visible too.
+        parts = dotted.split(".")
+        paths = set()
+        for i in range(1, len(parts)+1):
+            name = "/".join(parts[:i])
+            for candidate in (name+".py", name+"/__init__.py"):
+                if candidate in self.files:
+                    paths.add(candidate)
+        return paths
+
+    def references(self, path):
+        if path in self.edges:
+            return self.edges[path]
+        edges, opaque = set(), set()
+        if path.endswith(".py"):
+            try:
+                _, _, imports, literals, unknown = _imports(path, self.files[path])
+            except (SyntaxError, ValueError, ImportError, RecursionError):
+                # An external registered script can be outside packaged Python.
+                imports, literals, unknown = (), (), {"module", "data"}
+            opaque.update(unknown)
+            package = path.rpartition("/")[0].replace("/", ".")
+            for name in (*imports, package):
+                edges.update(self.modules(name))
+            for value in literals:
+                # Also follow paths, data basenames, subprocess CLIs, lazy and
+                # string-selected modules. Never resolve on the reviewer's disk.
+                name = value.replace("\\", "/").rsplit("/", 1)[-1]
+                edges.update(self.members.get(name, ()))
+                module = value.partition(":")[0].replace("/", ".")
+                if module.startswith("."):
+                    from importlib.util import resolve_name
+                    try:
+                        module = resolve_name(module, package)
+                    except ImportError:
+                        continue
+                if re.fullmatch(r"\w+(\.\w+)*", module):
+                    edges.update(self.modules(module))
+        else:
+            # Configuration, native or opaque data can itself choose a provider
+            # or reference another asset without a Python import statement.
+            opaque.update(("module", "data"))
+        self.edges[path] = edges, opaque
+        return edges, opaque
+
+    def affected(self, roots, entry, delta, docs):
+        pending = roots.intersection(self.files)
+        # Some plans use a plain label, others an explicit module, file or
+        # published script. The latter is a root even if only a helper is named.
+        name = self.scripts.get(entry, entry).partition(":")[0]
+        pending.update(self.modules(name.removesuffix(".py").replace("/", ".")))
+        seen, opaque = set(), set()
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            children, unknown = self.references(path)
+            opaque.update(unknown)
+            pending.update(children - seen)
+        changed = seen & delta
+        missing = not roots.issubset(self.files)
+        for path in delta - changed - docs:
+            if path.partition("/")[0] not in _PACKAGES and path.lower().endswith((".md", ".rst")):
+                continue
+            # Missing implicit runtime roots on historical snapshots cannot
+            # establish that a helper is irrelevant to execution.
+            if missing and path not in _TEST_DRIVERS:
+                changed.add(path)
+            elif "module" in opaque and path.endswith((".py", ".so", ".pyd")):
+                changed.add(path)
+            elif "data" in opaque and not path.endswith(".py"):
+                changed.add(path)
+        return changed
 
 
 def _local_modules(source, code):
     modules, packages, imports = set(), {}, set()
     for path in code:
         parts = path[:-3].split("/")
-        targets, exports = _imports(path, source[path])
+        targets, exports, *_ = _imports(path, source[path])
         imports.update(targets)
         if parts[-1] == "__init__":
             parts.pop()
@@ -263,7 +446,7 @@ def _local_modules(source, code):
             raise ValueError("listed source member absent "+path)
 
 
-def _inventory(source, wheel, extra, expected=None):
+def _inventory(source, wheel, extra, expected=None, snapshots=None):
     """Bind the hash and parsed view to the same immutable bytes, never to a path."""
     import io
     import stat
@@ -287,7 +470,7 @@ def _inventory(source, wheel, extra, expected=None):
 
     extra = set(extra)
     raw, snapshot = read(source, "source")
-    files = _source(raw, extra)
+    files = _source(raw, extra, trace=snapshots is not None)
     del raw
     package = {p for p in files if p.partition("/")[0] in _PACKAGES}
     code = {p for p in package if p.endswith(".py")}
@@ -317,7 +500,8 @@ def _inventory(source, wheel, extra, expected=None):
                 raise ValueError("invalid wheel member")
         record, = (p for p in wh.namelist() if p.endswith(".dist-info/RECORD"))
         stem = record[:-len(".dist-info/RECORD")]
-        payload = wheel_contract(wh, files.__getitem__, code, stem+"-py3-none-any.whl")
+        payload = wheel_contract(wh, files.__getitem__, code, stem+"-py3-none-any.whl",
+                                 archived=expected is not None)
         if not payload <= package:
             raise ValueError("unexpected package data")
         meta = BytesParser().parsebytes(wh.read(stem+".dist-info/METADATA"))
@@ -327,6 +511,8 @@ def _inventory(source, wheel, extra, expected=None):
                   tuple(meta.get_all("Requires-Python", [])))
     result = dict(source=snapshot, wheel=wheel_hash,
                   files={key: _sha(files[key]) for key in sorted(package | extra)})
+    if snapshots is not None:
+        snapshots.append(_Snapshot(files, project["project"].get("scripts", {})))
     return result, policy, len(payload)
 
 
@@ -335,11 +521,11 @@ def build_inventory(source, wheel, *, extra=()):
     return _inventory(source, wheel, extra)[0]
 
 
-def inventory_proof(build, source, wheel):
+def inventory_proof(build, source, wheel, *, snapshots=None):
     """An incomplete build only blocks inherited cases. Do not hide unrelated replay verdicts."""
     try:
         files = build["files"]
-        actual, policy, count = _inventory(source, wheel, files.keys(), build)
+        actual, policy, count = _inventory(source, wheel, files.keys(), build, snapshots)
         mismatch = sorted(k for k, v in actual["files"].items() if files.get(k) != v)
         if mismatch:
             raise ValueError("incomplete or incorrect source inventory: "+mismatch[0])

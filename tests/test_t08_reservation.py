@@ -72,7 +72,7 @@ class Reservation(unittest.TestCase):
         for family in ("llama", "qwen"):
             out = f.root/family
             out.mkdir()
-            args = SimpleNamespace(out=out, destination=f.root/(family+".zip"), action="run")
+            args = SimpleNamespace(out=out, permit=f.root/"input", destination=f.root/(family+".zip"), action="run")
             g = deepcopy(f.g)
             g.update(node="test", devices=[g["devices"][-1]], ranks=g["ranks"][:1])
             g["authorization"].update(starts_at=1, expires_at=10000)
@@ -154,3 +154,92 @@ class Reservation(unittest.TestCase):
                 t08_reservation.gate(dict(cleanup_seconds=90, deadline=10000), [()], execute=True)
             sample.assert_called_once_with()
             study.assert_not_called()
+
+
+class Storage(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for directory in ("grants", "exports", "campaign"):
+            (self.root/directory).mkdir()
+        self.a = SimpleNamespace(permit=self.root/"grants"/"input",
+                                 destination=self.root/"exports"/"new.zip",
+                                 out=self.root/"campaign")
+        self.a.permit.write_bytes(b"unchanged")
+
+    def test_probes_leave_no_files_and_lock_conflicts_stop(self):
+        from tools.t08_campaign import lock
+        before = set(self.root.rglob("*"))
+        report = t08_reservation.probe_storage(self.a)
+        self.assertEqual(report["work_volume"], self.a.out.stat().st_dev)
+        self.assertEqual(set(self.root.rglob("*")), before)
+        self.assertEqual(self.a.permit.read_bytes(), b"unchanged")
+        with lock(self.a.out), self.assertRaises(BlockingIOError), lock(self.a.out):
+            self.fail("simultaneous lock")
+        with patch("fcntl.flock"), self.assertRaisesRegex(ValueError, "concurrent"):
+            t08_reservation.probe_storage(self.a)
+
+    def test_read_only_and_broken_links_prevent_discovery(self):
+        import errno
+        before = set(self.root.rglob("*"))
+        for target, error in (("os.open", errno.EROFS), ("os.link", errno.EOPNOTSUPP)):
+            with self.subTest(target=target), patch(target, side_effect=OSError(error, target)), \
+                    patch.object(t08_reservation, "_pending", return_value=(self.a, {}, [], {})), \
+                    patch.object(t08_reservation, "_check_files"), \
+                    patch.object(t08_reservation, "check_sequence", return_value={}), \
+                    patch.object(t08_reservation.practical_launch, "sample") as sample, \
+                    patch.object(t08_reservation, "_dispatch") as launch:
+                with self.assertRaises(OSError) as caught:
+                    t08_reservation.gate(dict(cleanup_seconds=1, deadline=1), [()], execute=True)
+                self.assertEqual(caught.exception.errno, error)
+                sample.assert_not_called()
+                launch.assert_not_called()
+            self.assertEqual(set(self.root.rglob("*")), before)
+
+    def test_existing_outputs_and_narrow_scope_are_preserved(self):
+        from tools.t08_actors import narrowed_file
+        from uuid import uuid4
+        identifier = uuid4()
+        path = self.a.permit.parent/(".narrow-" + identifier.hex + ".json")
+        path.write_bytes(b"owner")
+        with patch("tools.t08_actors.uuid4", return_value=identifier), self.assertRaises(FileExistsError):
+            with narrowed_file(self.a.permit.parent, {}):
+                self.fail("entered with another owner's file")
+        self.assertEqual(path.read_bytes(), b"owner")
+        for output in (self.a.destination.with_name("new.zip.incident.zip"), self.a.destination):
+            output.write_bytes(b"other")
+            with self.assertRaisesRegex(ValueError, "existing export"):
+                t08_reservation.probe_storage(self.a)
+            self.assertEqual(output.read_bytes(), b"other")
+            output.unlink()
+        self.a.destination.symlink_to(self.root/"absent")
+        with self.assertRaises(ValueError):
+            t08_reservation.probe_storage(self.a)
+
+    def test_scope_never_writes_on_permissive_mount(self):
+        import os
+        with patch("os.fstat", return_value=SimpleNamespace(st_mode=0o777, st_uid=os.geteuid())), \
+                patch("json.dump") as writer, self.assertRaisesRegex(ValueError, "private"):
+            t08_reservation.probe_storage(self.a)
+        writer.assert_not_called()
+        self.assertEqual(list(self.a.permit.parent.iterdir()), [self.a.permit])
+
+    def test_cleanup_errors_propagate(self):
+        with patch.object(Path, "unlink", side_effect=PermissionError("cleanup")), \
+                self.assertRaisesRegex(PermissionError, "cleanup"):
+            t08_reservation.probe_storage(self.a)
+        self.assertEqual(self.a.permit.read_bytes(), b"unchanged")
+
+    def test_different_parents_only_link_locally(self):
+        import os
+        link = os.link
+        destinations = []
+        def local(src, dst):
+            self.assertEqual(src.parent, dst.parent)
+            destinations.append(dst.parent)
+            return link(src, dst)
+        with patch("os.link", side_effect=local):
+            t08_reservation.probe_storage(self.a)
+        self.assertEqual(set(destinations), {self.a.out, self.a.destination.parent})

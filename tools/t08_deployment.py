@@ -13,6 +13,7 @@ import subprocess
 import sys
 import zipfile
 
+from . import DISTRIBUTION_NAME
 from .practical_device import require
 from .practical_launch import digest
 from .t08_protocol import load
@@ -34,13 +35,18 @@ LOCKS = {"dependencies.json", "requirements.lock", "model-pins.json"}
 BOOTSTRAP = {"kit.py", "site.template.json", "permit.template.json"}
 
 
+_WHEEL_PREFIX = DISTRIBUTION_NAME.replace("-", "_") + "-"
+
+
 def wheel_name(info):
     name = info["wheel"]
-    require(type(name) is str and re.fullmatch(r"cascade_llm-[\w.+-]+\.whl", name), "bad kit wheel")
+    require(type(name) is str and re.fullmatch(
+        re.escape(_WHEEL_PREFIX) + r"[0-9][a-zA-Z0-9._+]*-py3-none-any\.whl", name
+    ), "bad kit wheel")
     return name
 
 
-def wheel_contract(wh, read_source, python_files, name):
+def wheel_contract(wh, read_source, python_files, name, *, archived=False):
     """Reconcile the distribution with the approved source, without importing the wheel."""
     try:
         import tomllib
@@ -49,7 +55,12 @@ def wheel_contract(wh, read_source, python_files, name):
     proj = tomllib.loads(read_source("pyproject.toml").decode())
     versions = read_source("deployment/docker/versions.env").decode().splitlines()
     release, = [s.split("=", 1)[1].strip() for s in versions if s.startswith("CASCADE_VERSION=")]
-    stem = "cascade_llm-"+release
+    # Only a digest-bound historical inventory can review the former distribution.
+    # Current installs and new receipts always require the current project name.
+    project_name = proj["project"]["name"]
+    require(project_name == DISTRIBUTION_NAME or (archived and project_name == "cascade-llm"),
+            "unexpected project distribution")
+    stem = project_name.replace("-", "_") + "-" + release
     require(name == stem+"-py3-none-any.whl", "source and wheel versions disagree")
     dist = stem+".dist-info/"
     entries = wh.namelist()
@@ -75,7 +86,7 @@ def wheel_contract(wh, read_source, python_files, name):
             data = read_source(notice)
             require(data.strip() and wh.read(dist+notice) == data, "wheel notice drift")
     wheel = BytesParser().parsebytes(wh.read(dist+"WHEEL"))
-    require(metadata.get_all("Name") == [proj["project"]["name"]] == ["cascade-llm"]
+    require(metadata.get_all("Name") == [project_name]
             and metadata.get_all("Version") == [release] and wheel.get_all("Tag") == ["py3-none-any"]
             and wheel.get_all("Root-Is-Purelib") == ["true"], "wheel version or ABI drift")
     points = configparser.ConfigParser(interpolation=None)

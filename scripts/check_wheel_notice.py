@@ -13,9 +13,15 @@ def main():
     if not sys.flags.isolated or len(sys.argv) != 2:
         raise SystemExit("use python -IB scripts/check_wheel_notice.py path/to/project.whl")
     whl = Path(sys.argv[1]).resolve(strict=True)
-    installed = distribution("cascade-llm")
     sys.path.insert(0, str(ROOT))
+    from tools import DISTRIBUTION_NAME
     from tools.t08_dependencies import build_inventory
+    from tools.t08_deployment import wheel_name
+
+    installed = distribution(DISTRIBUTION_NAME)
+    wheel_name({"wheel": whl.name})
+    if whl.name != DISTRIBUTION_NAME.replace("-", "_") + "-" + installed.version + "-py3-none-any.whl":
+        raise ValueError("installed version and wheel filename differ")
 
     expected = (ROOT / "NOTICE").read_bytes()
     with tempfile.TemporaryDirectory() as td:

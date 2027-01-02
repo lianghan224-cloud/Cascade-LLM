@@ -153,6 +153,25 @@ def _cpu_session(command, log):
                 signal.signal(sig, handler)
 
 
+@contextmanager
+def narrowed_file(parent, value):
+    """Own an exclusive, private file only for the lifetime of a scoped job."""
+    import json
+    path = parent / (".narrow-" + uuid4().hex + ".json")
+    with open(path, "x", opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
+        try:
+            info = os.fstat(stream.fileno())
+            require(info.st_uid == os.geteuid() and info.st_mode & 0o777 == 0o600,
+                    "temporary scope must be private to the current account")
+            json.dump(value, stream, indent=2, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+            yield path
+        finally:
+            path.unlink()
+            require(not os.path.lexists(path), "narrowed file cleanup failed")
+
+
 def launch(args, job, folder, grant):
     folder.mkdir(parents=True)
     save(folder/"actor.json",job)
@@ -163,13 +182,9 @@ def launch(args, job, folder, grant):
                 grant["devices"]==job["topology"]["devices"] and
                 job["topology"]["ranks"] in (grant["ranks"],grant["ranks"][:1]),"grant changed or broadened")
         restricted=dict(grant,ranks=job["topology"]["ranks"],plan_sha256=pin(job))
-        path=args.permit.with_name(".narrow-"+uuid4().hex+".json")
-        try:
-            save(path,restricted)
+        with narrowed_file(args.permit.parent, restricted) as path:
             supervise(path,job,folder/"session",lambda auth:check_host(job,auth,folder),
                       campaign=(args.permit,grant))
-        finally:
-            path.unlink(missing_ok=True)
         return
     require(job["mode"]=="cpu" and job["work"]["device"]=="cpu","unapproved device")
     cmd=[sys.executable,"-IB" if sys.flags.isolated else "-B","-m"]

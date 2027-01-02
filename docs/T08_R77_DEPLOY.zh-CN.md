@@ -165,3 +165,31 @@ PY
 ```
 
 逐侧检查实物、打包规则、文件清单、RECORD 和内容。单独调用 inheritance_changes 只能用于辅助分析差异。清单摘要一致不能证明没有漏项。缺证、错件、执行或评分依赖变化均不能直接继承相应成绩。输出按 inventory、cases、blocked 查原因。没有继承请求时可省去四个归档参数，使用原实跑和独立重放路径。混合报告中正确的新实跑仍逐项判定，不能用其它通过项抵消缺证。该比较不发放正式设备或部署资格。
+
+## 单卡诊断的离线复核与输出目录
+
+本节适用于经过独立核对的同版源码、部署套件和质量脚本。离线安装审计的范围是 `offline-install`，无模型时仍为 `qualification=false`。不提供外部批准、硬件验收或性能结论。部署前保存旧版完整套件及其安装根、原始摘要、脚本和题单。回退只切回该组旧件，不能在同一安装根混装。用原绑定及原审核器回放旧结果，旧审核器不能为新结论提供沿用证明。
+
+在可信源码根用已核 CPU 及独立 HF 参考解释器执行下列检查。`OUT` 必须是全新输出路径。另行执行独立的 Linux 受监督任务。
+
+```bash
+"$CPU" -IB deployment/docker/source_integrity.py verify --root .
+"$CPU" -IB tools/run_cpu_matrix.py --inventory-only
+"$CPU" -IB tools/check_hardcoding.py --root . --strict-inventory
+"$REF_PY" -IB tools/run_cpu_profile.py --profile t08_regression --output "$OUT"
+"$REF_PY" -B -m unittest -v tests.test_t08_pipe_faults tests.test_t08_pipe_runtime tests.test_t08_rank_physical
+```
+
+安装后使用隔离解释器 `P`，对授权取得的单族目录 `CKPT` 生成未批准的候选清单 `MANIFEST`。由独立方核对该版锁、所有原始分片、映射、配置、分词器、模板及结束标记，复算完整对象按键排序、紧凑分隔、ASCII 转义、拒绝非有限值的 JSON 摘要作为 `MODEL_SHA`。须与 prepare 输出一致。另行核实题单与真实分词后的上下文长度。原始文件摘要不能代替规范化对象摘要。
+
+```bash
+"$P" -IB -m tools.t08_model prepare --checkpoint "$CKPT" --manifest "$MANIFEST"
+# 独立复核后另行提供 MODEL_SHA
+"$P" -IB -m tools.t08_model verify --checkpoint "$CKPT" --manifest "$MANIFEST" --sha256 "$MODEL_SHA"
+"$P" -IB -m tools.t08_portable pack --help
+"$P" -IB -m tools.t08_portable verify --help
+```
+
+预约 preflight 和 run 使用同一目录检查。工作目录需要排他文件锁及不可覆盖的硬链接。许可目录须能创建和清理仅当前账号可读写的临时文件（实际模式 0600，在写入前核实）。成功导出路径 `destination` 与事故路径 `destination` 追加 `.incident.zip` 位于同一父目录，各自在本卷临时写入并硬链接发布。两路径均须空闲。工作卷和导出卷可以不同。预检时实际测试相关目录，运行前重新检查。权限、空间或清理失败均应停止，保留现场并查明原因。若持久卷缺少所需语义，先使用已核的兼容目录完成导出，再复制和核实持久副本。
+
+沿用准入结论同样要核实两侧实际依赖。`inherited` 仅说明请求沿用。检查 `inheritance_accepted`、`state`、`issues`、`after` 和总体判定。未能证实等价时应提供该场景的新实测。归档需逐任务逐角色核对登记时的发行摘要、版本和轮包。关机前另存登记文件、独立锚点、工作现场及同版复核材料。成功路径保留原 ZIP，失败路径保留原始现场、观测和事故包。不得打包真实许可或权重。在独立新目录完成回读后再解除现场保留。
