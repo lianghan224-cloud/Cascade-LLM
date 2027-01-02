@@ -1,8 +1,9 @@
 """Check the installed project wheel and its notice against the exact CI checkout."""
-from importlib.metadata import distribution
+from importlib.metadata import distributions
 from pathlib import Path
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import zipfile
 
@@ -18,7 +19,13 @@ def main():
     from tools.t08_dependencies import build_inventory
     from tools.t08_deployment import wheel_name
 
-    installed = distribution(DISTRIBUTION_NAME)
+    # An in-place build leaves egg-info in ROOT. Only the interpreter's
+    # installed pure-Python distribution can attest the installed files.
+    site = Path(sysconfig.get_path("purelib")).resolve()
+    records = list(distributions(name=DISTRIBUTION_NAME, path=[str(site)]))
+    if len(records) != 1:
+        raise ValueError("expected one installed project distribution")
+    installed = records[0]
     wheel_name({"wheel": whl.name})
     if whl.name != DISTRIBUTION_NAME.replace("-", "_") + "-" + installed.version + "-py3-none-any.whl":
         raise ValueError("installed version and wheel filename differ")
@@ -36,7 +43,7 @@ def main():
         metadata = name.removesuffix("NOTICE") + "METADATA"
         for entry in (name, metadata):
             path = Path(installed.locate_file(entry))
-            if (not path.resolve().is_relative_to(Path(sys.prefix).resolve())
+            if (not path.resolve().is_relative_to(site)
                     or path.is_symlink() or path.read_bytes() != wheel.read(entry)):
                 raise ValueError("installed file drift: " + entry)
     if installed.metadata.get_all("License-File") != ["NOTICE"]:
