@@ -120,6 +120,13 @@ class BaseWeightStore:
                 "safetensors is required to load a checkpoint"
             ) from error
 
+        if self.plan.aliases:
+            from .checkpoint import CheckpointManifest
+
+            manifest = CheckpointManifest.from_path(checkpoint, aliases=self.plan.aliases)
+            if manifest.errors:
+                raise ValueError("; ".join(manifest.errors))
+            manifest.validate_word_tie(self.plan.aliases)
         weight_map = _resolved_checkpoint_files(checkpoint)
         required = {
             key

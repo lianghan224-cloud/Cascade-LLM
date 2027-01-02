@@ -7,7 +7,8 @@ from ..generic_cuda.paged_attention import (
 class SM86PagedAttentionBackend(GenericCUDAPagedAttentionBackend):
     name = "sm86"
     architectures = ("sm86",)
-    qualification_status = "production"
+    # Implementation exists; independent HF qualification is not implied.
+    qualification_status = "compiled"
     supported_head_dims = (128,)
     num_warps = 4
     num_stages = 3
@@ -24,5 +25,5 @@ class SM86PagedAttentionBackend(GenericCUDAPagedAttentionBackend):
 class SM86PagedKVKernelBackend(GenericCUDAPagedKVKernelBackend):
     name = "sm86_kv_kernel"
     architectures = ("sm86",)
-    qualification_status = "production"
+    qualification_status = "compiled"  # writer implementation; no model release receipt
     supported_head_dims = (128,)

@@ -420,3 +420,8 @@ extern "C" int32_t cascade_cutlass_provider_version()
 {
     return 2;
 }
+
+#ifndef CASCADE_CUTLASS_SM
+#error "build must declare the compiled CUTLASS SASS target"
+#endif
+extern "C" int32_t cascade_cutlass_target_sm() { return CASCADE_CUTLASS_SM; }

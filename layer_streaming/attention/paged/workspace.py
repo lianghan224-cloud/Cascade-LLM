@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from ...kv.types import host_index
+
 
 @dataclass(frozen=True)
 class PagedWorkspaceShape:
@@ -13,6 +15,7 @@ class PagedWorkspaceShape:
     page_size: int
     dtype: str
     dtype_bytes: int
+    max_query_length: int | None = None  # optional actual per-request bound
 
     def validate(self):
         for name in (
@@ -24,8 +27,11 @@ class PagedWorkspaceShape:
             "page_size",
             "dtype_bytes",
         ):
-            if int(getattr(self, name)) <= 0:
+            if host_index(getattr(self, name), name) <= 0:
                 raise ValueError("workspace shape {} must be positive".format(name))
+        if self.max_query_length is not None and not (
+                0 < host_index(self.max_query_length, "max_query_length") <= self.max_sequence_length):
+            raise ValueError("workspace query length exceeds the sequence domain")
         if self.num_query_heads % self.num_kv_heads:
             raise ValueError("workspace shape has invalid GQA head ratio")
         return self

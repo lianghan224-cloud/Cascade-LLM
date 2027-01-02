@@ -158,6 +158,9 @@ class DockerSourceIntegrityTests(unittest.TestCase):
         self.assertLess(dockerfile.index("attest \\"), dockerfile.index("pip install"))
         self.assertIn("--strict context --out", dockerfile)
         self.assertIn("--strict runtime --stamp", dockerfile)
+        runtime = dockerfile.split(" AS runtime\n", 1)[1]
+        self.assertLess(runtime.index("chmod -R a+rX,a-w /opt/cascade"), runtime.index("USER cascade"))
+        self.assertIn("install -m 0555 deployment/docker/source_integrity.py", dockerfile)
         entry = (ROOT / "deployment/docker/entrypoint.sh").read_text()
         self.assertLess(entry.index("--strict runtime --stamp"), entry.index("case "))
         health = (ROOT / "docker/healthcheck.sh").read_text()

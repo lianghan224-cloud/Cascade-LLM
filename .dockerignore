@@ -3,11 +3,14 @@
 !.dockerignore
 !.env.example
 !README.md
+!NOTICE
 !compose.dev.yaml
 !compose.yaml
 !pyproject.toml
 !requirements.cpu.lock
 !requirements.lock
+!requirements
+!requirements/**
 !SOURCE_SHA256SUMS
 !TEST_SHA256SUMS
 !DOCKER_SOURCE_LAYOUT.json

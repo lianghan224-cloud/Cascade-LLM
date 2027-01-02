@@ -1,11 +1,11 @@
 """Generic NVRTC CUDA provider for KV Framework V1."""
 
 import ctypes
-import threading
 import time
 
 import torch
 
+from ...attention_target import PAGED_SMS
 from ...attention.paged import (
     PAGED_ATTENTION_ABI_VERSION,
     PagedAttentionCapability,
@@ -20,18 +20,19 @@ from ...kv.kernel_backend import (
     PagedKVKernelCapability,
 )
 from .cuda_source import PAGED_ATTENTION_CUDA_SOURCE
-from .nvrtc import CUDAKernelModule
+from .nvrtc import CUDAKernelModule, ContextModules
 
 
 class _GenericCUDAKernelSupport:
     """Shared NVRTC module/launch support; it owns no page lifecycle."""
 
     name = "generic_cuda"
-    architectures = ("sm80", "sm86", "sm89", "sm90")
+    architectures = PAGED_SMS
     qualification_status = "compiled"
-    supported_head_dims = ()
-    _modules = {}
-    _module_lock = threading.RLock()
+    # ABI/launch bound, not model numerical qualification.
+    MAX_HEAD_DIM = 256
+    supported_head_dims = tuple(range(1, MAX_HEAD_DIM + 1))
+    _modules = ContextModules()
 
     @staticmethod
     def _architecture(device):
@@ -41,7 +42,7 @@ class _GenericCUDAKernelSupport:
     @staticmethod
     def _threads(head_dim):
         head_dim = int(head_dim)
-        if head_dim <= 0 or head_dim > 256:
+        if not 1 <= head_dim <= _GenericCUDAKernelSupport.MAX_HEAD_DIM:
             raise KVProviderError("generic CUDA requires 1 <= head_dim <= 256")
         # The architecture-neutral provider uses a conservative full-warp
         # configuration. Architecture providers may override this launch
@@ -57,21 +58,15 @@ class _GenericCUDAKernelSupport:
             raise KVProviderError(
                 "{} does not support {}".format(self.name, architecture)
             )
-        key = (architecture, PAGED_ATTENTION_ABI_VERSION)
-        with self._module_lock:
-            module = self._modules.get(key)
-            if module is None:
-                module = CUDAKernelModule(
-                    PAGED_ATTENTION_CUDA_SOURCE,
-                    architecture,
-                    (
-                        "append_kv_u16",
-                        "paged_attention_bf16",
-                        "paged_attention_fp16",
-                    ),
-                )
-                self._modules[key] = module
-            return module
+        index = torch.device(device).index
+        return self._modules.get(index, (architecture, PAGED_ATTENTION_ABI_VERSION), lambda owner:
+            CUDAKernelModule(PAGED_ATTENTION_CUDA_SOURCE, architecture,
+                             ("append_kv_u16", "paged_attention_bf16", "paged_attention_fp16"), owner))
+
+    @classmethod
+    def close_current_modules(cls, device):
+        cls._modules.close_current(torch.device(device).index)
+
 
 
 class GenericCUDAPagedKVKernelBackend(
@@ -97,46 +92,8 @@ class GenericCUDAPagedKVKernelBackend(
         )
 
     def append_kv(self, append_input):
-        append_input.validate()
-        if not append_input.key.is_cuda:
-            raise KVProviderError("generic CUDA append requires CUDA tensors")
-        threads = self._threads(append_input.head_dim)
-        key = append_input.key.contiguous()
-        value = append_input.value.contiguous()
-        stream = torch.cuda.current_stream(key.device).cuda_stream
-        module = self._module(key.device)
-        module.launch(
-            "append_kv_u16",
-            (
-                int(key.shape[0]),
-                int(append_input.num_kv_heads),
-                1,
-            ),
-            (threads, 1, 1),
-            stream,
-            (
-                (ctypes.c_void_p, key.data_ptr()),
-                (ctypes.c_void_p, value.data_ptr()),
-                (ctypes.c_void_p, append_input.key_pool_view.data_ptr()),
-                (ctypes.c_void_p, append_input.value_pool_view.data_ptr()),
-                (ctypes.c_void_p, append_input.slot_mapping.page_ids.data_ptr()),
-                (ctypes.c_void_p, append_input.slot_mapping.offsets.data_ptr()),
-                (ctypes.c_int, int(key.shape[0])),
-                (ctypes.c_int, int(append_input.num_kv_heads)),
-                (ctypes.c_int, int(append_input.page_size)),
-                (ctypes.c_int, int(append_input.head_dim)),
-            ),
-        )
-
-    def copy_pages(self, store, source_page_ids, target_page_ids, valid_tokens):
-        if not (
-            len(source_page_ids) == len(target_page_ids) == len(valid_tokens)
-        ):
-            raise ValueError("copy page lists must have equal length")
-        for source, target, valid in zip(
-            source_page_ids, target_page_ids, valid_tokens
-        ):
-            store.copy_page(source, target, valid)
+        from ...kv.cuda_writer import launch_append
+        launch_append(self, append_input)
 
 
 class GenericCUDAPagedAttentionBackend(
@@ -286,9 +243,17 @@ class GenericCUDAPagedAttentionBackend(
         )
 
     def decode(self, request):
-        if request.batch_view.max_query_length != 1:
+        batch = request.batch_view
+        # A maximum of one also accepts [0, 1]. The host-v1 decode kernel
+        # dereferences each owner's indptr, so validate the actual partition.
+        if (not batch.batch_size or batch.total_query_tokens != batch.batch_size
+                or not bool(((batch.query_lengths == 1).all()
+                             & (batch.query_indptr[0] == 0)
+                             & (batch.query_indptr.diff() == 1).all()).item())):
             raise ValueError("decode requires query length one for every request")
-        return self._execute(request, "decode")
+        request.validate()
+        return self._launch_attention(request, "decode", physical_blocks=request.flat_block_table,
+                                      max_query_length=1)
 
     def decode_device(self, request):
         request.validate_device_decode()

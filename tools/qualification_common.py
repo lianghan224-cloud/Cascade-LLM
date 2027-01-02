@@ -48,9 +48,9 @@ def _run_nvidia_smi(arguments):
         return "", "{}: {}".format(type(error).__name__, error)
 
 
-def _gpu_inventory():
+def _gpu_inventory(gpu_uuid=None):
     output, error = _run_nvidia_smi(
-        [
+        (["--id=" + gpu_uuid] if gpu_uuid else []) + [
             "--query-gpu=index,uuid,name,driver_version,memory.total,"
             "memory.used,utilization.gpu",
             "--format=csv,noheader,nounits",
@@ -90,9 +90,9 @@ def _gpu_inventory():
     return result, None
 
 
-def _compute_processes():
+def _compute_processes(gpu_uuid=None):
     output, error = _run_nvidia_smi(
-        [
+        (["--id=" + gpu_uuid] if gpu_uuid else []) + [
             "--query-compute-apps=gpu_uuid,pid,used_memory,process_name",
             "--format=csv,noheader,nounits",
         ]
@@ -103,11 +103,15 @@ def _compute_processes():
     for line in output.splitlines():
         fields = [item.strip() for item in line.split(",", 3)]
         if len(fields) != 4:
+            if gpu_uuid and line.strip():
+                return [], "incomplete compute process information"
             continue
         try:
             pid = int(fields[1])
             used_memory = int(fields[2])
         except ValueError:
+            if gpu_uuid:
+                return [], "unknown compute process PID or memory usage"
             continue
         result.append(
             {
@@ -136,12 +140,47 @@ def cuda_device_index(device):
     return 0 if value.index is None else int(value.index)
 
 
-def resolve_physical_gpu(device, inventory):
+def active_device_binding():
+    """An explicitly supplied binding must verify, even for numeric selectors."""
+
+    if "CASCADE_DEVICE_BINDING" not in os.environ:
+        return None
+    from tools.practical_device import active, uuid_ok
+
+    binding = active(os.environ)
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+    if (not binding or binding["visible"] != visible
+            or not uuid_ok(binding["uuid"])
+            or not (visible.isascii() and visible.isdecimal() or visible == binding["uuid"])):
+        raise ValueError("expected one authorized GPU ordinal or full physical UUID")
+    return binding
+
+
+def verify_bound_device(binding, framework):
+    """Check CUDA ordinal zero against the authorization, independent of NVML order."""
+
+    from tools.practical_device import verify_driver
+    from tools.qualify_generic_decode import gpu_driver_id
+
+    if framework.cuda.device_count() != 1:
+        raise ValueError("expected one visible GPU")
+    major, minor = framework.cuda.get_device_capability(0)
+    driver = gpu_driver_id()
+    verify_driver(binding, driver, f"sm{major}{minor}", framework.cuda.get_device_name(0))
+    return driver
+
+
+def resolve_physical_gpu(device, inventory, *, binding=None):
     """Map a logical Torch device through ``CUDA_VISIBLE_DEVICES``."""
 
     logical = cuda_device_index(device)
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if visible is None or not visible.strip():
+    if binding is not None:
+        # A scheduler's logical 0 can correspond to any physical index.
+        if logical != 0:
+            return None, "logical device outside the single GPU binding"
+        matches = [item for item in inventory if item["uuid"] == binding["uuid"]]
+    elif visible is None or not visible.strip():
         matches = [item for item in inventory if item["index"] == logical]
     else:
         entries = [item.strip() for item in visible.split(",") if item.strip()]
@@ -169,31 +208,19 @@ def capture_cuda_environment(root, device="cuda:0"):
     Runners must keep that distinction explicit in generated reports.
     """
 
-    inventory, inventory_error = _gpu_inventory()
-    processes, process_error = _compute_processes()
-    selected, resolution_error = resolve_physical_gpu(device, inventory)
+    binding = active_device_binding()
+    gpu_uuid = binding["uuid"] if binding else None
+    inventory, inventory_error = _gpu_inventory(gpu_uuid)
+    processes, process_error = _compute_processes(gpu_uuid)
+    selected, resolution_error = resolve_physical_gpu(device, inventory, binding=binding)
     selected_processes = []
     if selected is not None:
         selected_processes = [
             item for item in processes if item["gpu_uuid"] == selected["uuid"]
         ]
     external = [item for item in selected_processes if not item["is_current_process"]]
-    slurm = {
-        "job_id": os.environ.get("SLURM_JOB_ID"),
-        "step_id": os.environ.get("SLURM_STEP_ID"),
-        "job_gpus": os.environ.get("SLURM_JOB_GPUS"),
-        "step_gpus": os.environ.get("SLURM_STEP_GPUS"),
-        "tres_per_node": os.environ.get("SLURM_TRES_PER_NODE"),
-        "job_gres": os.environ.get("SLURM_JOB_GRES"),
-        "account": os.environ.get("SLURM_JOB_ACCOUNT"),
-        "partition": os.environ.get("SLURM_JOB_PARTITION"),
-        "node_list": os.environ.get("SLURM_JOB_NODELIST"),
-    }
-    gpu_allocation = any(
-        slurm.get(name)
-        for name in ("job_gpus", "step_gpus", "tres_per_node", "job_gres")
-    )
-    reservation_evidence_present = bool(slurm["job_id"] and gpu_allocation)
+    from tools.practical_device import reservation_evidence
+    reservation, reservation_evidence_present = reservation_evidence(os.environ,binding)
     result = {
         "captured_at": utc_now(),
         "git_revision": git_revision(root),
@@ -210,15 +237,19 @@ def capture_cuda_environment(root, device="cuda:0"):
         "selected_physical_gpu": selected,
         "selected_gpu_compute_processes": selected_processes,
         "selected_gpu_external_compute_processes": len(external),
-        "exclusive_snapshot": bool(selected is not None and not external),
-        "reservation_evidence": {"scheduler": "slurm", **slurm},
+        "exclusive_snapshot": bool(selected is not None and not external and not process_error),
+        "reservation_evidence": reservation,
         "reservation_evidence_present": reservation_evidence_present,
         "nvidia_smi_errors": [
             item for item in (inventory_error, process_error, resolution_error)
             if item
         ],
     }
-    if torch is not None and torch.cuda.is_available():
+    if binding:
+        result["device_binding"] = binding
+        if result["cuda_available"]:
+            result["driver_identity"] = verify_bound_device(binding, torch)
+    if result["cuda_available"]:
         try:
             index = cuda_device_index(device)
             result["torch_device"] = {
@@ -245,6 +276,8 @@ def qualification_admission(
         return False, SKIPPED, "torch.cuda.is_available() is false"
     if environment.get("selected_physical_gpu") is None:
         return False, BLOCKED, "selected physical GPU could not be resolved"
+    if environment.get("device_binding") and environment.get("nvidia_smi_errors"):
+        return False, BLOCKED, "incomplete authorized GPU snapshot"
     external = int(environment.get("selected_gpu_external_compute_processes", 0))
     if external and not allow_shared_smoke:
         return (
@@ -292,8 +325,8 @@ class GPUActivityMonitor:
             self._allowed_pids.add(int(pid))
 
     def _sample(self):
-        inventory, inventory_error = _gpu_inventory()
-        processes, process_error = _compute_processes()
+        inventory, inventory_error = _gpu_inventory(self.gpu_uuid)
+        processes, process_error = _compute_processes(self.gpu_uuid)
         with self._lock:
             allowed = set(self._allowed_pids)
         gpu = next(

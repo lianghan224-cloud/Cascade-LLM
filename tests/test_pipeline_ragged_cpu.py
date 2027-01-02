@@ -45,7 +45,7 @@ class PipelineRaggedCPUTest(unittest.TestCase):
                 )
                 managers.append(manager)
                 states = [manager.create_request(16, request_id=item) for item in ids]
-                cache = LocalLayerKVCache(RaggedBatchKVCache(manager, states), rank)
+                cache = LocalLayerKVCache(RaggedBatchKVCache.legacy(manager, states), rank)
                 caches.append(cache)
                 resident = Resident({name: all_weights[name] for name in rank.weight_names
                                      if name in all_weights})

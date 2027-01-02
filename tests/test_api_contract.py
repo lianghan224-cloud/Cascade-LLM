@@ -31,6 +31,21 @@ class CoreApiContractTest(unittest.TestCase):
         self.assertEqual(core_api_contract(), expected)
         self.assertEqual(core_api_contract_sha256(), EXPECTED_SHA256)
 
+    def test_mapped_execution_contract_is_inspectable_without_mutating_v1(self):
+        from dataclasses import fields
+        legacy = core_api_contract()
+        active = core_api_contract(execution_plan_schema_version=2)
+        self.assertEqual(legacy["schema_versions"]["execution_plan"], 1)
+        self.assertEqual(active["schema_versions"]["execution_plan"], 2)
+        a, b = legacy["dataclass_fields"]["ExecutionPlan"], active["dataclass_fields"]["ExecutionPlan"]
+        self.assertEqual(b, [f.name for f in fields(ExecutionPlan)])
+        self.assertEqual(b, a + ["source_names", "source_policy"])
+        self.assertEqual(core_api_contract_sha256(execution_plan_schema_version=1), EXPECTED_SHA256)
+        self.assertNotEqual(core_api_contract_sha256(execution_plan_schema_version=2), EXPECTED_SHA256)
+        for invalid in (0, 3, "2", 2.0, True, None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                core_api_contract(execution_plan_schema_version=invalid)
+
     def test_frozen_specs_round_trip(self):
         geometry = LlamaModelAdapter().build_geometry(tiny_config())
         self.assertEqual(

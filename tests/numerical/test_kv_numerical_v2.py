@@ -130,69 +130,22 @@ class ModelNumericalContractV2Test(unittest.TestCase):
         )
         self.assertTrue(l3["passed"])
         self.assertFalse(evaluate_model_quality(self.contract)["passed"])
-        quality = evaluate_model_quality(
-            self.contract,
-            {
-                "all_finite": True,
-                "coverage": {
-                    "perplexity_tokens": 64,
-                    "short_examples": 8,
-                    "long_context_examples": 4,
-                    "dialogue_examples": 6,
-                },
-                "metrics": {
-                    "perplexity_relative_degradation": 0.0005,
-                    "short_accuracy_drop_pp": 0.1,
-                    "long_hit_rate_drop_pp": 0.1,
-                    "dialogue_accuracy_drop_pp": 0.1,
-                }
-            },
-        )
+        from tests.test_hc11_operator_evidence import quality as quality_fixture
+        quality_input = quality_fixture()
+        quality_input["metrics"].update(perplexity_relative_degradation=0.0005,
+            short_accuracy_drop_pp=0.1,long_hit_rate_drop_pp=0.1,dialogue_accuracy_drop_pp=0.1)
+        quality = evaluate_model_quality(self.contract, quality_input)
         self.assertTrue(quality["passed"])
-        quality["coverage"]["perplexity_tokens"] = 63
+        quality_input["coverage"]["perplexity_tokens"] = 63
         self.assertFalse(
-            evaluate_model_quality(self.contract, quality)["passed"]
+            evaluate_model_quality(self.contract, quality_input)["passed"]
         )
 
     def test_l5_requires_zero_drift_and_ownership(self):
-        soak = {
-            "decode_tokens_per_cycle": 1000,
-            "resource_drift": {
-                "cuda_allocated_bytes": 0,
-                "cuda_reserved_bytes": 0,
-            },
-            "acceptance": {
-                "all_pages_released": True,
-                "long_request_ref_count_exact": True,
-                "quiescent_pin_count_zero": True,
-            },
-            "latency_ms": {"last_vs_first_quartile_ratio": 1.01},
-        }
-        ownership = {
-            "resource_drift": {
-                "cuda_allocated_bytes": 0,
-                "cuda_reserved_bytes": 0,
-            },
-            "allocator_cache_before_trim": {
-                "cuda_allocated_bytes": 0,
-                "cuda_reserved_bytes": 2 * 1024 * 1024,
-                "steady_cycle_reserved_span_bytes": 0,
-            },
-            "acceptance": {
-                "fork": True,
-                "cow": True,
-                "prefix": True,
-                "speculative": True,
-                "allocator_cache_released_after_trim": True,
-            }
-        }
-        performance = [{
-            "results": [{
-                "supported": True,
-                "provider": "sm86",
-                "workspace_peak_bytes": 0,
-            }]
-        }]
+        from tests.test_hc11_operator_evidence import stability
+        soak, ownership, performance = stability()
+        ownership["allocator_cache_before_trim"] = {"cuda_allocated_bytes":0,
+            "cuda_reserved_bytes":2 * 1024 * 1024, "steady_cycle_reserved_span_bytes":0}
         result = evaluate_production_stability(
             self.contract, soak, ownership, performance
         )

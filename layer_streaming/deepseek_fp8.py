@@ -62,7 +62,8 @@ def dequantize_fp8_block_cpu(weight, scale_inv, block_size):
     if weight.dtype != torch.float8_e4m3fn or weight.ndim != 2:
         raise ValueError("FP8 fallback requires an E4M3 matrix")
     if (scale_inv.dtype != torch.float32 or scale_inv.ndim != 2
-            or len(block_size) != 2 or min(block_size) < 1):
+            or not isinstance(block_size, (tuple, list)) or len(block_size) != 2
+            or any(type(n) is not int or n < 1 for n in block_size)):
         raise ValueError("FP8 fallback scale or block size is invalid")
     rows, cols = (int(size) for size in block_size)
     expected = (math.ceil(weight.shape[0] / rows), math.ceil(weight.shape[1] / cols))

@@ -88,7 +88,8 @@ class NativeProfileAdmissionTests(unittest.TestCase):
             decode.assert_called_once()
             evidence = d.routing_summary()
             self.assertEqual(evidence["total_calls"], 3)
-            self.assertEqual(evidence["fallback_calls"], 2)  # legacy configured-Prefill metric
+            self.assertEqual(evidence["legacy_fallback_calls"], 2)
+            self.assertEqual(evidence["fallback_calls"], 0)
             self.assertEqual(evidence["reference_fallback_calls"], 0)
 
     def test_forged_host_lengths_and_selected_view_reject(self):
@@ -126,11 +127,17 @@ class NativeProfileAdmissionTests(unittest.TestCase):
     def test_wrong_sm_geometry_dtype_and_scale_cannot_reach_prefill(self):
         d = self.new_dispatcher()
         req = fixture(1, 1)
+        # The shared ABI rejects non-integral metadata before provider admission.
+        with self.subTest(reason="head type"), mock.patch(_ARCH, return_value="sm86"), \
+             mock.patch.object(d.registry.get(_GATHER).attention_backend, "_execute") as prefill:
+            with self.assertRaisesRegex(ValueError, "^num_query_heads must be an integer$"):
+                d.execute(replace(req, num_query_heads=32.0))
+            prefill.assert_not_called()
+            self.assertFalse(d._engine_invoked)
         for bad, arch, reason in (
             (req, "cpu", "SM86"),
             (req, "sm80", "SM86"),
             (replace(req, query=req.query[:, :24, :], num_query_heads=24), "sm86", "geometry"),
-            (replace(req, num_query_heads=32.0), "sm86", "geometry"),
             (replace(req, query=req.query.half()), "sm86", "BF16"),
             (replace(req, output_dtype="fp16"), "sm86", "BF16"),
             (replace(req, softmax_scale=1.0), "sm86", "canonical scale"),

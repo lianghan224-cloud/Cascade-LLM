@@ -1014,6 +1014,7 @@ class Int8DoubleBufferRuntime:
             prefetch_depth=self.prefetch_depth,
             source_timeout_seconds=self.source_timeout_seconds,
             submit_copy=self._submit_copy,
+            slot_reader=lambda i: self.transfer_slots[i],
         )
 
     @property
@@ -1205,7 +1206,8 @@ class Int8DoubleBufferRuntime:
     def close(self):
         if self._closed:
             return
-        self.pipeline.close()
+        from .transfer_owner import drain_legacy_buffers
+        drain_legacy_buffers(self)
         self.transfer_slots = []
         self.dequant_slots = []
         self.device_slots = []

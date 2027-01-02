@@ -78,10 +78,31 @@ class Qwen3AdapterTest(unittest.TestCase):
                 self.assertEqual(load_local_model_config(directory).head_dim, 16)
                 del config["head_dim"]
                 path.write_text(json.dumps(config), encoding="utf-8")
-                self.assertEqual(load_local_model_config(directory).head_dim, 8)
+                self.assertEqual(load_local_model_config(directory).head_dim, 128 if family == "qwen3" else 8)
                 config["head_dim"] = None
                 path.write_text(json.dumps(config), encoding="utf-8")
                 self.assertIsNone(load_local_model_config(directory).head_dim)
+
+    def test_qwen_dense_absent_and_explicit_null_differ(self):
+        from layer_streaming.model_registry import resolve_model
+        config = tiny_config(num_attention_heads=64)
+        del config["head_dim"], config["num_key_value_heads"]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for change, kv in (({}, 32), ({"num_key_value_heads": None}, 64)):
+                fields = dict(config, **change)
+                path.write_text(json.dumps(fields), encoding="utf-8")
+                loaded = load_local_model_config(directory)
+                self.assertEqual((loaded.head_dim, loaded.num_key_value_heads), (128, kv))
+                for obj in (fields, loaded):
+                    g = Qwen3ModelAdapter().build_geometry(obj)
+                    heads = resolve_model(obj).layers[0].heads
+                    self.assertEqual((g.head_dim, g.num_key_value_heads), (128, kv))
+                    self.assertEqual((heads.head_dim, heads.key_value_heads), (128, kv))
+        with self.assertRaisesRegex(ValueError, "head_dim"):
+            Qwen3ModelAdapter().build_geometry(dict(config, head_dim=None))
+        with self.assertRaisesRegex(ValueError, "divisible"):
+            Qwen3ModelAdapter().build_geometry(dict(config, num_attention_heads=4))
 
     def test_tiny_qwen3_layer_matches_direct_cpu_equations(self):
         class Resident(dict):

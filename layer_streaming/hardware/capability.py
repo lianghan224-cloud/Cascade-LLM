@@ -33,6 +33,7 @@ class ProviderCapability:
     backend_name: str
     explicit_fallback: bool = False
     requires_extension: bool = False
+    historical_qualification_status: Optional[str] = None
 
     def __post_init__(self):
         if not self.provider_name or not self.backend_name:
@@ -42,6 +43,17 @@ class ProviderCapability:
             "qualification_status",
             qualification_status(self.qualification_status),
         )
+        # Descriptions (including installed plug-in metadata) are not observed
+        # numerical or performance evidence for the object which happens to load.
+        historical=self.historical_qualification_status
+        elevated=("numerically_qualified", "performance_qualified", "production")
+        if historical is not None and historical not in elevated:
+            raise ValueError("invalid historical qualification status")
+        if self.qualification_status in elevated:
+            if historical is not None and historical != self.qualification_status:
+                raise ValueError("inconsistent historical qualification status")
+            object.__setattr__(self, "historical_qualification_status", self.qualification_status)
+            object.__setattr__(self, "qualification_status", "declared")
         if self.provider_abi < 0:
             raise ValueError("provider_abi must be non-negative")
         if self.min_m < 1 or any(

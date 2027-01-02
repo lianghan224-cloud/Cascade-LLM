@@ -1,7 +1,5 @@
 """Active-Tier composition kept outside the thin PagedKVRuntime shell."""
 
-import math
-
 import torch
 
 from ..attention.paged.tiered_streaming import TieredStreamingExactAttention
@@ -12,6 +10,8 @@ from ..kv_policy import (
     KVSelectionPolicy,
     KVStoragePolicy,
 )
+from .allocator import pages_for_tokens
+from .types import host_index
 from .errors import KVCapacityError, KVLifecycleError, KVUnsupportedError
 from .stores import (
     ActiveTierCoordinator,
@@ -35,6 +35,8 @@ class ActiveTierRuntimeMixin:
         return_logsumexp=False,
         phase=None,
         query_ready=None,
+        causal_window=None,
+        prompt_lengths=None,
     ):
         # Page-table compaction, page pins, launch, and Event recording form a
         # single lifecycle transaction. A concurrent release can enter only
@@ -63,6 +65,8 @@ class ActiveTierRuntimeMixin:
                     return_logsumexp=return_logsumexp,
                     phase=phase,
                     query_ready=query_ready,
+                    causal_window=causal_window,
+                    prompt_lengths=prompt_lengths,
                 )
             except BaseException as error:
                 if tracing and sum(self._metrics._attention_executions.values()) == before:
@@ -86,7 +90,7 @@ class ActiveTierRuntimeMixin:
             raise ValueError("KV policy page size does not match runtime")
         if self.policy.accuracy not in {KVAccuracy.EXACT, KVAccuracy.SPARSE}:
             raise KVUnsupportedError(
-                "executable KV supports exact or RGKV sparse accuracy"
+                "executable KV supports exact or sparse accuracy"
             )
         if self.policy.storage not in {
             KVStoragePolicy.GPU,
@@ -100,9 +104,10 @@ class ActiveTierRuntimeMixin:
         if self.policy.selection not in {
             KVSelectionPolicy.DENSE,
             KVSelectionPolicy.RGKV,
+            KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
         }:
             raise KVUnsupportedError(
-                "only dense and RGKV page selection are implemented"
+                "only dense and RGKV page selection are implemented by default; Quest requires an explicit research scope"
             )
         if self.policy.reuse == KVReusePolicy.PREFIX_PERSISTENT:
             raise KVUnsupportedError("persistent prefix reuse is not implemented")
@@ -112,14 +117,15 @@ class ActiveTierRuntimeMixin:
                 KVAccuracy.SPARSE,
             }:
                 raise KVUnsupportedError(
-                    "gpu_cpu Active Tier requires exact or RGKV sparse KV"
+                    "gpu_cpu Active Tier requires exact or sparse KV"
                 )
             if self.policy.selection not in {
                 KVSelectionPolicy.DENSE,
                 KVSelectionPolicy.RGKV,
+                KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
             }:
                 raise KVUnsupportedError(
-                    "gpu_cpu Active Tier requires dense or RGKV selection"
+                    "gpu_cpu Active Tier requires dense/RGKV, or explicitly bound Quest research"
                 )
             if self.policy.reuse != KVReusePolicy.REQUEST_ONLY:
                 raise KVUnsupportedError(
@@ -146,15 +152,15 @@ class ActiveTierRuntimeMixin:
 
     @staticmethod
     def _tier_watermark_pages(value, page_bytes, capacity_pages, round_up):
-        value = int(value)
+        value = host_index(value, "watermark bytes")
+        page_bytes = host_index(page_bytes, "page bytes")
+        capacity = host_index(capacity_pages, "capacity pages")
+        if value < 0 or page_bytes <= 0 or capacity < 0:
+            raise ValueError("invalid tier watermark geometry")
         if value == 0:
             return None
-        pages = (
-            int(math.ceil(value / float(page_bytes)))
-            if round_up
-            else value // int(page_bytes)
-        )
-        return min(int(capacity_pages), max(0, pages))
+        pages = pages_for_tokens(value, page_bytes) if round_up else value // page_bytes
+        return min(capacity, pages)
 
     def _initialize_active_tier(self, reserved_free_pages, tensor_factory):
         from .page_pool import KVPagePoolV1
@@ -231,7 +237,7 @@ class ActiveTierRuntimeMixin:
         requested = (
             None
             if max_length is None
-            else int(math.ceil(int(max_length) / float(self.page_size)))
+            else pages_for_tokens(max_length, self.page_size)
         )
         tier_capacity = self._tier_capacity_pages()
         return {
@@ -256,7 +262,7 @@ class ActiveTierRuntimeMixin:
     def _active_tier_admit(self, max_length):
         if not self.active_tier_enabled:
             return
-        requested = int(math.ceil(int(max_length) / float(self.page_size)))
+        requested = pages_for_tokens(max_length, self.page_size)
         capacity = self._tier_capacity_pages()
         if requested > capacity:
             raise KVCapacityError(
@@ -396,7 +402,9 @@ class ActiveTierRuntimeMixin:
             ).slot_id
             for position in range(transaction.start, transaction.end)
         ]
-        return torch.tensor(slot_ids, dtype=torch.int32, device=self.device)
+        transaction._tier_slots = tuple(slot_ids)
+        with torch.inference_mode(False):
+            return torch.tensor(slot_ids, dtype=torch.int32, device=self.device)
 
     def _tier_publish_append_layer(self, state, layer, append_fence):
         append_fence.wait(timeout_seconds=self.prefetch_timeout_seconds)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified, versioned benchmark entry point for Cascade-LLM."""
+"""Legacy single-request CUDA benchmark; use cascade benchmark --execution-manifest for shared-service workload comparisons."""
 
 import argparse
 from contextlib import ExitStack
@@ -34,11 +34,8 @@ from layer_streaming import (  # noqa: E402
     ExecutionPolicy,
     GenerationSession,
     PagedKVRuntime,
-    Llama31DecodeExecutor,
-    Qwen3DecodeExecutor,
     MemoryPlanner,
     adapter_for_config,
-    build_backend_phase_plan,
     build_static_transformer_placement,
     hardware_metadata,
     median_metrics,
@@ -56,9 +53,9 @@ from layer_streaming.model_config import (  # noqa: E402
 )
 from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
-    resolve_execution_policy,
 )
 from layer_streaming.kv.api import RequestKVCacheV1
+from layer_streaming.kv.allocator import pages_for_tokens
 
 
 BACKEND_FOR_FORMAT = {
@@ -105,8 +102,9 @@ def parse_byte_size(value):
     return result
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
+        epilog="Legacy, offline, single-request only. For concurrent serving use cascade benchmark --execution-manifest.",
         description=(
             "Benchmark local Llama-family checkpoints. Synthetic results are "
             "regression evidence, not real-model performance claims."
@@ -178,7 +176,7 @@ def parse_args():
             "Use this only after verifying that the CUDA pinned allocator works."
         ),
     )
-    return parse_with_config(parser)
+    return parse_with_config(parser, argv)
 
 
 def preset_axes(preset):
@@ -255,6 +253,7 @@ def execute_request(
     manager,
     config,
     args,
+    *, backend_plan=None,
 ):
     state = manager.create_request(args.prefill_tokens + args.decode_tokens)
     cache = RequestKVCacheV1(manager, state)
@@ -264,10 +263,8 @@ def execute_request(
     vocab_profiles = []
     decode_latencies = []
     try:
-        executor_type = (
-            Qwen3DecodeExecutor if getattr(config, "model_type", None) == "qwen3"
-            else Llama31DecodeExecutor
-        )
+        from layer_streaming.backend_plan import resolve_backend_plan
+        executor_type = (backend_plan or resolve_backend_plan(config, "benchmark", width=1)).factory()
         executor = executor_type(
             config, resident, vocab_runtime=vocab, kv_cache=cache,
             top_k=min(10, config.vocab_size), return_full_logits=False,
@@ -317,7 +314,7 @@ def execute_request(
             )
             started = time.perf_counter()
             with torch.inference_mode():
-                session.continue_prefill(token)
+                session.forward_decode(token)
             decode_latencies.append(
                 (time.perf_counter() - started) * 1000.0
             )
@@ -456,7 +453,9 @@ def make_metrics(
 
 
 def benchmark_case(case, config, adapter, args):
-    policy = resolve_execution_policy(
+    from layer_streaming.backend_plan import resolve_backend_plan
+    decision = resolve_backend_plan(config, "benchmark", device=args.device, width=1)
+    policy = decision.policy(
         config,
         granularity=case.granularity,
         weight_store=case.weight_store,
@@ -489,7 +488,7 @@ def benchmark_case(case, config, adapter, args):
             samples=(),
             median=None,
         )
-    backend_phase_plan = build_backend_phase_plan(
+    decision = decision.with_linear(
         plan,
         BackendSelection(
             prefill=case.backend_requested,
@@ -499,6 +498,7 @@ def benchmark_case(case, config, adapter, args):
         prefill_m_values=(args.prefill_tokens,),
         decode_m_values=(1,),
     )
+    backend_phase_plan = decision.linear_for(plan, device=args.device)
     geometry = adapter.build_geometry(config)
     preflight = MemoryPlanner(
         plan,
@@ -567,12 +567,7 @@ def benchmark_case(case, config, adapter, args):
                 opened.store, opened.resident, opened.runtime,
                 opened.vocab_runtime,
             )
-            blocks = int(
-                math.ceil(
-                    (args.prefill_tokens + args.decode_tokens)
-                    / float(args.kv_block_size)
-                )
-            )
+            blocks = pages_for_tokens(args.prefill_tokens + args.decode_tokens, args.kv_block_size)
             manager = resources.enter_context(
                 PagedKVRuntime(
                     layer_count=config.num_hidden_layers,
@@ -593,7 +588,7 @@ def benchmark_case(case, config, adapter, args):
                     vocab,
                     manager,
                     config,
-                    args,
+                    args, backend_plan=decision,
                 )
             for _ in range(args.repeats):
                 torch.cuda.reset_peak_memory_stats(args.device)
@@ -603,7 +598,7 @@ def benchmark_case(case, config, adapter, args):
                     vocab,
                     manager,
                     config,
-                    args,
+                    args, backend_plan=decision,
                 )
                 profiles, vocab_profiles, ttft_ms, decode_latencies = result
                 samples.append(
@@ -622,6 +617,8 @@ def benchmark_case(case, config, adapter, args):
                         profile.get("fallback_backends", ())
                     )
             comparisons = {
+                "execution_scope": "legacy_offline_single_request",
+                "service_comparable": False,
                 "kv_block_size": manager.page_size,
                 "vocab_chunk_bytes": policy.vocab_chunk_bytes,
                 "policy": effective_policy_report(policy, {})["values"],
@@ -792,6 +789,12 @@ def main():
         raise SystemExit("warmup must be non-negative and chunk size positive")
     if args.baseline_factor and args.baseline is None:
         raise SystemExit("--baseline-factor requires --baseline")
+    from layer_streaming.backend_plan import resolve_backend_plan
+    for checkpoint in args.checkpoint:
+        try:
+            resolve_backend_plan(checkpoint, "benchmark").require()
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is required for the benchmark")
     args._provider_identity = {"name": "none"}

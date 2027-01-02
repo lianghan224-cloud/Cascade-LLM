@@ -168,6 +168,7 @@ class DoubleBufferRuntime:
             prefetch_depth=self.prefetch_depth,
             source_timeout_seconds=self.source_timeout_seconds,
             submit_copy=self._submit_copy,
+            slot_reader=lambda i: self.device_slots[i],
         )
 
     @property
@@ -354,7 +355,8 @@ class DoubleBufferRuntime:
     def close(self):
         if self._closed:
             return
-        self.pipeline.close()
+        from .transfer_owner import drain_legacy_buffers
+        drain_legacy_buffers(self)
         self.device_slots = []
         self.ready_events = []
         self.free_events = []

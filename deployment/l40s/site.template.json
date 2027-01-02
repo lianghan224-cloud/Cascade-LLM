@@ -1,0 +1,32 @@
+{
+  "schema": "cascade.native.site.v1",
+  "mode": "rental",
+  "node": "",
+  "sm": "sm89",
+  "gpu_name": "NVIDIA L40S",
+  "scheduler": {
+    "kind": "none"
+  },
+  "matrix": "g2",
+  "compute_compare": false,
+  "run_large": false,
+  "authorization": {
+    "target": "l40s",
+    "basis": "",
+    "allow_direct": false,
+    "unmanaged_host": false,
+    "uuids": [],
+    "evidence": "",
+    "evidence_sha256": "",
+    "starts_at": null,
+    "expires_at": null,
+    "host_memory_mib": null
+  },
+  "limits": {
+    "min_free_mib": 2048,
+    "min_start_free_mib": 43008,
+    "max_idle_used_mib": 512,
+    "idle_samples": 3,
+    "sample_interval_s": 2
+  }
+}

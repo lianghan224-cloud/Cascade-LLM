@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import statistics
 import sys
@@ -75,7 +76,9 @@ def main():
     quality = None if args.quality is None else read(args.quality)
 
     provider_item = hardware.get("providers", {}).get(contract.provider_name, {})
-    cases = provider_item.get("cases", ())
+    from tools.qualification_targets import matrix_status, observed_execution, targets
+    observed = observed_execution(hardware, contract.architecture, contract.provider_name)
+    cases = provider_item.get("cases", ()) if observed else ()
     l0 = {
         "level": "L0",
         "passed": bool(cases)
@@ -103,17 +106,8 @@ def main():
     l5 = evaluate_production_stability(contract, soak, ownership, performance)
     levels = {item["level"]: item for item in (l0, l1, l2, l3, l4, l5)}
 
-    performance_results = [
-        item
-        for report in performance
-        for item in report.get("results", ())
-        if item.get("supported", False)
-        and item.get("provider") not in {
-            "reference_paged_exact",
-            "legacy_gather_sdpa_reference",
-        }
-    ]
-    short_acceptance = performance[0].get("acceptance", {}) if performance else {}
+    from layer_streaming.numerical_contracts.kv_v2 import matching_performance_rows
+    performance_results = matching_performance_rows(contract, performance)
     sm86_speedups = [
         float(item.get("speedup_vs_generic", 0.0))
         for item in performance_results
@@ -122,14 +116,17 @@ def main():
     performance_checks = {
         "cases_present": bool(performance_results),
         "workspace_zero": bool(performance_results)
-        and all(int(item.get("workspace_peak_bytes", -1)) == 0 for item in performance_results),
+        and all(type(item.get("workspace_peak_bytes")) is int and item["workspace_peak_bytes"] == 0
+                for item in performance_results),
         "representative_faster_than_reference": bool(
-            short_acceptance.get("production_faster_than_reference", False)
+            performance_results and all(type(row.get("speedup_vs_reference")) in (float, int)
+                and math.isfinite(row["speedup_vs_reference"]) and row["speedup_vs_reference"] > 1.0
+                for row in performance_results)
         ),
         # Seven-run microbenchmarks still carry sub-percent host timing noise.
         # Treat <=1% as equivalent, while requiring a positive median gain.
         "sm86_no_material_generic_regression": bool(sm86_speedups)
-        and min(sm86_speedups) >= 0.99,
+        and all(math.isfinite(x) for x in sm86_speedups) and min(sm86_speedups) >= 0.99,
         "sm86_median_improves_generic": bool(sm86_speedups)
         and statistics.median(sm86_speedups) > 1.0,
     }
@@ -150,7 +147,7 @@ def main():
     elif l0["passed"] and l1["passed"]:
         final_status = "smoke_passed"
     else:
-        final_status = "compiled"
+        final_status = "compiled" if observed else "declared"
 
     common = {
         "provider": contract.provider_name,
@@ -220,29 +217,31 @@ def main():
         write_report(args.output_dir / filename, report)
 
     matrix_rows = []
-    for architecture in ("sm80", "sm86", "sm89", "sm90"):
+    for architecture in targets(hardware.get("providers", {}), contract.architecture, hardware.get("hardware", {}).get("architecture")):
         item = hardware.get("providers", {}).get(architecture, {})
-        status = final_status if architecture == contract.architecture else item.get("status", "declared")
+        examined, status = matrix_status(hardware, architecture, contract, final_status)
         matrix_rows.append(
             {
                 "architecture": architecture,
                 "physical_hardware": bool(item.get("physical_hardware_available", False)),
                 "provider_loaded": bool(item.get("bundle_load_path_present", False)),
                 "status": status,
+                "reported_input_status": item.get("status"),
                 "numerical": (
-                    "passed" if architecture == contract.architecture and numerical_passed else "not_run"
+                    "passed" if examined and numerical_passed else "not_run"
                 ),
                 "performance": (
-                    "passed" if architecture == contract.architecture and performance_passed else "not_run"
+                    "passed" if examined and performance_passed else "not_run"
                 ),
                 "production": (
-                    "passed" if architecture == contract.architecture and production_passed else "not_passed"
+                    "passed" if examined and production_passed else "not_passed"
                 ),
             }
         )
     matrix = {
         "schema_version": 1,
         "contract_version": contract.schema_version,
+        "scope": "offline legacy KV evidence aggregation, not release authority",
         "rows": matrix_rows,
     }
     (args.output_dir / "compatibility_matrix.json").write_text(
@@ -279,6 +278,7 @@ def main():
         inputs.append(args.quality)
     manifest = {
         "schema_version": 1,
+        "scope": "offline legacy KV evidence aggregation, not release authority",
         "qualification_status": final_status,
         "production_passed": production_passed,
         "inputs": [

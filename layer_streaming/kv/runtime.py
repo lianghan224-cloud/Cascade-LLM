@@ -14,8 +14,10 @@ from ..kv_policy import (
     KVStoragePolicy,
 )
 from .batch_state import build_paged_batch_view
+from .page_view import positive_scale, require_integral
+from .allocator import page_reserve, pages_for_tokens
 from .active_runtime import ActiveTierRuntimeMixin
-from .errors import KVLifecycleError, KVUnsupportedError
+from .errors import KVCapacityError, KVLifecycleError, KVUnsupportedError
 from .execution import KVExecutionCoordinator
 from .metrics import KVMetrics
 from .ownership import OwnershipManager
@@ -23,6 +25,7 @@ from .page_pool import KVPagePoolV1
 from .prefix_cache import PrefixCache
 from .request_table import RequestTable
 from .runtime_close import close_stores
+from .slot_mapping import validate_pool_extent
 from .runtime_profile import build_runtime_profile
 from .runtime_validation import validate_runtime_provider
 from .reuse import (
@@ -37,7 +40,7 @@ from .selection import (
     rgkv_scorer_provider,
 )
 from .stores import GPUKVStore
-from .types import RequestLifecycleState
+from .types import RequestLifecycleState, host_index
 class PagedKVRuntime(ActiveTierRuntimeMixin):
     """Final page/request/batch owner used by model executors.
     The logical block table stores generation-checked PageHandle objects. Only
@@ -81,13 +84,14 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         max_prefix_bytes=None,
         prefetch_timeout_seconds=10.0,
         tier_tensor_factory=None,
+        dense_decode_bytes=0,
     ):
-        self.layer_count = int(layer_count)
-        self.num_query_heads = int(num_query_heads)
-        self.num_kv_heads = int(num_kv_heads)
-        self.head_dim = int(head_dim)
-        self.page_count = int(page_count)
-        self.page_size = int(page_size)
+        self.layer_count = require_integral(layer_count, "layer_count")
+        self.num_query_heads = require_integral(num_query_heads, "num_query_heads")
+        self.num_kv_heads = require_integral(num_kv_heads, "num_kv_heads")
+        self.head_dim = require_integral(head_dim, "head_dim")
+        self.page_count = require_integral(page_count, "page_count")
+        self.page_size = require_integral(page_size, "page_size")
         self.device = torch.device(device)
         self.dtype = dtype
         self.prefetch_timeout_seconds = float(prefetch_timeout_seconds)
@@ -120,7 +124,15 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             ),
         )
         self._validate_policy(inferred_dtype)
-        self.softmax_scale = float(
+        if dense_decode_bytes:
+            from ..memory import uses_dense_sdpa
+            if self.device.type != "cuda" or not uses_dense_sdpa(self.policy, prefill_backend):
+                raise ValueError("incompatible budgeted dense decode policy")
+        validate_pool_extent(self.page_count, self.num_kv_heads, self.page_size, self.head_dim,
+                             4 if self.dtype == torch.float32 else 2)
+        if self.device.type == "cuda" and self.num_kv_heads > 65535:
+            raise ValueError("KV head count exceeds CUDA append grid")
+        self.softmax_scale = positive_scale(
             softmax_scale
             if softmax_scale is not None
             else 1.0 / math.sqrt(float(self.head_dim))
@@ -131,11 +143,16 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             self.policy.attention_backend,
             allow_reference=allow_reference,
             prefill_provider_name=prefill_backend,
+            dense_decode_bytes=dense_decode_bytes,
         )
         self._provider_admission = validate_runtime_provider(self, allow_reference=allow_reference)
+        self._writer_to_close = (self.kv_kernel_backend
+                                 if hasattr(self._provider_admission, "verify_runtime_writer") else None)
         validate_page_capacity = getattr(self._provider_admission, "validate_page_capacity", None)
         if validate_page_capacity is not None:
             validate_page_capacity(self.page_count, reserved_free_pages)
+        # Provider-specific checks retain their stricter ABI and error type.
+        reserved_free_pages = page_reserve(reserved_free_pages, self.page_count)
         self._initialize_active_tier_state()
         self._logical_page_bytes = self._kv_logical_page_bytes()
         if self.policy.storage == KVStoragePolicy.GPU_CPU:
@@ -172,12 +189,7 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
                     ),
                     recent_pages=min(
                         self.policy.page_budget or self.page_count,
-                        int(
-                            math.ceil(
-                                self.policy.recent_window
-                                / float(self.page_size)
-                            )
-                        ),
+                        pages_for_tokens(self.policy.recent_window, self.page_size),
                     ),
                 ),
                 mode=("full" if self.policy.page_budget == 0 else "budget"),
@@ -186,6 +198,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             if self.policy.selection == KVSelectionPolicy.RGKV
             else DenseSelection()
         )
+        if self.policy.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+            from .selection.ragged_sparse import UnboundQuest
+            self.selection=UnboundQuest()
         self.reuse = {
             KVReusePolicy.REQUEST_ONLY: RequestOnlyReuse,
             KVReusePolicy.SESSION: SessionReuse,
@@ -218,6 +233,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
     def _check_open(self):
         if self._closed:
             raise KVLifecycleError("KV runtime is closed")
+        scope = getattr(self, "_tier_ragged_scope", None)
+        if scope is not None:
+            scope.check()
     @property
     def provider_bundle(self):
         return self.dispatcher.bundle
@@ -238,6 +256,17 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
     ):
         with self._lock:
             self._check_open()
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is None and self.policy.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+                raise KVUnsupportedError("Quest head-mean research requires an explicit sparse tier scope")
+            if scope is not None:
+                scope.check()
+                if type(max_length) is not int or not 1 <= max_length <= scope.plan.max_context_tokens:
+                    raise ValueError("request exceeds explicit tiered context")
+                lengths = (max_length, *(st.block_table.max_length for st in self._requests.values()))
+                if sum((n + self.page_size - 1) // self.page_size for n in lengths) > min(
+                        self.page_count - self.page_pool.reserved_free_pages, self._tier_capacity_pages()):
+                    raise KVCapacityError("live request reservations exceed tiered page capacity")
             if self._provider_admission is not None:
                 self._provider_admission.validate_request_length(max_length)
             self._active_tier_admit(max_length)
@@ -252,19 +281,26 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         return self.request_table.request(request_id)
     def abort_append(self, state):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.interrupted_owner(state)
             self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 self._tier_abort_append(state)
             return self.ownership.abort_append(state)
-    def append(self, requests, layer, key, value, query_lengths):
+    def append(self, requests, layer, key, value, query_lengths, *, _rotary=None):
         with self._lock:
             self._check_open()
             return self.execution.append(
-                self.request_table.owned_batch(requests), layer, key, value, query_lengths
+                self.request_table.owned_batch(requests), layer, key, value, query_lengths,
+                **({"_rotary": _rotary} if _rotary is not None else {}),
             )
 
     def commit(self, state):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.check()
             self.request_table.owned_batch((state,))
             self._check_open()
             return self.ownership.commit(state)
@@ -282,6 +318,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
 
     def rollback(self, state, target_length, target_version=None):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.check()
             self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 raise KVUnsupportedError(
@@ -294,14 +333,17 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
                 target_version=target_version,
             )
     def commit_speculative(self, state, draft_start, accepted_tokens):
-        draft_start = int(draft_start)
-        accepted_tokens = int(accepted_tokens)
-        if accepted_tokens < 0:
-            raise ValueError("accepted speculative tokens must not be negative")
-        target = draft_start + accepted_tokens
-        if target > state.sequence_length:
-            raise ValueError("speculative commit exceeds the appended draft")
-        return self.rollback(state, target)
+        with self._lock:
+            self._check_open()
+            self.request_table.owned_batch((state,))
+            draft_start = host_index(draft_start, "draft_start")
+            accepted = host_index(accepted_tokens, "accepted_tokens")
+            if draft_start < 0 or accepted < 0:
+                raise ValueError("speculative draft start and accepted tokens must not be negative")
+            target = draft_start + accepted
+            if target > state.sequence_length:
+                raise ValueError("speculative commit exceeds the appended draft")
+            return self.rollback(state, target)
 
     def prepare_batch(
         self,
@@ -312,6 +354,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
         slot_mappings=None,
     ):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.check()
             self._check_open()
             requests = self.request_table.owned_batch(requests)
             return build_paged_batch_view(
@@ -422,12 +467,18 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             return result
     def reset(self, state):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.check()
             self.request_table.owned_batch((state,))
             if self.active_tier_enabled:
                 self._tier_unregister_state(state)
             return self.ownership.reset(state)
     def release(self, state):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.interrupted_owner(state)
             if state.lifecycle_state == RequestLifecycleState.RELEASED:
                 return
             self.request_table.owned_batch((state,))
@@ -437,16 +488,31 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
     def confirm_attention_execution(self, fence_id=None, limit=None):
         """Confirm one call, or poll pending calls, under the Runtime lock."""
         with self._lock:
-            if fence_id is not None:
-                return self._metrics.confirm_attention_execution(fence_id)
-            completed = self._metrics.reap_completed_attention(limit=limit)
-            self.ownership.prune_completed_fences()
-            return completed
+            try:
+                if fence_id is not None:
+                    return self._metrics.confirm_attention_execution(fence_id)
+                completed = self._metrics.reap_completed_attention(limit=limit)
+                self.ownership.prune_completed_fences()
+                return completed
+            finally:
+                scope = getattr(self, "_tier_ragged_scope", None)
+                if scope is not None:
+                    scope.poll_groups()
     def enable_attention_route_events(self, sink):
         """Opt in to a host-only diagnostic trace before Attention starts."""
         with self._lock:
             self._check_open()
             self._metrics.enable_attention_route_events(sink)
+    def detach_attention_route_events(self, sink):
+        """End a bounded diagnostic after all requests and completion events drain."""
+        with self._lock:
+            self._check_open()
+            if (sink is None or self._metrics._route_event_sink is not sink
+                    or self._metrics.pending_attention_fence_ids() or self._metrics._route_event_ids
+                    or self.request_table or self.page_pool.allocated_pages):
+                raise RuntimeError("live Attention work or mismatched route observer")
+            self._metrics._route_event_sink = None
+
     def enable_migration_trace(self, trace):
         """Attach an optional host-only trace before Attention and migrations."""
         with self._lock:
@@ -480,6 +546,9 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
             return self.profile_stats()
     def close(self):
         with self._lock:
+            scope = getattr(self, "_tier_ragged_scope", None)
+            if scope is not None:
+                scope.wait_owned()
             try:
                 if self._closed:
                     return
@@ -489,6 +558,8 @@ class PagedKVRuntime(ActiveTierRuntimeMixin):
                 self.prefix_cache.close()
                 if self.active_tier_enabled:
                     self.active_tier.close()
+                if self._writer_to_close is not None:
+                    self._writer_to_close.close_current_modules(self.device)
                 self.ownership.close()
                 close_stores(self.store, self.cpu_store)
                 self._closed = True

@@ -1,5 +1,6 @@
 """Validated provider build metadata."""
 
+from ..device_domains import KNOWN_SMS
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
@@ -31,7 +32,7 @@ class ProviderBuildMetadata:
         if self.status == "compiled" and not self.compiled_architectures:
             raise ValueError("compiled metadata requires an architecture")
         for architecture in self.compiled_architectures:
-            if architecture not in {"sm75", "sm80", "sm86", "sm89", "sm90"}:
+            if architecture not in KNOWN_SMS:
                 raise ValueError(
                     "unknown compiled architecture {}".format(architecture)
                 )

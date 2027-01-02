@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
+from safetensors.torch import save_file
 
 from tools.qualify_llama_pp2_nccl import (
     load_rank_host_arena, main, parse_ids, plan_case,
@@ -23,9 +24,12 @@ class PP2NCCLQualificationTest(unittest.TestCase):
         )
         with TemporaryDirectory() as directory:
             checkpoint = Path(directory)
-            LlamaForCausalLM(config).to(torch.bfloat16).save_pretrained(
-                checkpoint, safe_serialization=True,
-            )
+            # This verifies the OLD PP2 manifest / CPU host-loader / plan-only CLI,
+            # not HF wrapper export. save_pretrained may import Dynamo/CUDA through
+            # Accelerate; write the same real untied HF tensors and config directly.
+            model = LlamaForCausalLM(config).to(torch.bfloat16)
+            config.to_json_file(checkpoint / "config.json", use_diff=False)
+            save_file(model.state_dict(), checkpoint / "model.safetensors", metadata={"format":"pt"})
             _, plan, ranks = plan_case(checkpoint, "pp2")
             self.assertEqual([rank.kv_layer_ids for rank in ranks], [(0,), (1,)])
             self.assertEqual(set(ranks[0].weight_names) & set(ranks[1].weight_names), set())

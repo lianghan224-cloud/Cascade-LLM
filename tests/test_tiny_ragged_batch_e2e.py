@@ -100,7 +100,7 @@ class TinyRaggedBatchE2ETest(unittest.TestCase):
             ) as kv:
                 prompts = [tuple(range(1, index + 3)) for index in range(batch_size)]
                 states = [kv.create_request(16) for _ in prompts]
-                cache = RaggedBatchKVCache(kv, states)
+                cache = RaggedBatchKVCache.legacy(kv, states)
                 executor = Llama31DecodeExecutor(
                     config, weights, kv_cache=cache, top_k=3,
                 )

@@ -40,7 +40,9 @@ def project_root():
 
 
 def result_root():
-    return Path(os.environ.get("CASCADE_RESULT_ROOT", "/results"))
+    # Container images explicitly set CASCADE_RESULT_ROOT=/results.
+    # An unprivileged host install must not need write access to the filesystem root.
+    return Path(os.environ.get("CASCADE_RESULT_ROOT", "results"))
 
 
 def _normalize_backend_aliases(argv):
@@ -66,6 +68,12 @@ def _ensure_option(argv, option, value):
         if isinstance(configured, dict) and configured.get("output") is not None:
             return list(argv)
     return list(argv) + [option, str(value)]
+
+
+def legacy_dense_arguments(command, arguments):
+    """Canonical forwarded argv, also used by the no-device deployment check."""
+    filename={"run":"run_report.json","benchmark":"benchmark.json"}[command]
+    return _ensure_option(_normalize_backend_aliases(arguments),"--output",result_root()/filename)
 
 
 def _option_value(argv, option, default=None):
@@ -189,7 +197,7 @@ def doctor(argv, plugin_records):
                 "huggingface_cache": os.environ.get(
                     "HF_HOME", "/cache/huggingface"
                 ),
-                "results": os.environ.get("CASCADE_RESULT_ROOT", "/results"),
+                "results": str(result_root()),
             }.items()
         }
     rendered = json.dumps(payload, indent=2, ensure_ascii=False)
@@ -236,6 +244,9 @@ def main(argv=None):
     except RuntimeError as error:
         print(str(error), file=sys.stderr)
         return 1
+    if command in {"run", "serve", "benchmark"} and any(a.split("=", 1)[0] == "--execution-manifest" for a in arguments):
+        from .entry_manifest import command_main
+        return command_main(command, arguments)
     if command == "doctor":
         return doctor(arguments, plugin_records)
     if command == "inspect":
@@ -275,19 +286,13 @@ def main(argv=None):
         )
         return run_tool("accept_checkpoint.py", arguments)
     if command == "run":
-        arguments = _normalize_backend_aliases(arguments)
-        arguments = _ensure_option(
-            arguments, "--output", result_root() / "run_report.json"
-        )
+        arguments = legacy_dense_arguments(command, arguments)
         return run_tool("run_llama31.py", arguments)
     if command == "chat":
         arguments = _normalize_backend_aliases(arguments)
         return run_tool("chat_llama31_70b_int8.py", arguments)
     if command == "benchmark":
-        arguments = _normalize_backend_aliases(arguments)
-        arguments = _ensure_option(
-            arguments, "--output", result_root() / "benchmark.json"
-        )
+        arguments = legacy_dense_arguments(command, arguments)
         return run_tool("benchmark.py", arguments)
     if command == "serve":
         if _option_value(arguments, "--engine") == "hf-reference":

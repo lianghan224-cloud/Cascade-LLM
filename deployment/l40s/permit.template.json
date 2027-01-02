@@ -1,0 +1,12 @@
+{
+  "node": "",
+  "uuid": "",
+  "basis": "",
+  "evidence": "",
+  "evidence_sha256": "",
+  "allow_direct": false,
+  "unmanaged_host": false,
+  "starts_at": null,
+  "expires_at": null,
+  "host_memory_mib": null
+}

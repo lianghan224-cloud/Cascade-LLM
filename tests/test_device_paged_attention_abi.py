@@ -131,6 +131,42 @@ def _dispatcher(backend, *, allow_reference=False):
 
 
 class DevicePagedAttentionABITest(unittest.TestCase):
+    def test_bad_runtime_scalars_do_not_create_a_provider(self):
+        from unittest.mock import patch
+        from layer_streaming.kv import PagedKVRuntime
+        args = dict(layer_count=2, num_query_heads=4, num_kv_heads=2, head_dim=16,
+                    page_count=4, page_size=16, device="cpu", dtype=torch.bfloat16)
+        with patch("layer_streaming.kv.runtime.default_paged_registry") as registry:
+            for field in ("layer_count", "num_query_heads", "num_kv_heads", "head_dim",
+                          "page_count", "page_size"):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    PagedKVRuntime(**dict(args, **{field: args[field] + 0.5}))
+            for scale in (True, "0.125", float("inf")):
+                with self.subTest(scale=scale), self.assertRaises(ValueError):
+                    PagedKVRuntime(**args, softmax_scale=scale)
+            registry.assert_not_called()
+
+    def test_selection_count_and_batch_page_size_are_exact(self):
+        request = _device_request()
+        for count in (2.25, "2", torch.tensor(2)):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                replace(request.selected_pages, selection_count=count)
+        for width in (8, 16.25, "16"):
+            with self.subTest(width=width), self.assertRaises(ValueError):
+                bad = replace(request.batch_view, page_size=width)
+                replace(request, batch_view=bad).validate_device_decode()
+
+    def test_attention_metadata_does_not_coerce_scalars(self):
+        request = _device_request()
+        request.validate_device_decode()
+        for field, value in (("page_size", 16.25), ("num_query_heads", 2.5),
+                             ("num_kv_heads", True), ("num_kv_heads", 0),
+                             ("head_dim", "4"), ("head_dim", 4.01),
+                             ("softmax_scale", True), ("softmax_scale", "0.5"),
+                             ("softmax_scale", float("nan")), ("softmax_scale", 0)):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                replace(request, **{field: value}).validate_device_decode()
+
     def test_host_length_snapshots_reject_mismatch(self):
         batch = _device_request().batch_view
         with self.assertRaisesRegex(ValueError, "query positions"):

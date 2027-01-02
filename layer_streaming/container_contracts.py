@@ -1,5 +1,6 @@
 """Validated Docker bundle and image-manifest schemas."""
 
+from .device_domains import KNOWN_SMS
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
@@ -52,7 +53,7 @@ class BundleProvider:
             raise ValueError(
                 "installable providers must be performance_qualified or production"
             )
-        if self.architecture not in {"sm75", "sm80", "sm86", "sm89", "sm90"}:
+        if self.architecture not in KNOWN_SMS:
             raise ValueError("unsupported provider architecture")
         if int(self.provider_abi) < 1:
             raise ValueError("provider ABI must be positive")

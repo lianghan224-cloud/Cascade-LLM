@@ -6,7 +6,8 @@ this module validates a user-selected runtime provider before any kernel is
 launched.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 import torch
@@ -14,7 +15,7 @@ import torch
 from .backends import (
     BackendUnavailableError,
     backend_for_weight,
-    default_backend_registry,
+    default_backend_registry, registered_linear_backend,
 )
 from .specs import normalize_dtype
 
@@ -181,7 +182,8 @@ class BackendSelection:
 
     @property
     def decode_fallback_explicit(self):
-        return "fallback" in self.decode
+        provider = default_backend_registry().get(self.decode)
+        return provider is not None and provider.info.is_fallback is True
 
     def as_dict(self):
         return {
@@ -201,6 +203,72 @@ class BackendPhasePlan:
     workspace_bytes: int
     device_sm: Optional[int]
 
+    prefill_m_values: tuple
+    decode_m_values: tuple
+    decode_widths: tuple | range
+    requestwise_linear: bool
+    _registry: Mapping = field(compare=False, repr=False)
+    _weights: Mapping = field(compare=False, repr=False)
+    _owner_plan: object = field(compare=False, repr=False)
+    device_name: Optional[str]
+    prefill_m_limit: Optional[int] = None
+    _extension_names: frozenset = field(default_factory=frozenset, compare=False, repr=False)
+
+    def check_runtime(self, plan, device):
+        if plan is not self._owner_plan:
+            raise ValueError("Linear phase qualification belongs to another execution plan")
+        live = torch.device(device)
+        if live.type == "cuda":
+            if self.device_name is None or not self.device_name.startswith("cuda:"):
+                raise ValueError("offline Linear phase plan has no validated CUDA device")
+            if live.index is None:
+                live = torch.device("cuda", torch.cuda.current_device())
+            if str(live) != self.device_name or _sm_for_device(live) != self.device_sm:
+                raise ValueError("CUDA device or SM differs from Linear phase qualification")
+        elif self.device_name is not None and self.device_name != str(live):
+            raise ValueError("runtime device differs from Linear phase qualification")
+        self.check_registration()
+
+    def check_registration(self):
+        current = default_backend_registry()
+        for name, provider in self._registry.items():
+            other = current.get(name)
+            # Extension registrations are mutable; builtins are fresh stateless
+            # instances on every lookup. Execution always uses the original object.
+            registered = registered_linear_backend(name)
+            if (other is None
+                    or (name in self._extension_names and
+                        (registered is not provider or other is not provider))
+                    or (name not in self._extension_names and
+                        (registered is not None or type(other) is not type(provider)))):
+                raise ValueError(f"registered Linear provider changed: {name}")
+
+    def check_item(self, meta, requestwise):
+        if meta.width > 1 and requestwise != self.requestwise_linear:
+            raise ValueError("actual per-request Linear packing differs from plan")
+        if meta.phase == "decode" and meta.width not in self.decode_widths:
+            raise ValueError(f"unqualified logical Decode width {meta.width}")
+        rows = meta.physical_rows(requestwise)
+        allowed = self.prefill_m_values if meta.phase == "prefill" else self.decode_m_values
+        for m in set(rows).difference(allowed):
+            dynamic = (1 <= m <= self.prefill_m_limit if meta.phase == "prefill" and self.prefill_m_limit is not None
+                       else meta.phase == "decode" and not requestwise and type(self.decode_widths) is range
+                       and m in self.decode_widths)
+            if not dynamic:
+                raise ValueError(f"unqualified {meta.phase} Linear M {rows}; admitted {allowed}")
+            # Endpoint qualification does not prove intermediate shapes. Verify
+            # each exact weight and workspace at this actual M before embedding.
+            for weight in self._weights.values():
+                provider = self._registry[getattr(self.selection, meta.phase)]
+                reason = capability_for_backend(provider).unsupported_reason(weight, m, sm=self.device_sm)
+                custom = getattr(provider, "unsupported_reason", None)
+                if reason is None and callable(custom):
+                    reason = custom(weight, m, sm=self.device_sm)
+                needed = int(provider.workspace_bytes(weight, batch_tokens=m)) if not reason else 0
+                if reason or needed < 0 or needed > self.workspace_bytes:
+                    raise ValueError(f"unqualified {'Prefill' if meta.phase == 'prefill' else 'Decode'} M={m} weight={weight.name}: {reason or 'workspace'}")
+        return rows
+
     def backends_for_phase(self, phase):
         if phase == "prefill":
             return dict(self.prefill_backends)
@@ -212,11 +280,12 @@ class BackendPhasePlan:
         result = self.selection.as_dict()
         result.update(
             {
+                "decode_fallback_explicit": self._registry[self.selection.decode].info.is_fallback is True,
                 "prefill_backends": dict(self.prefill_backends),
                 "decode_backends": dict(self.decode_backends),
                 "workspace_bytes": int(self.workspace_bytes),
                 "device_sm": self.device_sm,
-                "execution_plan_schema_version": 1,
+                "execution_plan_schema_version": self._owner_plan.schema_version,
             }
         )
         return result
@@ -275,7 +344,10 @@ def capability_for_backend(backend):
     return capability
 
 
-def qualify_backend(weight, backend_name, m, device=None, registry=None):
+_UNKNOWN_SM = object()
+
+
+def qualify_backend(weight, backend_name, m, device=None, registry=None, *, _device_sm=_UNKNOWN_SM):
     """Qualify one backend/shape without launching a kernel."""
 
     registry = registry or default_backend_registry()
@@ -284,7 +356,7 @@ def qualify_backend(weight, backend_name, m, device=None, registry=None):
             weight, registry=registry, backend_name=backend_name
         )
         capability = capability_for_backend(backend)
-        sm = _sm_for_device(device)
+        sm = _sm_for_device(device) if _device_sm is _UNKNOWN_SM else _device_sm
         reason = capability.unsupported_reason(weight, m, sm=sm)
         provider_check = getattr(backend, "unsupported_reason", None)
         if reason is None and callable(provider_check):
@@ -327,13 +399,42 @@ def build_backend_phase_plan(
     plan,
     selection,
     device=None,
-    prefill_m_values=(2, 8, 32, 128, 512),
-    decode_m_values=(1,),
+    prefill_m_values=(1, 2, 8, 32, 128, 512),
+    decode_m_values=(1,), *, decode_widths=None, requestwise_linear=False, prefill_m_limit=None,
 ):
     """Validate both phases and create a runtime-only dispatch sidecar."""
 
     if not isinstance(selection, BackendSelection):
         selection = BackendSelection(**dict(selection))
+    def positive(values, field_name):
+        values = tuple(values)
+        if not values or any(type(n) is not int or n < 1 for n in values):
+            raise ValueError(f"{field_name} must contain positive host integers")
+        return tuple(sorted(set(values)))
+
+    prefill_m_values = positive(prefill_m_values, "prefill_m_values")
+    decode_m_values = positive(decode_m_values, "decode_m_values")
+    if type(requestwise_linear) is not bool:
+        raise ValueError("requestwise_linear must be boolean")
+    if type(decode_widths) is range:
+        if decode_widths.start != 1 or decode_widths.step != 1 or decode_widths.stop < 2:
+            raise ValueError("dynamic Decode requires contiguous 1..N")
+        widths = decode_widths
+    else:
+        widths = positive(decode_widths if decode_widths is not None else decode_m_values, "decode_widths")
+    if 1 not in widths:
+        raise ValueError("a Decode width 1 baseline is required")
+    if decode_widths is not None or requestwise_linear:
+        decode_m_values = ((1,) if requestwise_linear else
+                           tuple(sorted({1, widths[-1]})) if type(widths) is range else widths)
+    if prefill_m_limit is not None and (type(prefill_m_limit) is not int or prefill_m_limit < 1
+                                       or min(prefill_m_values) != 1 or max(prefill_m_values) != prefill_m_limit):
+        raise ValueError("dynamic Prefill validation requires the actual 1 and limit endpoints")
+    registry = default_backend_registry()
+    device_sm = _sm_for_device(device)
+    target = torch.device(device) if device is not None else None
+    if target is not None and target.type == "cuda" and target.index is None:
+        target = torch.device("cuda", torch.cuda.current_device())
     weights = {
         tensor.weight_name: plan.weights[tensor.weight_name]
         for unit in plan.units
@@ -352,7 +453,7 @@ def build_backend_phase_plan(
             mapping[name] = backend_name
             for m in m_values:
                 result = qualify_backend(
-                    weight, backend_name, m, device=device
+                    weight, backend_name, m, device=device, registry=registry, _device_sm=device_sm
                 )
                 if not result.supported:
                     errors.append(
@@ -382,8 +483,15 @@ def build_backend_phase_plan(
         )
     return BackendPhasePlan(
         selection=selection,
-        prefill_backends=phase_backends["prefill"],
-        decode_backends=phase_backends["decode"],
+        prefill_backends=MappingProxyType(phase_backends["prefill"]),
+        decode_backends=MappingProxyType(phase_backends["decode"]),
         workspace_bytes=workspace_bytes,
-        device_sm=_sm_for_device(device),
+        device_sm=device_sm,
+        prefill_m_values=prefill_m_values, decode_m_values=decode_m_values, decode_widths=widths,
+        requestwise_linear=requestwise_linear,
+        _weights=MappingProxyType(weights), _owner_plan=plan, prefill_m_limit=prefill_m_limit,
+        device_name=None if target is None else str(target),
+        _registry=MappingProxyType({name: registry[name] for name in (selection.prefill, selection.decode)}),
+        _extension_names=frozenset(name for name in (selection.prefill, selection.decode)
+                                  if registered_linear_backend(name) is registry[name]),
     )

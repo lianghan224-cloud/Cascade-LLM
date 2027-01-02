@@ -10,8 +10,12 @@ on:
       - "providers/**"
       - "layer_streaming/**"
       - "tests/**"
+      - "tools/**"
+      - ".github/workflows/tests.yml"
       - "compose*.yaml"
       - "pyproject.toml"
+      - "NOTICE"
+      - "scripts/check_wheel_notice.py"
       - "requirements.lock"
       - ".dockerignore"
       - "SOURCE_SHA256SUMS"
@@ -21,13 +25,25 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   compose-and-contracts:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify source and test inventory
         run: python3 -I deployment/docker/source_integrity.py verify --root .
+      - name: Check the same source inventory as the CPU suite
+        run: python3 -I -B tools/run_cpu_matrix.py --inventory-only
+      - name: Offline image transfer and source checks
+        env:
+          CUDA_VISIBLE_DEVICES: "-1"
+          NVIDIA_VISIBLE_DEVICES: "void"
+        run: python3 -B -m unittest tests.test_docker_source_integrity tests.test_docker_image_bundle tests.test_docker_quick_cli -v
       - name: Validate Compose
         run: CASCADE_SOURCE_ROOT="$PWD" docker compose --env-file deployment/docker/.env.example -f deployment/docker/docker-compose.yml config
       - name: Validate shell scripts
@@ -41,6 +57,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify source and test inventory
         run: python3 -I deployment/docker/source_integrity.py verify --root .
       - uses: docker/setup-buildx-action@v3
@@ -90,9 +108,16 @@ jobs:
             RUN_REPORT_SCHEMA=${{ env.RUN_REPORT_SCHEMA }}
       - name: Smoke the verified image without GPU or network
         run: |
-          docker run --rm --network none --read-only --no-healthcheck \
+          image=$(docker image inspect --format '{{.Id}}' cascade-llm:source-integrity-ci)
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+          container=$(docker create --network none "$image")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/opt/cascade/NOTICE" "$RUNNER_TEMP/NOTICE"
+          cmp NOTICE "$RUNNER_TEMP/NOTICE"
+          docker run --pull=never --rm -e CUDA_VISIBLE_DEVICES=-1 -e NVIDIA_VISIBLE_DEVICES=void --network none --read-only --no-healthcheck \
             --cap-drop ALL --security-opt no-new-privileges:true \
             --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
             --tmpfs /cache:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
             --tmpfs /results:rw,nosuid,nodev,uid=1000,gid=1000,mode=0700 \
-            cascade-llm:source-integrity-ci doctor --mode quick
+            "$image" doctor --mode quick

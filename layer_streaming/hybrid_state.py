@@ -4,7 +4,8 @@ from dataclasses import dataclass
 
 import torch
 
-from .advanced_preflight import _value, advanced_model_requirements
+from .advanced_preflight import _value
+from .model_registry import registered_family, resolve_model
 
 
 @dataclass(frozen=True)
@@ -15,23 +16,26 @@ class HybridLayerOwner:
 
 
 def plan_hybrid_state_owners(config, ranks):
-    """Assign each Qwen3.5 text state to its pipeline layer owner."""
-    if advanced_model_requirements(config) is None or not str(
-        _value(config, "model_type", "")
-    ).startswith("qwen3_5"):
-        raise ValueError("hybrid state plan requires a Qwen3.5 config")
-    text = _value(config, "text_config") or config
-    layer_types = _value(text, "layer_types")
+    """Project a registered metadata-only state layout onto explicit PP ranks."""
+    family = registered_family(_value(config, "model_type"))
+    if family is None or not callable(family.hybrid_owner_layout) or not callable(family.requirements):
+        raise ValueError("no registered hybrid state owner layout for this config")
+    if resolve_model(config).family is not family:
+        raise ValueError("hybrid state family changed")
+    family.requirements(config)
+    states = family.hybrid_owner_layout(config)
+    if type(states) is not tuple or not states or any(k not in ("recurrent","kv") for k in states):
+        raise ValueError("unsupported hybrid state owner layout")
     ranks = tuple(ranks)
     owners = []
-    for layer_id, kind in enumerate(layer_types):
+    for layer_id, kind in enumerate(states):
         matches = [rank.rank for rank in ranks
                    if rank.layer_start <= layer_id < rank.layer_stop]
         if len(matches) != 1:
             raise ValueError("hybrid layer {} must have one rank owner".format(layer_id))
         owners.append(HybridLayerOwner(
             layer_id, matches[0],
-            "recurrent" if kind == "linear_attention" else "kv",
+            kind,
         ))
     return tuple(owners)
 

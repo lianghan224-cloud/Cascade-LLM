@@ -28,7 +28,7 @@ class DeepSeekRoutingTest(unittest.TestCase):
         )
         v3_config = config(model_type="deepseek_v3", n_group=2,
                            topk_method="noaux_tc", scoring_func="sigmoid",
-                           routed_scaling_factor=2.5)
+                           routed_scaling_factor=2.5, norm_topk_prob=True)
         bias = torch.tensor([0., 0., 4., 4.])
         v3 = route_deepseek_cpu(hidden, weight, v3_config, bias)
         self.assertEqual(set(v3.expert_ids[0].tolist()), {2, 3})

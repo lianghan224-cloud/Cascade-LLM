@@ -1,13 +1,13 @@
 """Frozen Paged Attention Provider ABI V1."""
 
 from dataclasses import dataclass
-import math
 
 import torch
 
 from ...kv.batch_state import PagedBatchView
-from ...kv.page_view import DeviceSelectedPageView, SelectedPageView
-from ...kv.slot_mapping import SlotMapping
+from ...kv.page_view import DeviceSelectedPageView, SelectedPageView, positive_scale, require_integral
+from ...kv.slot_mapping import (SlotMapping, validate_disjoint_pools, validate_pool_extent,
+                                  verify_append_call)
 
 
 PAGED_ATTENTION_ABI_VERSION = 1
@@ -25,6 +25,11 @@ class PagedKVAppendInput:
     head_dim: int
 
     def validate(self):
+        if type(self.slot_mapping) is not SlotMapping or any(
+                type(x) is not int or not 0 < x < 2**31
+                for x in (self.page_size, self.num_kv_heads, self.head_dim, self.slot_mapping.token_count)):
+            raise ValueError("invalid append geometry or token count")
+        self.slot_mapping.__post_init__()
         if self.key.shape != self.value.shape or self.key.ndim != 3:
             raise ValueError("key/value must be [token, kv_head, head_dim]")
         if self.key.shape != (
@@ -52,8 +57,20 @@ class PagedKVAppendInput:
         )
         if len({item.device for item in tensors}) != 1:
             raise ValueError("append tensors must share a device")
-        if self.key.dtype != self.key_pool_view.dtype or self.value.dtype != self.value_pool_view.dtype:
+        if len({item.dtype for item in tensors[:4]}) != 1:
             raise ValueError("append dtype does not match page pool")
+        pages = self.key_pool_view.shape[0]
+        validate_pool_extent(pages, *expected_tail, self.key.element_size())
+        if self.slot_mapping.token_count > pages * self.page_size:
+            raise ValueError("append exceeds page pool or address range")
+        heads, size, dim = expected_tail
+        strides = (heads * size * dim, size * dim, dim, 1)
+        if any(t.layout != torch.strided or t.stride() != strides
+               for t in (self.key_pool_view, self.value_pool_view)):
+            raise ValueError("append page pools require contiguous HND strides")
+        validate_disjoint_pools(self.key_pool_view, self.value_pool_view, self.key, self.value,
+                                self.slot_mapping.page_ids, self.slot_mapping.offsets)
+        verify_append_call(self)
         return self
 
 
@@ -111,7 +128,18 @@ class PagedAttentionInput:
     def slot_mapping(self):
         return self.batch_view.slot_mapping
 
+    def _validate_scalars(self):
+        # Shared by host and device descriptors. Validate scalar metadata
+        # before truncation, division or reading device-resident page tables.
+        for name in ("page_size", "num_query_heads", "num_kv_heads", "head_dim"):
+            if require_integral(getattr(self, name), name) <= 0:
+                raise ValueError(name + " must be a positive integer")
+        if require_integral(self.batch_view.page_size, "batch page size") != self.page_size:
+            raise ValueError("attention and batch page size must match")
+        positive_scale(self.softmax_scale)
+
     def validate(self):
+        self._validate_scalars()
         if self.query.ndim != 3:
             raise ValueError("query must be [total_query_token, query_head, head_dim]")
         if tuple(self.query.shape[1:]) != (
@@ -163,8 +191,6 @@ class PagedAttentionInput:
             raise ValueError("KV dtype does not match key/value page pools")
         if self.query.dtype not in {torch.bfloat16, torch.float16, torch.float32}:
             raise ValueError("unsupported query dtype")
-        if not math.isfinite(float(self.softmax_scale)) or float(self.softmax_scale) <= 0:
-            raise ValueError("softmax_scale must be finite and positive")
         return self
 
 
@@ -180,6 +206,7 @@ class DevicePagedAttentionInput(PagedAttentionInput):
     selected_pages: DeviceSelectedPageView
 
     def validate_device_decode(self):
+        self._validate_scalars()
         selected = self.selected_pages
         if not isinstance(selected, DeviceSelectedPageView):
             raise TypeError("device attention requires DeviceSelectedPageView")
@@ -191,7 +218,9 @@ class DevicePagedAttentionInput(PagedAttentionInput):
             int(self.head_dim),
         ):
             raise ValueError("device Decode requires one query token per request")
-        count = int(selected.selection_count)
+        if not self.batch_view.batch_size:
+            raise ValueError("device Decode requires at least one request")
+        count = require_integral(selected.selection_count, "selection_count")
         if count <= 0 or count != int(selected.flat_page_ids.numel()):
             raise ValueError("device selected-page count is invalid")
         if selected.block_table_indptr.shape != (
@@ -207,6 +236,7 @@ class DevicePagedAttentionInput(PagedAttentionInput):
             ("valid tokens", selected.page_valid_tokens),
             ("selected indptr", selected.block_table_indptr),
             ("sequence lengths", self.batch_view.sequence_lengths),
+            ("query lengths", self.batch_view.query_lengths),
             ("query indptr", self.batch_view.query_indptr),
             ("query positions", self.batch_view.query_positions),
         ):
@@ -241,6 +271,7 @@ class DevicePagedAttentionInput(PagedAttentionInput):
             selected.generation_tensor,
             selected.location_state_tensor,
             selected.error_state_tensor,
+            self.batch_view.query_lengths,
             self.batch_view.sequence_lengths,
             self.batch_view.query_indptr,
             self.batch_view.query_positions,
@@ -258,8 +289,13 @@ class DevicePagedAttentionInput(PagedAttentionInput):
             raise ValueError("KV dtype does not match key/value page pools")
         if self.query.dtype not in {torch.bfloat16, torch.float16, torch.float32}:
             raise ValueError("unsupported query dtype")
-        if not math.isfinite(float(self.softmax_scale)) or float(self.softmax_scale) <= 0:
-            raise ValueError("softmax_scale must be finite and positive")
+        # Guard actual metadata on the submitting stream, never host-read it.
+        torch._assert_async(
+            (self.batch_view.query_lengths == 1).all()
+            & (self.batch_view.query_indptr[0] == 0)
+            & (self.batch_view.query_indptr.diff() == 1).all(),
+            "device Decode requires one query token per request",
+        )
         torch._assert_async(
             selected.block_table_indptr[-1] == count,
             "device selected indptr does not cover selected pages",

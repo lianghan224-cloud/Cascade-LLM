@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from enum import Enum
+from numbers import Integral
 from typing import Optional
 
 from .errors import KVLifecycleError
@@ -9,6 +10,13 @@ from .errors import KVLifecycleError
 
 KV_FRAMEWORK_ABI_VERSION = 1
 KV_PAGE_FORMAT_VERSION = 1
+
+
+def host_index(value, name):
+    """Host-side coordinates must not truncate floats, read device tensors, or accept flags."""
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise ValueError("{} must be a host integer".format(name))
+    return int(value)
 
 
 class PageState(str, Enum):

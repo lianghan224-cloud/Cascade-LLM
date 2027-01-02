@@ -6,8 +6,10 @@ import threading
 import time
 import uuid
 
+from .. import diagnostic_taps as taps
+from .allocator import page_reserve
 from .errors import KVCapacityError, KVLifecycleError
-from .types import ComputePinToken, PageDescriptor, PageHandle, PageState
+from .types import ComputePinToken, PageDescriptor, PageHandle, PageState, host_index
 
 
 _BUSY_STATES = {
@@ -30,17 +32,15 @@ class KVPagePoolV1:
         format_version=1,
         reserved_free_pages=0,
     ):
-        self.page_count = int(page_count)
+        self.page_count = host_index(page_count, "page_count")
         self.store_id = str(store_id)
         self.dtype = str(dtype)
         self.layout = str(layout)
         self.format_version = int(format_version)
-        self.reserved_free_pages = int(reserved_free_pages)
         self.pool_uuid = uuid.uuid4().hex
         if self.page_count <= 0:
             raise ValueError("page_count must be positive")
-        if self.reserved_free_pages < 0 or self.reserved_free_pages >= self.page_count:
-            raise ValueError("reserved_free_pages must be smaller than page_count")
+        self.reserved_free_pages = page_reserve(reserved_free_pages, self.page_count)
         self.descriptors = [
             PageDescriptor(
                 page_id=index,
@@ -77,7 +77,9 @@ class KVPagePoolV1:
             return self._peak_allocated
 
     def can_allocate(self, count, include_reserve=False):
-        count = int(count)
+        if type(include_reserve) is not bool:
+            raise ValueError("include_reserve must be a boolean")
+        count = host_index(count, "count")
         available = self.free_pages
         if not include_reserve:
             available -= self.reserved_free_pages
@@ -522,6 +524,8 @@ class KVPagePoolV1:
             descriptor.state = PageState.FREE
             heapq.heappush(self._free, descriptor.page_id)
             self._release_count += 1
+            if taps.enabled() and mapping[0] == "request":
+                taps.emit("kv_release", **taps.page_fields(handle, mapping))
             return True
 
     def validate_invariants(self):

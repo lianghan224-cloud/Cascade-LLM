@@ -1,0 +1,80 @@
+{
+  "schema": "cascade.t08.l3.panel.v1",
+  "split": "public",
+  "max_new_tokens": 16,
+  "page_size": 16,
+  "prefill_chunk_tokens": 64,
+  "temperature": 0.8,
+  "top_k": 5,
+  "seeds": [
+    6113,
+    6217,
+    6353,
+    6431,
+    6563,
+    6701,
+    6827,
+    6961,
+    7019,
+    7177,
+    7283,
+    7393,
+    7489,
+    7547,
+    7699,
+    7793
+  ],
+  "items": [
+    {
+      "id": "sum",
+      "kind": "instruction",
+      "turns": [
+        "Answer with one number. What is 17 plus 26?"
+      ],
+      "target": "43"
+    },
+    {
+      "id": "chars",
+      "kind": "instruction",
+      "turns": [
+        "只输出“山河”中第二个字。"
+      ],
+      "target": "河"
+    },
+    {
+      "id": "multi",
+      "kind": "dialog",
+      "turns": [
+        "请记住我的座位是B6。",
+        "好的。",
+        "我的座位是什么？仅输出座位号。"
+      ],
+      "target": "B6"
+    },
+    {
+      "id": "retrieval",
+      "kind": "retrieval",
+      "turns": [
+        "The archive label is ZR47. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. The other folders have faded covers. What is the archive label? Return only the label."
+      ],
+      "target": "ZR47"
+    },
+    {
+      "id": "continue",
+      "kind": "continuation",
+      "turns": [
+        "Repeat the following line exactly, including punctuation. When the evening bell rang, the last boat returned to the pier."
+      ],
+      "target": "When the evening bell rang, the last boat returned to the pier.",
+      "max_new_tokens": 80
+    },
+    {
+      "id": "stop",
+      "kind": "eos",
+      "turns": [
+        "Reply with OK and stop."
+      ],
+      "target": "OK"
+    }
+  ]
+}

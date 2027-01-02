@@ -211,11 +211,20 @@ class QuestFlatSelection(KVSelectionPolicyProvider):
         # Positive query lengths mean total_query == batch_size only when
         # every request is a one-token Decode.
         requests = tuple(requests)
+        self._check_rows(requests, query, batch_view)
         if int(query.shape[0]) != len(requests):
             return self._select_exact_prefill(batch_view)
         if self.scorer is not None:
             return self._select_tensorized(requests, layer, query, batch_view)
         return self._select_cpu_reference(requests, layer, query, batch_view)
+
+    @staticmethod
+    def _check_rows(requests, query, batch_view):
+        ids = tuple(s.request_id for s in requests)
+        if ids != batch_view.request_ids or len(set(ids)) != len(ids):
+            raise ValueError("Quest request owners do not match batch rows")
+        if query.shape[0] != batch_view.total_query_tokens:
+            raise ValueError("Quest query row count does not match the batch view")
 
     def _select_exact_prefill(self, batch_view):
         requests = []
@@ -254,6 +263,7 @@ class QuestFlatSelection(KVSelectionPolicyProvider):
             raise NotImplementedError(
                 "tensorized Quest selection currently supports batch one"
             )
+        self._check_rows(requests, query, batch_view)
         state = requests[0]
         result = self.scorer.select(
             (state.request_id, int(layer)),

@@ -11,7 +11,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from layer_streaming import ExecutionPolicy, LlamaModelAdapter  # noqa: E402
+from layer_streaming.model_registry import resolve_model
+from layer_streaming.model_inspection import matrix_specs
+from layer_streaming import ExecutionPolicy  # noqa: E402
 from layer_streaming.hardware import (  # noqa: E402
     CompatibilityRequest,
     CompatibilityResolver,
@@ -25,53 +27,20 @@ def _dtype_tag(value):
     return {"bfloat16": "bf16", "float16": "fp16"}.get(value, value)
 
 
-def _requests(geometry, policy, backend, phase, m, workspace):
-    quant = policy.quantization
-    if quant is None:
-        weight_format = _dtype_tag(policy.embedding_dtype)
-        scale_dtype = None
-        group_size = None
-    else:
-        weight_format = "int{}_{}_{}".format(
-            quant.bits, quant.scheme, quant.granularity
-        )
-        scale_dtype = _dtype_tag(quant.scale_dtype)
-        group_size = quant.group_size
-    hidden = geometry.hidden_size
-    intermediate = geometry.intermediate_size
-    kv_width = geometry.kv_width
-    shapes = (
-        ("attention_q", hidden, hidden),
-        ("attention_k", kv_width, hidden),
-        ("attention_v", kv_width, hidden),
-        ("attention_o", hidden, hidden),
-        ("mlp_gate", intermediate, hidden),
-        ("mlp_up", intermediate, hidden),
-        ("mlp_down", hidden, intermediate),
-    )
-    return tuple(
-        (
-            name,
-            CompatibilityRequest(
-                phase=phase,
-                backend_requested=backend,
-                weight_format=weight_format,
-                activation_dtype=_dtype_tag(
-                    "bfloat16"
-                    if "bf16" in policy.weight_format.value
-                    else "float16"
-                ),
-                scale_dtype=scale_dtype,
-                group_size=group_size,
-                m=int(m),
-                n=int(n),
-                k=int(k),
-                physical_layout="row_major",
-                workspace_limit_bytes=int(workspace),
-            ),
-        )
-        for name, n, k in shapes
-    )
+def _requests(spec, policy, backend, phase, m, workspace):
+    requests = []
+    for row in matrix_specs(spec, policy):
+        quant = row["quantization"]
+        weight_format = (_dtype_tag(row["dtype"]) if quant is None else
+                         "int{}_{}_{}".format(quant["bits"],quant["scheme"],quant["granularity"]))
+        requests.append((row["matrix"],CompatibilityRequest(
+            phase=phase, backend_requested=backend, weight_format=weight_format,
+            activation_dtype=_dtype_tag("bfloat16" if "bf16" in policy.weight_format.value else "float16"),
+            scale_dtype=_dtype_tag(quant["scale_dtype"]) if quant else None,
+            group_size=quant["group_size"] if quant else None, m=int(m), n=row["n"], k=row["k"],
+            physical_layout="row_major", workspace_limit_bytes=int(workspace),
+        )))
+    return tuple(requests)
 
 
 def main():
@@ -86,23 +55,19 @@ def main():
     parser.add_argument("--provider-library")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    spec = resolve_model(args.checkpoint)
     if args.load_cutlass:
         from layer_streaming.providers.cutlass import load_cutlass_w8a16_provider
 
         load_cutlass_w8a16_provider(args.provider_library)
-    config_path = args.checkpoint / "config.json"
-    if not config_path.is_file():
-        raise SystemExit("missing checkpoint config: {}".format(config_path))
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    geometry = LlamaModelAdapter().build_geometry(config)
-    policy = ExecutionPolicy.from_config(config)
+    policy = ExecutionPolicy.from_config(spec.text_config)
     hardware, runtime = HardwareDetector().detect(args.device, refresh=True)
     registry = default_provider_registry()
     resolver = CompatibilityResolver(registry)
     named_decisions = tuple(
         (name, resolver.resolve(hardware, runtime, request))
         for name, request in _requests(
-            geometry,
+            spec,
             policy,
             args.backend,
             args.phase,
@@ -118,6 +83,9 @@ def main():
         selected_backend=args.backend,
     )
     payload = report.as_dict()
+    payload["model_type"] = spec.model_type
+    payload["scope"] = "linear_operator_compatibility_only"
+    payload["production_admitted"] = False
     for target, (_, decision) in zip(payload["decisions"], named_decisions):
         target["matrix"] = _
     rendered = json.dumps(payload, indent=2, ensure_ascii=False)
@@ -125,7 +93,7 @@ def main():
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(rendered + "\n", encoding="utf-8")
     print(rendered)
-    return 0 if all(item[1].supported for item in named_decisions) else 2
+    return 0 if named_decisions and all(item[1].supported for item in named_decisions) else 2
 
 
 if __name__ == "__main__":

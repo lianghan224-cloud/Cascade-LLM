@@ -1,6 +1,6 @@
 """Independent Alpha service regressions using real scheduling and fake CPU work."""
 
-from threading import Barrier, Event, Thread
+from threading import Barrier, Event, Thread, current_thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -48,6 +48,113 @@ class BrokenTokenizer:
 
 
 class AlphaServiceRegressionTest(unittest.TestCase):
+    def test_waiting_cancellation_precedes_next_decode(self):
+        for method in ("release_stream", "cancel"):
+            with self.subTest(method=method):
+                svc, kv, remote, _, work, execute = fixture()
+                _, first = submit(svc, 1, 3)
+                _, second = submit(svc, 2, 2)
+                lock, waiting = svc.lock, Event()
+                errors = []
+
+                def disconnect():
+                    try:
+                        getattr(svc, method)(1)
+                    except Exception as error:
+                        errors.append(error)
+
+                waiter = Thread(target=disconnect)
+
+                class ObservedLock:
+                    def __enter__(self):
+                        if current_thread() is waiter:
+                            waiting.set()
+                        return lock.__enter__()
+
+                    def __exit__(self, *args):
+                        return lock.__exit__(*args)
+
+                try:
+                    with (patch.object(batch_scheduler, "run_batch_work_item", side_effect=execute),
+                          patch.object(svc, "lock", ObservedLock())):
+                        # Force the legal RLock schedule where the pump owner
+                        # repeatedly wins the lock ahead of a blocked consumer.
+                        with lock:
+                            svc.pump()
+                            waiter.start()
+                            self.assertTrue(waiting.wait(2))
+                            svc.pump()
+                            svc.pump()
+                        waiter.join(timeout=2)
+                        self.assertFalse(waiter.is_alive())
+                        self.assertFalse(errors)
+                        svc.pump()
+                    self.assertEqual(work, [(1, 2), (2,)])
+                    self.assertEqual(drain(first), ["token", "done"])
+                    self.assertEqual(first.queue[-1][1]["status"], "cancelled")
+                    self.assertEqual(drain(second), ["token", "token", "done"])
+                    self.assertEqual(second.queue[-1][1]["status"], "finished")
+                    svc.release_stream(1)
+                    svc.release_stream(2, cancel=False)
+                    self.assertCountEqual(svc.scheduler.recent, [(1, "cancelled"), (2, "finished")])
+                    self.assertCountEqual(kv.released, [1, 2])
+                    self.assertCountEqual(remote, [1, 2])
+                    self.assertFalse(svc.streams)
+                finally:
+                    svc.close()
+
+    def test_timing_callback_disconnect_retires_once(self):
+        timing = GenerationTiming({})
+        timing.ready()
+        svc, kv, remote, _, work, execute = fixture(
+            timing=timing, timing_sink=lambda rid, record: svc.release_stream(rid))
+        _, queue = submit(svc, 1, 3)
+        try:
+            with patch.object(batch_scheduler, "run_batch_work_item", side_effect=execute):
+                svc.pump()
+                svc.release_stream(1)
+            self.assertEqual(work, [(1,)])
+            self.assertEqual(drain(queue), ["token", "done"])
+            self.assertEqual(list(svc.scheduler.recent), [(1, "cancelled")])
+            self.assertEqual(kv.released, [1])
+            self.assertEqual(remote, [1])
+            self.assertFalse(svc.streams)
+            self.assertFalse(svc.completed)
+            self.assertTrue(svc.is_ready())
+        finally:
+            svc.close()
+
+    def test_timing_callback_detach_preserves_terminal_delivery(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                timing = GenerationTiming({})
+                timing.ready()
+
+                def sink(rid, record):
+                    svc.release_stream(rid)
+                    if fail:
+                        raise RuntimeError("sink failed after detach")
+
+                svc, kv, remote, _, work, execute = fixture(timing=timing, timing_sink=sink)
+                _, queue = submit(svc, 1)
+                try:
+                    with patch.object(batch_scheduler, "run_batch_work_item", side_effect=execute):
+                        svc.pump()
+                    self.assertEqual(work, [(1,)])
+                    self.assertEqual(drain(queue), ["token", "error" if fail else "done"])
+                    if fail:
+                        self.assertIn("sink failed after detach", queue.queue[-1][1]["error"])
+                    else:
+                        self.assertEqual(queue.queue[-1][1]["status"], "finished")
+                    self.assertEqual(list(svc.scheduler.recent), [(1, "finished")])
+                    self.assertEqual(kv.released, [1])
+                    self.assertEqual(remote, [1])
+                    self.assertFalse(svc.streams)
+                    self.assertFalse(svc.completed)
+                    self.assertEqual(svc.is_ready(), not fail)
+                finally:
+                    svc.close()
+
     def test_close_retries_only_unfinished_resource_stages(self):
         svc, kv, remote, closed, _, _ = fixture()
         submit(svc, 1)
@@ -224,6 +331,12 @@ class AlphaServiceRegressionTest(unittest.TestCase):
                     self.assertIn("pump poison", payload["error"])
                     self.assertTrue(queue.empty())
             self.assertFalse(svc.is_ready())
+            # _fail_pending_streams deliberately wakes readers before cancelling owners.
+            # A terminal SSE error is not a completion barrier for scheduler cleanup.
+            worker = svc._pump_thread
+            if worker is not None:
+                worker.join(timeout=2)
+                self.assertFalse(worker.is_alive())
             self.assertFalse(work)
             self.assertFalse(svc.scheduler.active)
             self.assertFalse(svc.scheduler.queued)

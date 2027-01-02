@@ -8,6 +8,8 @@ fully explicit :class:`KVPolicy`.
 from dataclasses import dataclass, replace
 from enum import Enum
 
+from .kv.types import host_index
+
 
 class KVAccuracy(str, Enum):
     EXACT = "exact"
@@ -36,6 +38,7 @@ class KVSelectionPolicy(str, Enum):
     RGKV = "rgkv"
     # Deprecated source-compatibility alias. New reports serialize ``rgkv``.
     QUEST_FLAT = "rgkv"
+    QUEST_HEADMEAN_RESEARCH = "quest_headmean_research"
     HIERARCHICAL_QUEST = "hierarchical_quest"
     CENTROID_ONLY = "centroid_only"
 
@@ -156,7 +159,7 @@ class KVPolicy:
             "page_budget",
             "recent_window",
         ):
-            object.__setattr__(self, name, int(getattr(self, name)))
+            object.__setattr__(self, name, host_index(getattr(self, name), name))
         if self.page_size <= 0:
             raise ValueError("KV page_size must be positive")
         if not self.attention_backend:
@@ -216,6 +219,11 @@ class KVPolicy:
         elif self.selection == KVSelectionPolicy.DENSE:
             raise ValueError("sparse KV requires an explicit sparse index")
 
+        if self.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+            if (self.storage != KVStoragePolicy.GPU_CPU or self.reuse != KVReusePolicy.REQUEST_ONLY
+                    or self.page_budget < 1 or self.recent_window < 1 or self.experimental_dense_decode):
+                raise ValueError("Quest research needs gpu_cpu, request_only, positive page and recent "
+                                 "budgets, and no dense fast path")
         if (
             self.selection != KVSelectionPolicy.RGKV
             and self.rgkv_scorer != "cpu_reference"
@@ -282,7 +290,7 @@ class KVPolicy:
         return self
 
     def executable_support_errors(self):
-        """Return why the active paged runtime cannot execute this policy."""
+        """Return why the public paged-runtime configuration cannot execute this policy."""
 
         errors = []
         if self.accuracy not in {KVAccuracy.EXACT, KVAccuracy.SPARSE}:
@@ -294,21 +302,21 @@ class KVPolicy:
             errors.append("active NVMe KV stores are not implemented")
         if self.dtype not in {KVDataType.BF16, KVDataType.FP16}:
             errors.append("active paged KV implements BF16/FP16 storage")
-        if self.selection not in {
-            KVSelectionPolicy.DENSE,
-            KVSelectionPolicy.RGKV,
-        }:
-            errors.append("only dense and RGKV selection are implemented")
+        if self.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+            errors.append("Quest needs a private bound sparse research scope; it is not a public execution policy")
+        elif self.selection not in {KVSelectionPolicy.DENSE, KVSelectionPolicy.RGKV}:
+            errors.append("public execution implements dense and RGKV selection only")
         if self.reuse == KVReusePolicy.PREFIX_PERSISTENT:
             errors.append("persistent prefix reuse is not implemented")
         if self.storage == KVStoragePolicy.GPU_CPU:
             if self.accuracy not in {KVAccuracy.EXACT, KVAccuracy.SPARSE}:
-                errors.append("active gpu_cpu KV requires exact or RGKV sparse accuracy")
+                errors.append("active gpu_cpu KV requires exact or sparse accuracy")
             if self.selection not in {
                 KVSelectionPolicy.DENSE,
                 KVSelectionPolicy.RGKV,
+                KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH,
             }:
-                errors.append("active gpu_cpu KV requires dense or RGKV selection")
+                errors.append("public gpu_cpu KV requires dense or RGKV selection")
             if self.reuse != KVReusePolicy.REQUEST_ONLY:
                 errors.append("active gpu_cpu KV requires request_only reuse")
             if self.gpu_hot_budget_bytes <= 0:
@@ -354,7 +362,7 @@ class KVPolicy:
     def capability(self):
         """Describe policy schema support without claiming kernel support."""
 
-        return {
+        result = {
             "schema_version": self.schema_version,
             "provider_abi": self.provider_abi,
             "qualification_status": self.qualification_status,
@@ -365,6 +373,10 @@ class KVPolicy:
             "reuse": tuple(item.value for item in KVReusePolicy),
             "rgkv_scorer": ("cpu_reference", "torch_tensorized"),
         }
+        if self.selection == KVSelectionPolicy.QUEST_HEADMEAN_RESEARCH:
+            result["private_research_scope_required"] = True
+            result["public_execution_qualified"] = False
+        return result
 
     @property
     def storage_policy(self):
@@ -425,15 +437,14 @@ def kv_page_pool_bytes(
         KVDataType.FP8: 8,
         KVDataType.INT4: 4,
     }[dtype]
-    elements = (
-        2
-        * int(layer_count)
-        * int(page_count)
-        * int(batch_size)
-        * int(num_key_value_heads)
-        * int(page_size)
-        * int(head_dim)
-    )
+    elements = 2  # K and V
+    for name, value in (("layer_count", layer_count), ("page_count", page_count),
+                        ("batch_size", batch_size), ("num_key_value_heads", num_key_value_heads),
+                        ("page_size", page_size), ("head_dim", head_dim)):
+        extent = host_index(value, name)
+        if extent < 0:
+            raise ValueError(name + " must be non-negative")
+        elements *= extent
     return (elements * bits + 7) // 8
 
 

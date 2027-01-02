@@ -1,7 +1,6 @@
 """Deterministic CPU, pinned-memory, and GPU preflight estimates."""
 
 from dataclasses import dataclass
-import math
 import os
 import resource
 from typing import Optional, Tuple
@@ -17,6 +16,8 @@ from .kv_policy import (
     KVStoragePolicy,
     kv_page_pool_bytes,
 )
+from .kv.allocator import page_reserve, pages_for_tokens
+from .kv.types import host_index
 from .kv.selection import RGKVCPUReferenceScorer, RGKVGPUScorer
 
 
@@ -237,6 +238,38 @@ class MetadataPlanResult:
         }
 
 
+def linux_host_headroom():
+    """Snapshot host and cgroup headroom for explicit large-model reservations."""
+    from pathlib import Path
+    import re
+    data = Path("/proc/meminfo").read_text()
+    available = int(re.search(r"MemAvailable:\s+(\d+) kB", data)[1])*1024
+    # Respect a tighter cgroup limit even when the host has ample memory.
+    free = []
+    for line in Path("/proc/self/cgroup").read_text().splitlines():
+        _, controllers, path = line.split(":", 2)
+        if controllers == "":
+            base, cap, used = Path("/sys/fs/cgroup"), "memory.max", "memory.current"
+        elif "memory" in controllers.split(","):
+            base, cap, used = Path("/sys/fs/cgroup/memory"), "memory.limit_in_bytes", "memory.usage_in_bytes"
+        else:
+            continue
+        group = base/path.lstrip("/")
+        if not group.is_dir() or ".." in group.parts:
+            group = base
+        while group.is_relative_to(base):
+            if (group/cap).is_file():
+                limit = (group/cap).read_text().strip()
+                if limit != "max":
+                    current = int((group/used).read_text())
+                    # A previous scan of the same shards can fill the file cache.
+                    stats = dict(row.split() for row in (group/"memory.stat").read_text().splitlines())
+                    cache = int(stats.get("total_inactive_file", stats.get("inactive_file", 0)))
+                    free.append(int(limit)-current+min(current,cache))
+            group = group.parent
+    return available, min(free) if free else None
+
+
 def _cpu_available_bytes():
     try:
         with open("/proc/meminfo", "r", encoding="ascii") as source:
@@ -261,6 +294,51 @@ def _memlock_limit_bytes():
     if soft == resource.RLIM_INFINITY:
         return None
     return int(soft)
+
+
+def uses_dense_sdpa(policy, prefill_backend):
+    from .kv_policy import KVAccuracy, KVStoragePolicy, KVDataType, KVSelectionPolicy, KVReusePolicy
+    from .attention.paged.reference import GatherSDPAPrefillBackend
+    return (policy.attention_backend == "generic_cuda"
+            and prefill_backend == GatherSDPAPrefillBackend.name
+            and policy.accuracy == KVAccuracy.EXACT and policy.storage == KVStoragePolicy.GPU
+            and policy.dtype == KVDataType.BF16 and policy.selection == KVSelectionPolicy.DENSE
+            and policy.reuse == KVReusePolicy.REQUEST_ONLY and not policy.experimental_dense_decode)
+
+
+def dense_decode_workspace(geometry, policy, prefill_backend, context, *, max_query=1):
+    """Budget existing requestwise SDPA for the dense single-request path.
+
+    Other policies retain their selected provider, workspace and qualification.
+    Decode has one query. A chunked prompt can continue with up to one
+    work item of queries. The two calls do not overlap. Budget the largest
+    admitted continuation against the entire visible context, including
+    GQA expansion, causal positions and the SDPA math envelope.
+    """
+    from .attention.paged.reference import GatherSDPAPrefillBackend
+    if not uses_dense_sdpa(policy, prefill_backend):
+        return 0
+    if type(context) is not int or not 0 < context <= geometry.max_position_embeddings:
+        raise ValueError("invalid dense decode context")
+    if type(max_query) is not int or not 1 <= max_query <= context:
+        raise ValueError("invalid dense continuation width")
+    q = min(max_query, max(1, context - 1))
+    return GatherSDPAPrefillBackend().estimate_ragged_prefill_bound(
+        1, context, q, q, geometry.num_attention_heads, geometry.num_key_value_heads,
+        geometry.head_dim, 2)
+
+
+def embedding_staging_bytes(plan, geometry, rows):
+    """Physical input rows staged next to the pinned arena or staging slots."""
+    vocab = getattr(plan, "vocab", None)
+    if vocab is None or not (getattr(vocab, "stream_embedding", False)
+                              or getattr(vocab, "embedding_mode", None) == "streamed"):
+        return 0
+    item_bytes = 2
+    if hasattr(plan, "regions"):
+        from .specs import DTYPE_BYTES
+        item_bytes = DTYPE_BYTES[plan.weights[vocab.embedding_name].storage_dtype]
+    return rows * geometry.hidden_size * item_bytes
 
 
 def collect_system_capacity(device=None):
@@ -304,22 +382,22 @@ class MemoryPlanner:
         self.plan = plan
         self.geometry = geometry
         self.policy = policy or ExecutionPolicy()
-        self.max_context = int(max_context)
-        self.max_prefill_tokens = int(
-            max_prefill_tokens
-            if max_prefill_tokens is not None
-            else max_context
+        self.max_context = host_index(max_context, "max_context")
+        self.max_prefill_tokens = host_index(
+            max_prefill_tokens if max_prefill_tokens is not None else self.max_context, "max_prefill_tokens"
         )
-        self.batch_size = int(batch_size)
-        self.kv_block_size = int(kv_block_size)
-        self.embedding_staging_rows = int(embedding_staging_rows)
+        self.batch_size = host_index(batch_size, "batch_size")
+        self.kv_block_size = host_index(kv_block_size, "kv_block_size")
+        self.embedding_staging_rows = host_index(embedding_staging_rows, "embedding_staging_rows")
         self.return_full_logits = bool(return_full_logits)
-        self.logits_tokens = int(
-            logits_tokens if logits_tokens is not None else self.max_prefill_tokens
+        self.logits_tokens = host_index(
+            logits_tokens if logits_tokens is not None else self.max_prefill_tokens, "logits_tokens"
         )
-        self.top_k = int(top_k)
-        self.temporary_workspace_bytes = int(temporary_workspace_bytes)
-        self.cuda_safety_margin_bytes = int(cuda_safety_margin_bytes)
+        self.top_k = host_index(top_k, "top_k")
+        self.temporary_workspace_bytes = host_index(temporary_workspace_bytes, "temporary_workspace_bytes")
+        self.cuda_safety_margin_bytes = host_index(cuda_safety_margin_bytes, "cuda_safety_margin_bytes")
+        if min(self.temporary_workspace_bytes, self.cuda_safety_margin_bytes, self.logits_tokens) < 0:
+            raise ValueError("workspace, safety margin and logits tokens must be non-negative")
         self.transformer_placement = transformer_placement
         inferred_kv_dtype = (
             KVDataType.FP16
@@ -332,7 +410,7 @@ class MemoryPlanner:
         )
         if self.kv_policy.page_size != self.kv_block_size:
             raise ValueError("KV policy page size does not match kv_block_size")
-        self.kv_reserved_free_pages = int(kv_reserved_free_pages)
+        self.kv_reserved_free_pages = page_reserve(kv_reserved_free_pages, name="kv_reserved_free_pages")
         self.kv_prefill_backend = str(kv_prefill_backend)
         self.kv_prefill_provider = kv_prefill_provider
         if self.kv_prefill_provider is None:
@@ -344,8 +422,6 @@ class MemoryPlanner:
                 raise ValueError("unknown KV prefill backend") from error
         if self.kv_prefill_provider.name != self.kv_prefill_backend:
             raise ValueError("KV prefill provider/name mismatch")
-        if self.kv_reserved_free_pages < 0:
-            raise ValueError("kv_reserved_free_pages must not be negative")
         for name in (
             "max_context",
             "max_prefill_tokens",
@@ -384,13 +460,6 @@ class MemoryPlanner:
 
         vocab = getattr(plan, "vocab", None)
         pinned_vocab = 0
-        stream_embedding = bool(
-            vocab is not None
-            and (
-                getattr(vocab, "stream_embedding", False)
-                or getattr(vocab, "embedding_mode", None) == "streamed"
-            )
-        )
         stream_lm_head = bool(
             vocab is not None
             and (
@@ -410,16 +479,8 @@ class MemoryPlanner:
             if lm_spec.alias_of is not None:
                 lm_spec = plan.weights[lm_spec.alias_of]
             lm_head_dtype_bytes = DTYPE_BYTES[lm_spec.storage_dtype]
-        embedding_staging = 0
-        if stream_embedding:
-            embedding_staging = (
-                self.embedding_staging_rows
-                * self.geometry.hidden_size
-                * embedding_dtype_bytes
-            )
-            pinned_vocab += (
-                embedding_staging
-            )
+        embedding_staging = embedding_staging_bytes(plan, self.geometry, self.embedding_staging_rows)
+        pinned_vocab += embedding_staging
         if (
             stream_lm_head
             and policy.cpu_weight_mode == "pinned_staging"
@@ -430,9 +491,7 @@ class MemoryPlanner:
         else:
             pinned = slot_count * staging_slot_bytes + pinned_vocab
 
-        kv_pages_per_request = int(
-            math.ceil(self.max_context / float(self.kv_block_size))
-        )
+        kv_pages_per_request = pages_for_tokens(self.max_context, self.kv_block_size)
         kv_page_count = self.batch_size * kv_pages_per_request
         # Complete logical-context requirement.  GPU-only keeps this entire
         # allocation on device; tiered storage may admit it across a bounded
@@ -505,11 +564,12 @@ class MemoryPlanner:
             dtype_bytes=kv_dtype_bytes,
         )
         self.kv_prefill_provider.validate_shape(workspace_shape)
-        kv_attention_workspace = int(
-            self.kv_prefill_provider.estimate_workspace_shape(
-                workspace_shape
-            ).bytes
+        kv_attention_workspace = host_index(
+            self.kv_prefill_provider.estimate_workspace_shape(workspace_shape).bytes,
+            "attention workspace bytes",
         )
+        if kv_attention_workspace < 0:
+            raise ValueError("attention workspace bytes must be non-negative")
         kv_block_table_bytes = (
             self.batch_size * kv_pages_per_request * 4
             + (self.batch_size + 1) * 4 * 2

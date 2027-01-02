@@ -50,6 +50,17 @@ def fixture(*rows, heads=2, kv_heads=1, dim=4, lse=False, causal=True):
 
 
 class GatherAbsolutePositionsTest(unittest.TestCase):
+    def test_attention_metadata_does_not_coerce_scalars(self):
+        request = fixture((3, (1, 2), (0,)))
+        request.validate()
+        for field, value in (("page_size", 16.25), ("num_query_heads", 2.5),
+                             ("num_kv_heads", True), ("num_kv_heads", 0),
+                             ("head_dim", "4"), ("head_dim", 4.01),
+                             ("softmax_scale", True), ("softmax_scale", "0.5"),
+                             ("softmax_scale", float("nan")), ("softmax_scale", 0)):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                replace(request, **{field: value}).validate()
+
     def setUp(self):
         self.dispatch = PagedAttentionDispatcher(default_paged_registry(), "gather_sdpa_prefill")
         self.legacy = PagedAttentionDispatcher(default_paged_registry(),

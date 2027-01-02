@@ -53,7 +53,7 @@ def _run_rank(rank_id, init_file, results):
             dtype=torch.bfloat16, device="cpu", allow_reference=True,
         ) as manager:
             states = [manager.create_request(16, request_id=item) for item in (7, 9)]
-            cache = LocalLayerKVCache(RaggedBatchKVCache(manager, states), rank)
+            cache = LocalLayerKVCache(RaggedBatchKVCache.legacy(manager, states), rank)
             executor = Llama31DecodeExecutor(config, resident, kv_cache=cache, top_k=3)
             try:
                 with torch.inference_mode():
@@ -157,7 +157,7 @@ def _run_rank(rank_id, init_file, results):
                         raise AssertionError("PP admission retry or cancellation failed")
                     if rank_id == 0:
                         executor.kv_cache = LocalLayerKVCache(
-                            RaggedBatchKVCache(manager, cache.states[:1]), rank,
+                            RaggedBatchKVCache.legacy(manager, cache.states[:1]), rank,
                         )
                     try:
                         subset = run_two_rank_gloo_ragged_work_item(

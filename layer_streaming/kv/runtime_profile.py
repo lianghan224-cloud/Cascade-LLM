@@ -61,6 +61,8 @@ def build_runtime_profile(runtime):
             ),
             "provider_decision": runtime.dispatcher.last_decision,
             "provider_routing_summary": routing,
+            "provider_route_schema_version": routing["schema_version"],
+            "provider_legacy_fallback_count": routing["legacy_fallback_calls"],
             "provider_fallback_count": routing["fallback_calls"],
             "provider_reference_fallback_count": routing[
                 "reference_fallback_calls"
@@ -86,6 +88,13 @@ def build_runtime_profile(runtime):
             "prefetch_timeout_seconds": runtime.prefetch_timeout_seconds,
         }
     )
+    scope = getattr(runtime, "_tier_ragged_scope", None)
+    if runtime.selection.name == "quest_headmean_unbound" or (scope is not None and scope.is_sparse):
+        result["sparse_research_admission"] = {
+            "scope_bound": scope is not None and scope.is_sparse,
+            "public_execution_qualified": False,
+            "gpu_numerical_qualification": "NOT_RUN",
+        }
     if runtime.active_tier_enabled:
         result.update(runtime.active_tier.stats())
     return result

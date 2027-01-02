@@ -14,6 +14,9 @@ from .cache import ExpertCache, UnifiedResidentWeightBudget
 from .residency import ExpertKey, ExpertResidencyState
 
 
+_QUARANTINED_EXPERT_ENGINES = {}
+
+
 class ExpertDeviceArena:
     """Bounded cache allocation covered exactly by the unified budget."""
 
@@ -157,6 +160,9 @@ class ExpertTransferEngine:
         )
         self._tickets = {}
         self._closed = False
+        self._copy_quarantine = {}
+        self.payload_bytes = 0
+        self.payload_commands = 0
         self.h2d_bytes = 0
         self.h2d_submissions = 0
         self.host_stage_wait_ms = 0.0
@@ -184,9 +190,14 @@ class ExpertTransferEngine:
     def submit(self, key, unit):
         if self._closed:
             raise RuntimeError("ExpertTransferEngine is closed")
+        if getattr(self, "_copy_quarantine", {}):
+            raise RuntimeError("Expert transfer quarantined: drain and restart")
         key = key if isinstance(key, ExpertKey) else ExpertKey(*key)
         if key in self._tickets:
-            return self._tickets[key]
+            ticket = self._tickets[key]
+            if type(ticket) is not ExpertTransferTicket or ticket.unit is not unit:
+                raise RuntimeError("inflight expert has a different planned unit")
+            return ticket
         existing = self.cache.lookup(key, count=False)
         if existing is not None:
             return None
@@ -215,6 +226,8 @@ class ExpertTransferEngine:
         allocated = False
         inflight = False
         stage_lease = None
+        touched = False
+        payload = commands = 0
         try:
             target_arena.allocate(key, unit.transfer_bytes)
             allocated = True
@@ -240,13 +253,18 @@ class ExpertTransferEngine:
             with torch.cuda.device(self.device), torch.cuda.stream(self.copy_stream):
                 if timing is not None:
                     timing[0].record(self.copy_stream)
+                touched = True
                 if torch.is_tensor(source):
                     destination[: unit.transfer_bytes].copy_(source, non_blocking=True)
+                    payload = source.numel() * source.element_size()
+                    commands = 1
                 else:
                     for offset, value in source:
                         destination[offset : offset + value.numel()].copy_(
                             value, non_blocking=True
                         )
+                        payload += value.numel() * value.element_size()
+                        commands += 1
                 if timing is not None:
                     timing[1].record(self.copy_stream)
                 ready.record(self.copy_stream)
@@ -259,10 +277,21 @@ class ExpertTransferEngine:
             self._tickets[key] = ticket
             if timing is not None:
                 self._timing_pairs.append((unit.transfer_bytes, timing))
+            self.payload_bytes += payload
+            self.payload_commands += commands
             self.h2d_bytes += int(unit.transfer_bytes)
             self.h2d_submissions += 1
             return ticket
         except BaseException:
+            if touched:
+                try:
+                    self.copy_stream.synchronize()
+                except BaseException:
+                    # Source, staging slot and destination must stay pinned to this
+                    # failed owner. No old cache image is known to survive.
+                    _QUARANTINED_EXPERT_ENGINES[id(self)] = self
+                    self._copy_quarantine[key] = (source,destination,stage_lease,target_cache,target_arena)
+                    raise
             if stage_lease is not None:
                 self.runtime.pipeline.staging_queue.put(stage_lease)
             if inflight:
@@ -271,6 +300,10 @@ class ExpertTransferEngine:
                 target_arena.free(key)
             if key in target_cache.entries:
                 target_cache.rollback_reservation(key)
+            if touched:
+                # Even a synchronized partial copy can corrupt evicted weights.
+                # Evicted entries are honest misses now; never restore old bytes by metadata.
+                raise
             target_cache.entries = cache_entries
             target_cache.used_bytes = cache_used
             target_cache.clock = cache_clock
@@ -282,22 +315,24 @@ class ExpertTransferEngine:
 
     def activate(self, ticket):
         """Insert a stream dependency; never globally synchronize CUDA."""
+        if type(ticket) is not ExpertTransferTicket or self._tickets.get(ticket.key) is not ticket:
+            raise RuntimeError("stale or foreign expert transfer ticket")
         target_cache = self.temporary_cache if ticket.temporary else self.cache
         target_arena = self.temporary_arena if ticket.temporary else self.arena
         record = self.residency.require(ticket.key)
-        if record.state == ExpertResidencyState.H2D_INFLIGHT:
-            self.compute_stream.wait_event(ticket.ready_event)
-            self.residency.mark_ready(
-                ticket.key,
-                location=target_arena.bytes_view(ticket.key),
-                ready_event=ticket.ready_event,
-            )
-            target_cache.mark_ready(
-                ticket.key,
-                location=target_arena.bytes_view(ticket.key),
-                ready_event=ticket.ready_event,
-            )
-        self._tickets.pop(ticket.key, None)
+        if (record.state != ExpertResidencyState.H2D_INFLIGHT or record.ready_event is not ticket.ready_event
+                or target_cache.entries.get(ticket.key) is not ticket.cache_entry):
+            raise RuntimeError("expert ticket does not own current allocation and fence")
+        location=target_arena.bytes_view(ticket.key)
+        if (not torch.is_tensor(record.location) or not torch.is_tensor(location)
+                or location.device!=record.location.device or location.dtype!=record.location.dtype
+                or location.shape!=record.location.shape or not location.is_contiguous()
+                or location.data_ptr()!=record.location.data_ptr()):
+            raise RuntimeError("expert destination storage changed after copy")
+        self.compute_stream.wait_event(ticket.ready_event)
+        self.residency.mark_ready(ticket.key,location=location,ready_event=ticket.ready_event)
+        target_cache.mark_ready(ticket.key,location=location,ready_event=ticket.ready_event)
+        del self._tickets[ticket.key]
         return self.weight_views(ticket.key, ticket.unit, temporary=ticket.temporary)
 
     def weight_views(self, key, unit, temporary=False):
@@ -357,6 +392,9 @@ class ExpertTransferEngine:
         return {
             "expert_h2d_bytes": self.h2d_bytes,
             "expert_h2d_submissions": self.h2d_submissions,
+            "expert_submitted_payload_bytes": self.payload_bytes,
+            "expert_submitted_copy_commands": self.payload_commands,
+            "quarantined_partial_copies": len(self._copy_quarantine),
             "expert_h2d_time_ms": h2d_time_ms,
             "host_stage_wait_ms": self.host_stage_wait_ms,
             "inflight": len(self._tickets),
@@ -370,6 +408,17 @@ class ExpertTransferEngine:
     def close(self):
         if self._closed:
             return
+        if self._copy_quarantine:
+            self.copy_stream.synchronize()
+            for key, (_, _, lease, cache, arena) in tuple(self._copy_quarantine.items()):
+                # Quarantine recovery never reinstalls a victim's overwritten contents.
+                self.residency.rollback_inflight(key)
+                arena.free(key)
+                cache.rollback_reservation(key)
+                if lease is not None:
+                    self.runtime.pipeline.staging_queue.put(lease)
+                del self._copy_quarantine[key]
+            _QUARANTINED_EXPERT_ENGINES.pop(id(self), None)
         if self._tickets:
             raise RuntimeError("cannot close with inflight Expert transfers")
         if not self.residency.quiescent():
@@ -451,6 +500,11 @@ class ExpertScheduler:
             self.cache.residency.unpin(key)
 
     def _cancel_tickets(self, tickets):
+        tickets=tuple(tickets)
+        for ticket in tickets:
+            current=self.transfer_engine._tickets.get(ticket.key)
+            if current is not None and current is not ticket:
+                raise RuntimeError("stale or foreign expert cancel ticket")
         for ticket in tickets:
             engine = self.transfer_engine
             if ticket.key not in engine._tickets:

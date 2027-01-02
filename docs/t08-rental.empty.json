@@ -1,0 +1,28 @@
+{
+  "schema": "cascade.t08.rental.v1",
+  "mode": "pipeline",
+  "node": "",
+  "devices": [],
+  "ranks": [],
+  "seconds": null,
+  "plan_sha256": "",
+  "authorization": {
+    "target": "l40s",
+    "basis": "",
+    "uuids": [],
+    "evidence": "",
+    "evidence_sha256": "",
+    "allow_direct": false,
+    "unmanaged_host": false,
+    "starts_at": null,
+    "expires_at": null,
+    "host_memory_mib": null
+  },
+  "limits": {
+    "min_free_mib": 2048,
+    "min_start_free_mib": 43008,
+    "max_idle_used_mib": 512,
+    "idle_samples": 3,
+    "sample_interval_s": 2
+  }
+}

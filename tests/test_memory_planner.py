@@ -40,6 +40,127 @@ class MemoryPlannerTest(unittest.TestCase):
             **kwargs
         )
 
+    def test_dense_decode_reserves_expanded_kv_and_keeps_other_routes(self):
+        from dataclasses import replace
+        from layer_streaming.memory import dense_decode_workspace
+        from layer_streaming.kv_policy import KVDataType
+        from layer_streaming.attention.paged.reference import GatherSDPAPrefillBackend
+        from layer_streaming.attention.paged.dispatcher import PagedAttentionDispatcher, default_paged_registry
+        geometry = self.make_planner().geometry
+        policy = KVPolicy()
+        provider = GatherSDPAPrefillBackend()
+        name = provider.name
+        bound = dense_decode_workspace(geometry, policy, name, 33)
+        self.assertEqual(bound, provider.estimate_ragged_prefill_bound(
+            1, 33, 1, 1, geometry.num_attention_heads, geometry.num_key_value_heads, geometry.head_dim, 2))
+        self.assertGreater(bound, 33 * geometry.num_attention_heads * geometry.head_dim * 4)
+        for q in (1, 3, 4, 5, 17, 32, 33):
+            total = min(q, 32)
+            expected = provider.estimate_ragged_prefill_bound(
+                1, 33, total, total, geometry.num_attention_heads, geometry.num_key_value_heads,
+                geometry.head_dim, 2)
+            self.assertEqual(dense_decode_workspace(geometry, policy, name, 33, max_query=q), expected)
+            if q > 1:
+                self.assertGreater(expected, bound)
+        for invalid in (True, 0, -1, 2.0, 34):
+            with self.assertRaisesRegex(ValueError, "continuation"):
+                dense_decode_workspace(geometry, policy, name, 33, max_query=invalid)
+        for bad in (True, -1, 0, geometry.max_position_embeddings + 1):
+            with self.assertRaises(ValueError):
+                dense_decode_workspace(geometry, policy, name, bad)
+        for alternate in (replace(policy, dtype=KVDataType.FP16),
+                          replace(policy, experimental_dense_decode=True),
+                          replace(policy, attention_backend="native_flash_sdpa_decode")):
+            self.assertEqual(dense_decode_workspace(geometry, alternate, name, 33), 0)
+        self.assertEqual(dense_decode_workspace(geometry, policy, "reference_paged_exact", 33), 0)
+        registry = default_paged_registry(load_cuda=False)
+        from layer_streaming.kv.errors import KVUnsupportedError
+        with self.assertRaises(KVUnsupportedError):
+            PagedAttentionDispatcher(registry,"reference_paged_exact",prefill_provider_name=name,
+                                     dense_decode_bytes=bound)
+        for size in (False, -1, "0"):
+            with self.assertRaises(ValueError):
+                PagedAttentionDispatcher(registry,"reference_paged_exact",dense_decode_bytes=size)
+
+    def test_prompt_layout_uses_the_enrolled_owner_and_live_rows(self):
+        from dataclasses import replace
+        from layer_streaming.batch_schedule import WorkItemMeta
+        from layer_streaming.grouped_projection import prompt_fragment
+        item = WorkItemMeta("prefill", (9,), (0,), (17,), ((1, 0),))
+        shape = (1, 17, 97)
+        self.assertIsNone(prompt_fragment(item, (17,), shape, 31))
+        self.assertEqual(prompt_fragment(item, (25,), shape, 31), (25,))
+        tail = replace(item, starts=(17,), query_lengths=(1,))
+        self.assertEqual(prompt_fragment(tail, (18,), (1, 1, 97), 31), (18,))
+        self.assertIsNone(prompt_fragment(replace(tail, phase="decode"), None, (1, 1, 97), 31))
+        for bad in (None, (True,), (16,), (32,), [17], (17, 17)):
+            with self.assertRaises(ValueError):
+                prompt_fragment(item, bad, shape, 31)
+        for bad in (replace(item, phase="decode"), replace(item, starts=(-1,)),
+                    replace(item, starts=(2,)), replace(item, request_ids=(1, 2)),
+                    replace(item, request_ids=None), replace(item, generations=()),
+                    replace(item, generations=((1,),)), replace(item, starts=[0]),
+                    replace(item, request_ids=[9]), replace(item, query_lengths=[17]),
+                    replace(item, query_lengths=(16,))):
+            with self.assertRaises(ValueError):
+                prompt_fragment(bad, (17,), shape, 31)
+
+    def test_packed_suffix_retains_live_positions_and_admitted_scratch(self):
+        import torch
+        from layer_streaming.attention.paged.reference import (
+            _PackedSuffix, _pack_suffix_heads, GatherSDPAPrefillBackend, _gather_sdpa_workspace_breakdown,
+        )
+        for q, n, kv, g, d in ((1, 2, 1, 1, 8), (2, 33, 3, 4, 48), (15, 17, 2, 3, 80),
+                               (1, 193, 2, 8, 128), (63, 129, 4, 1, 64), (17, 521, 2, 2, 256)):
+            h = kv*g
+            v = torch.arange(kv*n*d).reshape(kv, n, d).bfloat16()
+            y = _pack_suffix_heads(list(v.split(7, dim=1)), g)
+            self.assertTrue(y[0].transpose(0, 1).is_contiguous())
+            self.assertTrue(torch.equal(y[0], v.repeat_interleave(g, dim=0)))
+            seen = []
+            def record(x, k, value, cq, ck, mq, mk, dropout, causal, debug, *, scale):
+                self.assertEqual((x.storage_offset(), x.stride()), (0, (h*d, d, 1)))
+                self.assertEqual(x.untyped_storage().nbytes(), x.numel()*x.element_size())
+                seen.append((tuple(x.shape), tuple(k.shape), cq.tolist(), ck.tolist(),
+                             mq, mk, dropout, causal, debug, scale))
+                return x.clone(), torch.zeros(1, h, mq)
+            plan = _PackedSuffix(q, n, h, d, record)
+            probe = y[:, :, -q:]
+            self.assertTrue(torch.equal(plan.apply(probe, y, y, 0.25), probe))
+            self.assertEqual(seen, [((q,h,d), (n,h,d), [0,q], [0,n], n,n,0.,True,False,0.25)])
+            b = _gather_sdpa_workspace_breakdown(batch_size=1, max_sequence_length=n,
+                max_query_length=q, total_query_tokens=q, num_query_heads=h, num_kv_heads=kv,
+                head_dim=d, dtype_bytes=2, explicit_mask=q>1, packed_tokens=q)
+            charge = plan.workspace(b)
+            self.assertEqual(charge["explicit_bytes"]-b["explicit_bytes"], 4*n*h+32+2*q*h*d)
+            self.assertLessEqual(charge["total_bytes"],
+                GatherSDPAPrefillBackend().estimate_ragged_prefill_bound(1,n,q,q,h,kv,d,2))
+
+    def test_terminal_bias_uses_absolute_positions_and_rejects_gaps(self):
+        import torch
+        from types import SimpleNamespace
+        from layer_streaming.attention.paged.reference import _continuation_bias
+        from layer_streaming.kv.errors import KVUnsupportedError
+        for n, q in ((2, 1), (7, 3), (16, 4), (17, 5), (31, 7)):
+            row = SimpleNamespace(query_length=q, visible_length=n, left=0, right=0, kv_pad=0,
+                                  sdpa_mask=q > 1, build_mask=q > 1, implicit_causal=False,
+                                  positions=tuple(range(n-q, n)))
+            bias = _continuation_bias(row, "prefill")
+            # The value is the key index, uniform scores yield half the last visible index.
+            x = torch.zeros(1, 1, q, 1)
+            values = torch.arange(n, dtype=x.dtype).reshape(1, 1, n, 1)
+            got = torch.nn.functional.scaled_dot_product_attention(
+                x, torch.zeros_like(values), values, attn_mask=bias)
+            torch.testing.assert_close(got.flatten(), torch.arange(n-q, n, dtype=x.dtype) / 2)
+            if q == 1:
+                self.assertIsNone(_continuation_bias(row, "decode"))
+            else:
+                with self.assertRaises(KVUnsupportedError):
+                    _continuation_bias(row, "decode")
+            row.positions = tuple(range(n-q-1, n-1))
+            with self.assertRaises(KVUnsupportedError):
+                _continuation_bias(row, "prefill")
+
     def test_kv_budget_rounds_to_blocks(self):
         planner = self.make_planner()
         estimate = planner.estimate()

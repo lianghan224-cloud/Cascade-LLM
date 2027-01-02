@@ -1,10 +1,31 @@
 """Storage-independent selected page views passed to dispatchers."""
 
 from dataclasses import dataclass
+import math
+from numbers import Integral, Real
 
 import torch
 
 from .errors import KVLifecycleError
+
+
+def require_integral(value, name):
+    """Never cast tensor metadata or silently truncate an extent."""
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise ValueError(name + " must be an integer")
+    return int(value)
+
+
+def positive_scale(value):
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError("softmax_scale must be a real number")
+    try:
+        scale = float(value)
+    except OverflowError as error:
+        raise ValueError("softmax_scale must be finite and positive") from error
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("softmax_scale must be finite and positive")
+    return scale
 
 
 @dataclass(frozen=True)
@@ -184,7 +205,7 @@ class DeviceSelectedPageView(SelectedPageView):
         )
         if any(item.shape != (count,) for item in fields):
             raise ValueError("device selected-page metadata must align")
-        if int(self.selection_count) != count:
+        if require_integral(self.selection_count, "selection_count") != count:
             raise ValueError("selection_count must match selected tensors")
         if len({item.device for item in fields + (self.flat_page_ids,)}) != 1:
             raise ValueError("device selected-page metadata must share a device")

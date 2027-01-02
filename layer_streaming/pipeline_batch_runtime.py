@@ -172,7 +172,7 @@ def serve_gloo_pp_batch_rank(transport, control_edge, forward_edge, return_edge,
                 if not control.cache.states:
                     raise ValueError("PP model work requires admitted requests")
                 cache = LocalLayerKVCache(
-                    RaggedBatchKVCache(kv_runtime, control.cache.states), rank,
+                    RaggedBatchKVCache.legacy(kv_runtime, control.cache.states), rank,
                 )
                 executor.kv_cache = cache
                 run_two_rank_gloo_ragged_work_item(

@@ -9,6 +9,7 @@ from importlib.metadata import version
 
 import torch
 
+from .attention.paged.flash2_physical import DIRECT_FA2_TARGET, TORCH_CUDA, VLLM
 from .attention.paged.flash2_bf16 import Flash2PagedBF16, flash2_kernel
 from .kv.api import RequestKVCacheV1
 from .llama31 import Llama31DecodeExecutor
@@ -62,8 +63,8 @@ class AlignedLlamaBF16(Llama31DecodeExecutor):
     max_context_tokens = 16384
 
     def __init__(self, config, resident, **kwargs):
-        if (version("vllm") != "0.10.1" or torch.__version__ not in {"2.7.1+cu128", "2.7.1+cu126"}
-                or torch.cuda.get_device_capability(resident.device) != (8, 6)):
+        if (version("vllm") != VLLM or torch.__version__ not in TORCH_CUDA
+                or not DIRECT_FA2_TARGET.matches(torch.cuda.get_device_capability(resident.device))):
             raise RuntimeError("unqualified CUDA operator environment for aligned_bf16")
         super().__init__(config, resident, **kwargs)
         cache = self.kv_cache

@@ -19,7 +19,14 @@ def route_deepseek_cpu(hidden, weight, config, correction_bias=None):
     selected_groups = _value(config, "topk_group", 1)
     method = _value(config, "topk_method", "greedy")
     scoring = _value(config, "scoring_func", "softmax")
-    if (hidden.ndim != 2 or weight.shape != (experts, hidden.shape[-1])
+    missing = object()
+    normalized = _value(config, "norm_topk_prob", missing)
+    if normalized is not missing and type(normalized) is not bool:
+        raise ValueError("norm_topk_prob must be a boolean")
+    if (hidden.ndim != 2 or type(groups) is not int or groups <= 0
+            or type(selected_groups) is not int or selected_groups <= 0
+            or hidden.shape[-1] != _value(config, "hidden_size", hidden.shape[-1])
+            or weight.shape != (experts, hidden.shape[-1])
             or top_k > experts or experts % groups or selected_groups > groups
             or top_k > selected_groups * (experts // groups)):
         raise ValueError("DeepSeek router shape or group capacity is invalid")
@@ -49,9 +56,11 @@ def route_deepseek_cpu(hidden, weight, config, correction_bias=None):
     indices = choice.topk(top_k, dim=-1, sorted=False).indices
     values = scores.gather(1, indices)
     if model_type == "deepseek_v3":
-        values = values / values.sum(dim=-1, keepdim=True).clamp_min(1e-20)
+        # Bias affects expert selection, never the actual reduction coefficients.
+        if normalized is not False:
+            values = values / (values.sum(dim=-1, keepdim=True) + 1e-20)
         values = values * float(_value(config, "routed_scaling_factor", 1.0))
-    elif top_k > 1 and _value(config, "norm_topk_prob", False):
+    elif top_k > 1 and normalized is True:
         values = values / values.sum(dim=-1, keepdim=True).clamp_min(1e-20)
     else:
         values = values * float(_value(config, "routed_scaling_factor", 1.0))

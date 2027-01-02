@@ -19,7 +19,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from layer_streaming import (  # noqa: E402
     GenerationSession,
-    Llama31DecodeExecutor,
     MemoryPlanner,
     SamplingConfig,
     WeightFormat,
@@ -36,7 +35,6 @@ from layer_streaming.engine import open_dense_streaming_resources  # noqa: E402
 from layer_streaming.timing import GenerationTiming, resource_config  # noqa: E402
 from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
-    resolve_execution_policy,
 )
 
 
@@ -719,6 +717,7 @@ def _allocate_runtime(
     sampling,
     prefetch_depth,
     profile_enabled,
+    *, backend_plan=None,
 ):
     """Allocate all long-lived resources with rollback on any failure."""
 
@@ -742,7 +741,8 @@ def _allocate_runtime(
         load_seconds = opened.timings_seconds["checkpoint_fill"]
         resident_load_seconds = opened.timings_seconds["resident_load"]
         executor_started = time.perf_counter()
-        executor = resources.enter_context(Llama31DecodeExecutor(
+        from layer_streaming.backend_plan import resolve_backend_plan
+        executor = resources.enter_context((backend_plan or resolve_backend_plan(config, "chat", device=device, width=1)).factory()(
             config,
             resident,
             vocab_runtime=vocab_runtime,
@@ -778,11 +778,19 @@ def _allocate_runtime(
 
 
 def initialize(args):
+    from layer_streaming.model_config import load_local_model_config
+    from layer_streaming.backend_plan import resolve_backend_plan
+    decision = resolve_backend_plan(args.checkpoint, "chat", width=1)
+    try:
+        decision.require()
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     validate_args(args)
     torch.set_num_threads(args.cpu_threads)
     torch.set_num_interop_threads(1)
     print("[1/4] Loading tokenizer and configuration...", flush=True)
-    config = AutoConfig.from_pretrained(args.checkpoint, local_files_only=True)
+    config = load_local_model_config(args.checkpoint)
+    decision = resolve_backend_plan(config, "chat", width=1).require()
     tokenizer = AutoTokenizer.from_pretrained(
         args.checkpoint,
         local_files_only=True,
@@ -790,7 +798,7 @@ def initialize(args):
     if not tokenizer.chat_template:
         raise SystemExit("checkpoint tokenizer has no chat template")
 
-    policy = resolve_execution_policy(
+    policy = decision.policy(
         config,
         granularity=args.granularity,
         weight_store=args.weight_store,
@@ -827,7 +835,7 @@ def initialize(args):
     print(preflight.format_text(), flush=True)
 
     sampling = sampling_from_args(args)
-    stop_token_ids = collect_stop_token_ids(config, tokenizer)
+    stop_token_ids = collect_stop_token_ids(config, tokenizer, checkpoint=args.checkpoint)
     profile_enabled = args.profile or args.run_report is not None
     c6_timing = GenerationTiming(resource_config(
         args.checkpoint, config, policy, device,
@@ -853,7 +861,7 @@ def initialize(args):
         device,
         sampling,
         prefetch_depth,
-        profile_enabled,
+        profile_enabled, backend_plan=decision,
     )
 
     generator = torch.Generator(device=device)

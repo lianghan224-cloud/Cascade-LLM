@@ -47,7 +47,8 @@ FROM builder AS runtime-builder
 ARG PROVIDER_BUNDLE=generic
 ARG IMAGE_TYPE=runtime
 ARG GIT_COMMIT=unverified
-RUN docker/scripts/install-provider-bundle.sh "${PROVIDER_BUNDLE}" \
+RUN python3 -I -c 'import re,sys; sys.exit(0 if re.fullmatch(r"[0-9a-f]{40}|unverified",sys.argv[1]) else "invalid git commit")' "${GIT_COMMIT}" \
+    && docker/scripts/install-provider-bundle.sh "${PROVIDER_BUNDLE}" \
     && "${CASCADE_VENV}/bin/python" docker/scripts/generate-image-manifest.py \
       --root /opt/cascade \
       --bundle "${PROVIDER_BUNDLE}" \
@@ -55,7 +56,7 @@ RUN docker/scripts/install-provider-bundle.sh "${PROVIDER_BUNDLE}" \
       --git-commit "${GIT_COMMIT}" \
     && find /opt/cascade/layer_streaming/providers \
       -path '*/_build/*.so' -type f -delete \
-    && docker/scripts/validate-image.sh build \
+    && CUDA_VISIBLE_DEVICES=-1 NVIDIA_VISIBLE_DEVICES=void docker/scripts/validate-image.sh build \
     && python3 -I /usr/local/libexec/cascade-source-integrity.py verify \
       --root /opt/cascade --strict runtime --stamp /usr/local/share/cascade/source-attestation.json
 
@@ -73,7 +74,9 @@ ARG CUDA_VERSION
 ARG PROVIDER_ABI
 ARG EXECUTION_PLAN_SCHEMA
 ARG RUN_REPORT_SCHEMA
+ARG GIT_COMMIT=unverified
 LABEL org.opencontainers.image.title="Cascade-LLM" \
+      org.opencontainers.image.revision="${GIT_COMMIT}" \
       org.opencontainers.image.version="${CASCADE_VERSION}" \
       io.cascade-llm.torch.version="${PYTORCH_VERSION}" \
       io.cascade-llm.cuda.version="${CUDA_VERSION}" \
@@ -112,7 +115,7 @@ COPY deployment/docker/entrypoint.sh /usr/local/bin/cascade-entrypoint
 COPY docker/healthcheck.sh /usr/local/bin/cascade-healthcheck
 RUN chmod 0555 /usr/local/bin/cascade-entrypoint \
     /usr/local/bin/cascade-healthcheck \
-    && chmod -R a-w /opt/cascade \
+    && chmod -R a+rX,a-w /opt/cascade \
     && chmod -R u+rwX /cache /results
 
 WORKDIR /opt/cascade

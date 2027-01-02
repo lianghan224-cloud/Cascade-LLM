@@ -6,6 +6,7 @@ from numbers import Integral
 from typing import Mapping, Optional, Tuple
 
 from .plan import Granularity, MIB, build_llama_plan
+from .model_contracts import LLAMA_DENSE
 from .specs import QuantizationSpec, WeightSpec, normalize_dtype
 
 
@@ -242,8 +243,10 @@ class ModelGeometry:
         for name in integer_fields:
             if int(getattr(self, name)) <= 0:
                 raise ValueError("{} must be positive".format(name))
+        from .model_registry import registered_family
+        family = registered_family(self.model_type)
         if (
-            self.model_type not in {"qwen3", "qwen3_moe"}
+            not (family and family.independent_attention_width)
             and self.hidden_size != self.num_attention_heads * self.head_dim
         ):
             raise ValueError(
@@ -374,6 +377,12 @@ class CheckpointValidationError(ValueError):
         super().__init__(result.format_errors())
 
 
+def _requires_dense_policy(adapter):
+    """Only the exact built-in identity convention is legacy-v1 compatible."""
+    decl=getattr(type(adapter),"dense_weight_bindings",None)
+    return decl is not None and decl is not LlamaModelAdapter.dense_weight_bindings
+
+
 class ModelAdapter:
     def build_geometry(self, config):
         raise NotImplementedError
@@ -385,7 +394,21 @@ class ModelAdapter:
         raise NotImplementedError
 
     def build_execution_plan(self, config, policy=None):
-        raise NotImplementedError
+        from .execution_plan import build_execution_plan
+        from .model_registry import resolve_model
+        declaration=getattr(self,"dense_weight_bindings",None)
+        if not callable(declaration):
+            raise NotImplementedError("adapter has no registered dense weight contract")
+        policy = policy or ExecutionPolicy.from_config(config)
+        geometry=self.build_geometry(config)
+        model=resolve_model(config)
+        layers=model.layers
+        if model.model_type!=geometry.model_type:
+            raise ValueError("adapter geometry disagrees with registered model identity")
+        specs=tuple(self.enumerate_weights(config,policy=policy))
+        return build_execution_plan(geometry,specs,policy,layers=layers,
+                                    bind_policy=_requires_dense_policy(self),
+                                    bindings=declaration(config,policy,geometry,specs,layers))
 
     def validate_checkpoint(self, index, config, policy=None):
         raise NotImplementedError
@@ -421,11 +444,20 @@ def _config_bool(config, name, default=False):
 class LlamaModelAdapter(ModelAdapter):
     """Adapter for standard Hugging Face Llama weight names."""
 
+    dense_math = LLAMA_DENSE
+
     def build_geometry(self, config):
         model_type = str(_config_value(config, "model_type", ""))
-        architectures = _config_value(config, "architectures", ()) or ()
-        if model_type != "llama" and not any("Llama" in item for item in architectures):
+        from .model_registry import resolve_model
+        try:
+            spec = resolve_model(config)
+        except ValueError as error:
+            raise ValueError("expected a Llama config, got {!r}".format(model_type)) from error
+        if spec.family.dense_math is not LLAMA_DENSE:
             raise ValueError("expected a Llama config, got {!r}".format(model_type))
+        config = LLAMA_DENSE.normalize(config)
+        if _config_bool(config, "attention_bias") or _config_bool(config, "mlp_bias"):
+            raise ValueError("unquantized Llama projections do not support attention_bias or mlp_bias")
         hidden = _required_int(config, "hidden_size")
         attention_heads = _required_int(config, "num_attention_heads")
         kv_heads = _required_int(config, "num_key_value_heads", default=attention_heads)
@@ -445,7 +477,7 @@ class LlamaModelAdapter(ModelAdapter):
         )
         return ModelGeometry(
             model_id=str(model_id),
-            model_type="llama",
+            model_type=spec.model_type,
             hidden_size=hidden,
             intermediate_size=_required_int(config, "intermediate_size"),
             num_hidden_layers=_required_int(config, "num_hidden_layers"),
@@ -456,42 +488,37 @@ class LlamaModelAdapter(ModelAdapter):
             max_position_embeddings=_required_int(
                 config, "max_position_embeddings"
             ),
-            rms_norm_eps=float(_config_value(config, "rms_norm_eps", 1e-5)),
+            rms_norm_eps=float(_config_value(config, "rms_norm_eps")),
             rope_theta=float(_config_value(config, "rope_theta", 10000.0)),
             rope_scaling=_config_value(config, "rope_scaling"),
             tie_word_embeddings=_config_bool(config, "tie_word_embeddings"),
             hidden_act=str(_config_value(config, "hidden_act", "silu")),
         )
 
-    def declare_phased_batch_model(self, config):
-        """Retain the existing Llama service qualification, outside generic provisioning."""
-        from .batch_service_plan import BatchServiceModel, DenseBatchNumerics
+    def declare_research_batch_model(self, config, *, cpu_pipeline=False):
+        """Unqualified semantic binding, never the production qualification."""
+        from .batch_service_plan import DenseBatchNumerics, research_dense_facts
         from .llama31 import Llama31DecodeExecutor
-
-        if (_config_value(config, "model_type") != "llama"
-                or (_config_value(config, "hidden_size"), _config_value(config, "intermediate_size"),
-                    _config_value(config, "num_hidden_layers"), _config_value(config, "num_attention_heads"),
-                    _config_value(config, "num_key_value_heads"), _config_value(config, "vocab_size"))
-                != (4096, 14336, 32, 32, 8, 128256)
-                or _config_value(config, "head_dim", 128) != 128
-                or _config_value(config, "hidden_act") != "silu"
-                or _config_value(config, "pretraining_tp", 1) != 1
-                or _config_value(config, "attention_bias", False) or _config_value(config, "mlp_bias", False)
-                or _config_value(config, "quantization_config") is not None
-                or not isinstance(_config_value(config, "rope_scaling"), dict)
-                or _config_value(config, "rope_scaling").get("rope_type") != "llama3"):
-            raise ValueError("Native B2/B4 requires the unquantized Llama 3.1 8B BF16 geometry")
-        import torch
-
-        if _config_value(config, "torch_dtype") != torch.bfloat16 or _config_value(config, "tie_word_embeddings"):
-            raise ValueError("Native B2/B4 requires untied BF16 model weights")
         geometry = self.build_geometry(config)
-        return BatchServiceModel(
-            (geometry.num_attention_heads, geometry.num_key_value_heads, geometry.head_dim), "bf16",
-            decode_providers=("native_flash_sdpa_decode_b2", "native_flash_sdpa_decode_b4_short",
-                              "native_flash_sdpa_decode_b2_2k", "native_flash_sdpa_decode_b2_2k_serial_attention"),
-            dense_numerics=DenseBatchNumerics(Llama31DecodeExecutor, stream_lm_head=False),
-        )
+        rope = _config_value(config, "rope_scaling")
+        if rope is not None and (not isinstance(rope, dict) or rope.get("rope_type") != "llama3"):
+            raise ValueError("research Llama requires implemented default or Llama3 RoPE")
+        if rope is not None:
+            from math import isfinite
+            for key in ("factor", "low_freq_factor", "high_freq_factor"):
+                value = rope.get(key)
+                if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                    raise ValueError("invalid Llama3 RoPE " + key)
+            if (rope["factor"] < 1 or rope["high_freq_factor"] <= rope["low_freq_factor"]
+                    or type(rope.get("original_max_position_embeddings")) is not int
+                    or rope["original_max_position_embeddings"] < 1):
+                raise ValueError("invalid Llama3 RoPE scaling range")
+        return research_dense_facts(config, geometry, DenseBatchNumerics(Llama31DecodeExecutor, False),
+                                    qk_norm="none", cpu_pipeline=cpu_pipeline)
+
+    def declare_phased_batch_model(self, config):
+        from .legacy_batch_recipes import llama_legacy_recipe
+        return llama_legacy_recipe(self, config)
 
     def validate_phased_batch_executor(self, config, executor, *, device, kv_runtime):
         from .llama31 import Llama31DecodeExecutor
@@ -539,54 +566,11 @@ class LlamaModelAdapter(ModelAdapter):
                     compute_dtype=policy.lm_head_dtype,
                 )
             )
-        projection_shapes = (
-            (
-                "self_attn",
-                "q_proj",
-                "attention_q",
-                (geometry.num_attention_heads * geometry.head_dim, geometry.hidden_size),
-            ),
-            (
-                "self_attn",
-                "k_proj",
-                "attention_k",
-                (geometry.kv_width, geometry.hidden_size),
-            ),
-            (
-                "self_attn",
-                "v_proj",
-                "attention_v",
-                (geometry.kv_width, geometry.hidden_size),
-            ),
-            (
-                "self_attn",
-                "o_proj",
-                "attention_o",
-                (geometry.hidden_size, geometry.num_attention_heads * geometry.head_dim),
-            ),
-            (
-                "mlp",
-                "gate_proj",
-                "mlp_gate",
-                (geometry.intermediate_size, geometry.hidden_size),
-            ),
-            (
-                "mlp",
-                "up_proj",
-                "mlp_up",
-                (geometry.intermediate_size, geometry.hidden_size),
-            ),
-            (
-                "mlp",
-                "down_proj",
-                "mlp_down",
-                (geometry.hidden_size, geometry.intermediate_size),
-            ),
-        )
+        from .dense_weight_layout import projection_slots
         for layer in range(geometry.num_hidden_layers):
             prefix = "model.layers.{}".format(layer)
-            for block, operation, role, shape in projection_shapes:
-                key = "{}.{}.{}.weight".format(prefix, block, operation)
+            for target, role, _, shape in projection_slots(geometry):
+                key = prefix + "." + target
                 if quantization is None:
                     specs.append(
                         WeightSpec.dense(
@@ -701,13 +685,10 @@ class LlamaModelAdapter(ModelAdapter):
             vocab_chunk_bytes=policy.vocab_chunk_bytes,
         )
 
-    def build_execution_plan(self, config, policy=None):
-        from .execution_plan import build_execution_plan
-
-        policy = policy or ExecutionPolicy.from_config(config)
-        geometry = self.build_geometry(config)
-        specs = self.enumerate_weights(config, policy=policy)
-        return build_execution_plan(geometry, specs, policy)
+    def dense_weight_bindings(self,config,policy,geometry,specs,layers):
+        """Llama/Qwen Dense share the standard HF physical names; extensions can override this declaration."""
+        from .dense_weight_layout import conventional_bindings
+        return conventional_bindings(geometry,specs,layers)
 
     def build_transfer_units(self, geometry, policy):
         if policy.weight_format == WeightFormat.BF16:
@@ -756,7 +737,7 @@ class LlamaModelAdapter(ModelAdapter):
 
 
 def validate_safetensors_checkpoint(checkpoint, expected_specs):
-    """Validate all key/shape/dtype metadata without allocating tensor data."""
+    """Validate metadata and compare any duplicate tie using bounded reads."""
     from .checkpoint import CheckpointManifest
 
     aliases = {
@@ -784,64 +765,19 @@ def validate_safetensors_checkpoint(checkpoint, expected_specs):
     )
 
 
-_MODEL_ADAPTER_FACTORIES = {}
-
-
-def register_model_adapter(model_type, factory, replace=False):
-    """Register an adapter factory without changing the ModelAdapter contract."""
-
-    name = str(model_type).strip().lower()
-    if not name:
-        raise ValueError("model_type must be non-empty")
-    if not callable(factory):
-        raise TypeError("adapter factory must be callable")
-    if name in _MODEL_ADAPTER_FACTORIES and not replace:
-        raise ValueError("model adapter {} is already registered".format(name))
-    _MODEL_ADAPTER_FACTORIES[name] = factory
+def register_model_adapter(model_type, factory, replace=False, *, architectures=(), origin=None,
+                           layer_semantics=None, independent_attention_width=False):
+    """Public v1 entry point. Collision is never a silent registration."""
+    from .model_registry import register_many
+    register_many((model_type,), factory, origin, architectures=architectures,
+                  layer_semantics=layer_semantics, independent_attention_width=independent_attention_width)
 
 
 def unregister_model_adapter(model_type):
-    return _MODEL_ADAPTER_FACTORIES.pop(str(model_type).strip().lower(), None)
+    from .model_registry import unregister
+    return unregister(model_type)
 
 
 def adapter_for_config(config):
-    model_type = str(_config_value(config, "model_type", ""))
-    from .advanced_preflight import advanced_model_requirements
-
-    requirements = advanced_model_requirements(config)
-    if requirements is not None:
-        raise ValueError(
-            "{} runtime is not supported; requires {}".format(
-                model_type, ", ".join(requirements)
-            )
-        )
-    architectures = _config_value(config, "architectures", ()) or ()
-    factory = _MODEL_ADAPTER_FACTORIES.get(model_type.lower())
-    if factory is not None:
-        adapter = factory()
-        if not isinstance(adapter, ModelAdapter):
-            raise TypeError(
-                "adapter factory for {} did not return ModelAdapter".format(
-                    model_type
-                )
-            )
-        return adapter
-    if model_type == "llama" or any("Llama" in item for item in architectures):
-        return LlamaModelAdapter()
-    if model_type == "olmoe" or any("Olmoe" in item for item in architectures):
-        from .moe.adapters import OlmoeModelAdapter
-
-        return OlmoeModelAdapter()
-    if model_type == "mixtral" or any("Mixtral" in item for item in architectures):
-        from .moe.adapters import MixtralModelAdapter
-
-        return MixtralModelAdapter()
-    if model_type == "qwen3_moe" or any("Qwen3Moe" in item for item in architectures):
-        from .moe.adapters import Qwen3MoeModelAdapter
-
-        return Qwen3MoeModelAdapter()
-    if model_type == "qwen3":
-        from .qwen3 import Qwen3ModelAdapter
-
-        return Qwen3ModelAdapter()
-    raise ValueError("no ModelAdapter is registered for {!r}".format(model_type))
+    from .model_registry import resolve_model
+    return resolve_model(config).adapter()

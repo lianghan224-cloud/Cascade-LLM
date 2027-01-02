@@ -1,0 +1,959 @@
+{
+  "olmoe-layer0-attention-capture.safetensors": {
+    "bytes": 377824,
+    "sha256": "f647f484dcc57f1dae92924b810275aa5a8f4eecb126fd2ade1169dd8013bb36",
+    "keys": {
+      "candidate/decode_0/assignment_expert_ids": [
+        "I64",
+        [
+          8
+        ]
+      ],
+      "candidate/decode_0/assignment_routing_slots": [
+        "I64",
+        [
+          8
+        ]
+      ],
+      "candidate/decode_0/assignment_token_ids": [
+        "I64",
+        [
+          8
+        ]
+      ],
+      "candidate/decode_0/expert_ids": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ],
+      "candidate/prefill/assignment_expert_ids": [
+        "I64",
+        [
+          8
+        ]
+      ],
+      "candidate/prefill/assignment_routing_slots": [
+        "I64",
+        [
+          8
+        ]
+      ],
+      "candidate/prefill/assignment_token_ids": [
+        "I64",
+        [
+          8
+        ]
+      ],
+      "candidate/prefill/expert_ids": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ],
+      "reference/decode_0/expert_ids": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ],
+      "reference/prefill/expert_ids": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ],
+      "candidate/decode_0/aggregate": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/aggregate_flat": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/assignment_outputs": [
+        "BF16",
+        [
+          8,
+          2048
+        ]
+      ],
+      "candidate/decode_0/assignment_weights": [
+        "BF16",
+        [
+          8
+        ]
+      ],
+      "candidate/decode_0/attention": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/attention_hidden": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/expert_14": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/expert_17": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/expert_24": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/expert_29": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/expert_39": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/expert_6": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/expert_63": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/expert_8": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/input": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/post_attention_norm": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/router_logits": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ],
+      "candidate/decode_0/routing_weights": [
+        "BF16",
+        [
+          1,
+          8
+        ]
+      ],
+      "candidate/decode_0/self_attn_input": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "candidate/decode_0/weighted_outputs": [
+        "BF16",
+        [
+          8,
+          2048
+        ]
+      ],
+      "candidate/prefill/aggregate": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/aggregate_flat": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/assignment_outputs": [
+        "BF16",
+        [
+          8,
+          2048
+        ]
+      ],
+      "candidate/prefill/assignment_weights": [
+        "BF16",
+        [
+          8
+        ]
+      ],
+      "candidate/prefill/attention": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/attention_hidden": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/expert_17": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/expert_20": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/expert_21": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/expert_22": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/expert_24": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/expert_29": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/expert_57": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/expert_61": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/input": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/post_attention_norm": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/router_logits": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ],
+      "candidate/prefill/routing_weights": [
+        "BF16",
+        [
+          1,
+          8
+        ]
+      ],
+      "candidate/prefill/self_attn_input": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "candidate/prefill/weighted_outputs": [
+        "BF16",
+        [
+          8,
+          2048
+        ]
+      ],
+      "reference/decode_0/aggregate": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/attention": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/attention_hidden": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/expert_14": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/expert_17": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/expert_24": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/expert_29": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/expert_39": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/expert_6": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/expert_63": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/expert_8": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/input": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/post_attention_norm": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/decode_0/router_logits": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ],
+      "reference/decode_0/routing_weights": [
+        "BF16",
+        [
+          1,
+          8
+        ]
+      ],
+      "reference/decode_0/self_attn_input": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/aggregate": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/attention": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/attention_hidden": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/expert_17": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/expert_20": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/expert_21": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/expert_22": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/expert_24": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/expert_29": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/expert_57": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/expert_61": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/input": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/post_attention_norm": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/prefill/router_logits": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ],
+      "reference/prefill/routing_weights": [
+        "BF16",
+        [
+          1,
+          8
+        ]
+      ],
+      "reference/prefill/self_attn_input": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ]
+    }
+  },
+  "olmoe-layer0-capture.safetensors": {
+    "bytes": 155032,
+    "sha256": "c3da2f11c17db20250836b15b8edd763df7ad7704fb4ccf7762250193a53e114",
+    "keys": {
+      "candidate/assignment_expert_ids": [
+        "I64",
+        [
+          8
+        ]
+      ],
+      "candidate/assignment_routing_slots": [
+        "I64",
+        [
+          8
+        ]
+      ],
+      "candidate/assignment_token_ids": [
+        "I64",
+        [
+          8
+        ]
+      ],
+      "candidate/expert_ids": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ],
+      "reference/expert_ids": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ],
+      "candidate/aggregate": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "candidate/aggregate_flat": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/assignment_outputs": [
+        "BF16",
+        [
+          8,
+          2048
+        ]
+      ],
+      "candidate/assignment_weights": [
+        "BF16",
+        [
+          8
+        ]
+      ],
+      "candidate/expert_17": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/expert_20": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/expert_21": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/expert_22": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/expert_24": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/expert_29": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/expert_57": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/expert_61": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/input": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "candidate/router_logits": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ],
+      "candidate/routing_weights": [
+        "BF16",
+        [
+          1,
+          8
+        ]
+      ],
+      "candidate/weighted_outputs": [
+        "BF16",
+        [
+          8,
+          2048
+        ]
+      ],
+      "reference/aggregate": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "reference/expert_17": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/expert_20": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/expert_21": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/expert_22": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/expert_24": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/expert_29": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/expert_57": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/expert_61": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/input": [
+        "BF16",
+        [
+          1,
+          2048
+        ]
+      ],
+      "reference/router_logits": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ],
+      "reference/routing_weights": [
+        "BF16",
+        [
+          1,
+          8
+        ]
+      ]
+    }
+  },
+  "olmoe-layer3-hf-capture.safetensors": {
+    "bytes": 218896,
+    "sha256": "a79ce68b86acbca5105b79c9e4d99a047ee3ba4645d6f704551b0c96ecfab6c3",
+    "keys": {
+      "decode_0/layer_2/expert_ids": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ],
+      "prefill/layer_2/expert_ids": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ],
+      "decode_0/full_logits": [
+        "BF16",
+        [
+          1,
+          1,
+          50304
+        ]
+      ],
+      "decode_0/layer_2/input": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "decode_0/layer_2/router_logits": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ],
+      "decode_0/layer_3/input": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "prefill/full_logits": [
+        "BF16",
+        [
+          1,
+          1,
+          50304
+        ]
+      ],
+      "prefill/layer_2/input": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ],
+      "prefill/layer_2/router_logits": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ],
+      "prefill/layer_3/input": [
+        "BF16",
+        [
+          1,
+          1,
+          2048
+        ]
+      ]
+    }
+  },
+  "olmoe-attention-patching-final-tensors/original__decode_0__layer_2__router_logits.safetensors": {
+    "bytes": 200,
+    "sha256": "f0b7adba252670216141260b5a4ba31e08a9272b840cf576b903abfb08a487bd",
+    "keys": {
+      "value": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ]
+    }
+  },
+  "olmoe-attention-patching-final-tensors/original__decode_0__layer_2__expert_ids.safetensors": {
+    "bytes": 136,
+    "sha256": "d6eddc7fbdd245ea20c35b2fa9cc198eb3b4902fc640f1bd6ac70f16cea2b986",
+    "keys": {
+      "value": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ]
+    }
+  },
+  "olmoe-attention-patching-final-tensors/patched__decode_0__layer_2__router_logits.safetensors": {
+    "bytes": 200,
+    "sha256": "a7d40522e0568347f0d84842b64e3c264f820ffde73560b627ee70f20e7f72a1",
+    "keys": {
+      "value": [
+        "BF16",
+        [
+          1,
+          64
+        ]
+      ]
+    }
+  },
+  "olmoe-attention-patching-final-tensors/patched__decode_0__layer_2__expert_ids.safetensors": {
+    "bytes": 136,
+    "sha256": "47785991439c6ff54545cf19e5c0698aa3b7093a3afc611dbbc6529e15c25d4f",
+    "keys": {
+      "value": [
+        "I64",
+        [
+          1,
+          8
+        ]
+      ]
+    }
+  }
+}

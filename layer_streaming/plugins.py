@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 from importlib import metadata
 from typing import Protocol, Tuple, runtime_checkable
 
-from .adapter import register_model_adapter
+from .model_registry import register_many
 from .backends import register_linear_backend
 from .hardware.capability import ProviderCapability
 from .hardware.registry import register_provider_capability
@@ -96,8 +96,14 @@ def _load_adapter(entry_point):
     creator = getattr(plugin, "create_adapter", None)
     if not model_types or not callable(creator):
         raise TypeError("adapter plugin must expose model_types/create_adapter")
-    for model_type in model_types:
-        register_model_adapter(model_type, creator, replace=True)
+    from .plugin_builtins import is_core_model_adapter_plugin
+    if not is_core_model_adapter_plugin(plugin):
+        register_many(model_types, creator, "{}:{}".format(
+            _distribution_name(entry_point), entry_point.name),
+            architectures=getattr(plugin,"architectures",()),
+            layer_semantics=getattr(plugin, "layer_semantics", None),
+            independent_attention_width=getattr(plugin, "independent_attention_width", False))
+    # The packaged exact built-in factory is already registered by core.
     return str(getattr(plugin, "name", entry_point.name))
 
 
@@ -163,8 +169,7 @@ def discover_plugins(strict=False):
         from .plugin_builtins import create_llama_adapter_plugin
 
         plugin = create_llama_adapter_plugin()
-        for model_type in plugin.model_types:
-            register_model_adapter(model_type, plugin.create_adapter, replace=True)
+        # The built-in Llama adapter is registered before discovering extensions.
         records.append(
             PluginLoadRecord(
                 group=MODEL_ADAPTER_ENTRY_POINT,

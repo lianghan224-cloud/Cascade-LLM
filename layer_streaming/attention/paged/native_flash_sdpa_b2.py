@@ -1,6 +1,6 @@
 """Experimental short Native decode: planned singleton or packed BF16 B2."""
 from dataclasses import replace
-from functools import lru_cache, partial
+from functools import partial
 
 import torch
 
@@ -15,31 +15,9 @@ from .native_flash_sdpa_b2_pack import (
 )
 
 NAME = "native_flash_sdpa_decode_b2"
-VARLEN_OP = "aten::_flash_attention_forward"
-VARLEN_SCHEMA = (
-    VARLEN_OP + "(Tensor query, Tensor key, Tensor value, Tensor? cum_seq_q, "
-    "Tensor? cum_seq_k, SymInt max_q, SymInt max_k, float dropout_p, "
-    "bool is_causal, bool return_debug_mask, *, float? scale=None, "
-    "SymInt? window_size_left=None, SymInt? window_size_right=None, "
-    "Tensor? seqused_k=None, Tensor? alibi_slopes=None) -> "
-    "(Tensor output, Tensor softmax_logsumexp, Tensor philox_seed, "
-    "Tensor philox_offset, Tensor debug_attn_mask)"
-)
+from .native_varlen_abi import VARLEN_OP, VARLEN_SCHEMA, native_varlen_flash_op
+
 _SINGLE = NativeFlashSDPADecodeBackend()
-
-
-@lru_cache(maxsize=1)
-def native_varlen_flash_op():
-    _SINGLE._check(torch.__version__ == "2.4.1+cu121" and torch.version.cuda == "12.1",
-                   "requires pinned PyTorch 2.4.1+cu121 native Flash varlen ABI")
-    try:
-        op = torch.ops.aten._flash_attention_forward.default
-        available = torch._C._dispatch_has_kernel_for_dispatch_key(VARLEN_OP, "CUDA")
-        schema = str(op._schema)
-    except (AttributeError, RuntimeError) as error:
-        raise RuntimeError("pinned Native Flash varlen CUDA operator is unavailable") from error
-    _SINGLE._check(available and schema == VARLEN_SCHEMA, "missing CUDA varlen op/schema")
-    return op
 
 
 class NativeFlashSDPAB2DecodeBackend(NativeFlashSDPADecodeBackend):
@@ -56,11 +34,9 @@ class NativeFlashSDPAB2DecodeBackend(NativeFlashSDPADecodeBackend):
 
     def validate_profile(self, policy, prefill, device, geometry, allow_reference=False):
         self._check(policy.attention_backend == self.name, "wrong opt-in provider")
-        validate_native_flash_profile(
-            replace(policy, attention_backend=NATIVE_FLASH_SDPA_DECODE),
-            prefill, device, geometry, allow_reference,
-            expected_geometry=self.geometry, check=self._check,
-        )
+        self._bound_target()
+        self.singleton.validate_profile(replace(policy, attention_backend=self.singleton.name),
+                                        prefill, device, geometry, allow_reference)
         return native_varlen_flash_op()
 
     def admit_append(self, requests, query_lengths):
@@ -98,11 +74,12 @@ class NativeFlashSDPAB2DecodeBackend(NativeFlashSDPADecodeBackend):
                     and query.shape == (2, self.geometry[0], self.geometry[2]), "B2 accepts causal Decode only")
 
     def validate_profile_request(self, request, architecture=None):
+        self._bound_target()
         self._check(type(request) is PagedAttentionInput, "requires exact Host PagedAttentionInput")
         if request.batch_view.batch_size == 1:
             return self.singleton.validate_profile_request(request, architecture)
         self._b2_batch(request.batch_view)
-        self._check(architecture in (None, "sm86")
+        self._check(architecture in (None, self._bound_target().sm)
                     and (request.num_query_heads, request.num_kv_heads, request.head_dim,
                          request.page_size) == (*self.geometry, PAGE),
                     "unsupported architecture or geometry")
@@ -115,8 +92,7 @@ class NativeFlashSDPAB2DecodeBackend(NativeFlashSDPADecodeBackend):
         """Validate and freeze metadata inside the existing ownership pin scope."""
         self.validate_profile_request(request)
         self.admit_stream(request.query.device)
-        self._check(torch.cuda.get_device_capability(request.query.device) == (8, 6),
-                    "requires SM86")
+        self._check_execution_device(request.query.device)
         if request.batch_view.batch_size == 1:
             self._check(2 <= request.batch_view.host_sequence_lengths[0] <= MAX_VISIBLE,
                         "singleton Decode needs a cached prefix")
@@ -181,6 +157,7 @@ class NativeFlashSDPAMHASerialRowsBackend(NativeFlashSDPAB2DecodeBackend):
 
     def validate_profile(self, policy, prefill, device, geometry, allow_reference=False):
         self._check(policy.attention_backend == self.name, "wrong opt-in provider")
+        self._bound_target()
         return self.singleton.validate_profile(
             replace(policy, attention_backend=self.singleton.name), prefill, device, geometry, allow_reference)
 

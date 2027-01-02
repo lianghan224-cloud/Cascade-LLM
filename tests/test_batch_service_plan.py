@@ -194,8 +194,12 @@ class ConstructionTest(unittest.TestCase):
                 model.bind(kv, executor, runtime)
         self.registry.register(replace(bundle, attention_backend=NativeFlashSDPAB2_2KSerialAttentionBackend()),
                                replace=True)
-        with self.assertRaisesRegex(ValueError, "changed after construction"):
+        # The sealed native dispatcher rejects the changed physical Decode
+        # provider before the outer service would report its own drift error.
+        from layer_streaming.kv.errors import KVUnsupportedError
+        with self.assertRaisesRegex(KVUnsupportedError, "bound Decode provider does not match native profile"):
             model.bind(kv, executor, runtime)
+        self.assertEqual(len(kv.request_table), 0)
         self.assertEqual(kv.page_pool.allocated_pages, 0)
 
 

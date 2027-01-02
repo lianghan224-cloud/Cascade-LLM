@@ -14,4 +14,4 @@ CASCADE_VENV="${CASCADE_VENV:-/opt/cascade/venv}"
 
 rm -rf -- \
   "${CASCADE_HOME}/build" \
-  "${CASCADE_HOME}/cascade_llm.egg-info"
+  "${CASCADE_HOME}/cascade_llm_runtime.egg-info"

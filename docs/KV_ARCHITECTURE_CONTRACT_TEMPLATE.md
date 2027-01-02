@@ -1,6 +1,6 @@
 # KV 架构契约模板
 
-> 本模板用于 Codex 根据真实仓库代码生成 `docs/KV_ARCHITECTURE_CONTRACT.md`。完整要求位于 `KV_REMEDIATION_MASTER_PLAN.md` 第 6 节。
+> 本模板用于记录真实仓库中的 KV 架构。填写前请核对[现行契约](KV_ARCHITECTURE_CONTRACT.md)。
 
 ## 1. 真实类型映射
 

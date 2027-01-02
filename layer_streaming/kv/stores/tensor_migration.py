@@ -9,6 +9,7 @@ import torch
 
 from ..errors import KVLifecycleError
 from ..fence import KVOperationFence
+from ..types import host_index
 
 
 @dataclass(frozen=True)
@@ -81,13 +82,17 @@ class PinnedCPUTensorMigration:
     def register_gpu_authority(
         self, logical_block_id, layer, page_handle, valid_tokens, data_epoch
     ):
+        layer = host_index(layer, "layer")
+        valid_tokens = host_index(valid_tokens, "valid_tokens")
+        if not 0 <= layer < self.gpu_store.layer_count:
+            raise ValueError("layer is outside the GPU store")
         key = TensorLayerPageKey(
-            self._logical_key(logical_block_id), int(layer), int(data_epoch)
+            self._logical_key(logical_block_id), layer, host_index(data_epoch, "data_epoch")
         )
         descriptor = self.page_pool.descriptor(page_handle)
         if descriptor.data_version != key.data_epoch:
             raise KVLifecycleError("GPU page/data epoch mismatch")
-        if int(valid_tokens) < 0 or int(valid_tokens) > self.gpu_store.page_size:
+        if not 0 <= valid_tokens <= min(self.gpu_store.page_size, descriptor.valid_tokens):
             raise ValueError("valid_tokens is outside the layer page")
         with self._lock:
             self._check_open()

@@ -1,6 +1,8 @@
 """MoE model adapters and additive execution-plan sidecars."""
 
-from dataclasses import dataclass
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Mapping
 
 from ..adapter import (
@@ -47,11 +49,48 @@ class MoEExecutionSidecar:
     q_norm_names_by_layer: Mapping[int, str]
     k_norm_names_by_layer: Mapping[int, str]
 
+    _expert_index: Mapping = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        # Plans can contain >6,000 experts. Scheduling a selected expert must
+        # not scan those units, especially inside each sparse compute wave.
+        by_id = {unit.unit_id: unit for unit in self.execution_plan.units}
+        if len(by_id) != len(self.execution_plan.units):
+            raise ValueError("duplicate unit ID in MoE execution plan")
+        expected_layers = set(range(self.execution_plan.geometry.num_hidden_layers))
+        expected_experts = set(range(self.moe_config.num_experts))
+        if set(self.expert_unit_ids_by_layer) != expected_layers:
+            raise ValueError("incomplete expert layer mapping")
+        records = self.weight_objects.iter_experts()
+        catalog = {(r.key.layer_id, r.key.expert_id): r for r in records}
+        if len(catalog) != len(records) or len(catalog) != len(expected_layers)*len(expected_experts):
+            raise ValueError("incomplete or ambiguous expert catalog")
+        index, used, frozen = {}, set(), {}
+        for layer, entries in self.expert_unit_ids_by_layer.items():
+            if set(entries) != expected_experts:
+                raise ValueError("incomplete expert mapping")
+            frozen[layer] = MappingProxyType(dict(entries))
+            for expert, unit_id in entries.items():
+                unit = by_id.get(unit_id)
+                record = catalog.get((layer, expert))
+                if (unit is None or unit.operation != "expert" or unit.layer_id != layer
+                        or unit_id in used or record is None):
+                    raise ValueError("invalid or aliased expert unit")
+                physical = tuple((t.weight_name, t.storage_region, t.host_offset, t.storage_bytes)
+                                 for t in unit.tensors)
+                sources = tuple((s.tensor_name, s.storage_region, s.host_offset, s.nbytes)
+                                for s in record.sources)
+                if physical != sources:
+                    raise ValueError("expert unit contents disagree with semantic catalog")
+                index[layer, expert] = unit
+                used.add(unit_id)
+        if used != {u.unit_id for u in self.execution_plan.units if u.operation == "expert"}:
+            raise ValueError("unmapped expert units")
+        object.__setattr__(self, "expert_unit_ids_by_layer", MappingProxyType(frozen))
+        object.__setattr__(self, "_expert_index", MappingProxyType(index))
+
     def expert_unit(self, layer_id, expert_id):
-        unit_id = self.expert_unit_ids_by_layer[int(layer_id)][int(expert_id)]
-        return next(
-            item for item in self.execution_plan.units if item.unit_id == unit_id
-        )
+        return self._expert_index[int(layer_id), int(expert_id)]
 
 
 def _compute_dtype(policy):
@@ -105,40 +144,71 @@ def _append_linear_specs(specs, name, shape, role, policy):
     return tuple(names)
 
 
-class OlmoeModelAdapter(ModelAdapter):
+class SparsePlanAdapter(ModelAdapter, ABC):
+    """Trusted adapter contract for generic sparse plan discovery, not execution."""
+    @abstractmethod
+    def build_moe_config(self, config, policy=None):
+        """Describe expert routing and tensor layout."""
+
+    @abstractmethod
+    def build_moe_plan(self, config, policy=None):
+        """Bind real weight roles to sparse units."""
+
+
+class OlmoeModelAdapter(SparsePlanAdapter):
     """Adapter for Hugging Face ``olmoe`` checkpoints.
 
     Model-specific names terminate here; Router, Dispatcher and ExpertBackend
     consume only the sidecar's semantic objects.
     """
 
-    def declare_phased_batch_model(self, config):
-        """Bounded OLMoE execution semantics; not a hardware qualification."""
-        import torch
-        from transformers import OlmoeConfig
+    def declare_research_batch_model(self, config):
+        """Declare supported equations, not an authorization for a CUDA leaf."""
+        from math import isfinite
         from ..batch_service_plan import BatchServiceModel
-        from ..attention.paged.native_flash_sdpa_b2 import NativeFlashSDPAMHASerialRowsBackend
+        from ..model_registry import resolve_model
+        from ..specs import normalize_dtype
 
-        g = self.build_geometry(config)
-        m = self.build_moe_config(config)
-        if (getattr(config, "model_type", None) != "olmoe"
-                or (g.hidden_size, g.intermediate_size, g.num_hidden_layers, g.vocab_size,
-                    g.num_attention_heads, g.num_key_value_heads, g.head_dim, m.num_experts, m.experts_per_token)
-                != (2048, 1024, 16, 50304, 16, 16, 128, 64, 8)
-                or g.hidden_act != "silu" or g.tie_word_embeddings or g.rope_scaling is not None
-                or config.torch_dtype != torch.bfloat16 or getattr(config, "quantization_config", None) is not None
-                or getattr(config, "clip_qkv", None) is not None or m.normalize_topk is not False
-                or g.max_position_embeddings != 4096 or g.rope_theta != 10000.0
-                or g.rms_norm_eps != OlmoeConfig().rms_norm_eps
-                or getattr(config, "partial_rotary_factor", None) is not None
-                or getattr(config, "use_sliding_window", False)
-                or getattr(config, "architectures", None) not in (None, ["OlmoeForCausalLM"])
-                or getattr(config, "sliding_window", None) is not None or getattr(config, "attention_bias", False)
-                or getattr(config, "attention_dropout", 0.0) != 0.0 or getattr(config, "mlp_bias", False)
-                or getattr(config, "use_cache", True) is not True):
-            raise ValueError("phased OLMoE requires the unquantized BF16 0924 MHA / 64-expert top-8 profile")
-        return BatchServiceModel((g.num_attention_heads, g.num_key_value_heads, g.head_dim), "bf16",
-                                 (NativeFlashSDPAMHASerialRowsBackend.name,))
+        g=self.build_geometry(config)
+        m=self.build_moe_config(config)
+        layers=resolve_model(config).layers
+        geometry=(g.num_attention_heads,g.num_key_value_heads,g.head_dim)
+        if (not layers or len(layers)!=g.num_hidden_layers or not all(
+                layer.attention=="mha" and layer.ffn=="routed_moe"
+                and layer.qk_norm=="projection_width" and layer.rope=="rotary"
+                and layer.residual=="residual_add" and layer.state_kinds==("paged_kv",)
+                and (layer.heads.query_heads,layer.heads.key_value_heads,layer.heads.head_dim)==geometry
+                for layer in layers)):
+            raise ValueError("research OLMoE requires MHA, projection-wide QK normalization and routed experts")
+        if (g.num_attention_heads!=g.num_key_value_heads or g.head_dim%2 or
+                not all(isfinite(n) and n>0 for n in (g.rms_norm_eps,g.rope_theta)) or
+                g.hidden_act!="silu" or g.tie_word_embeddings or g.rope_scaling is not None or
+                _config_value(config,"partial_rotary_factor") is not None or
+                _config_value(config,"use_cache",True) is not True or
+                _config_value(config,"clip_qkv") is not None or
+                _config_value(config,"quantization_config") is not None or
+                normalize_dtype(_config_value(config,"torch_dtype"))!="bfloat16" or
+                any(_config_value(config,k) for k in ("use_sliding_window","sliding_window",
+                       "attention_bias","attention_dropout","mlp_bias","attn_logit_softcapping",
+                       "final_logit_softcapping"))):
+            raise ValueError("research OLMoE requires untied BF16, plain RoPE, causal full attention and SiLU")
+        # The HF family has fixed expert equations. Some extended configs carry
+        # explicit overrides: do not normalize contradictory semantics away.
+        for field in ("router_type", "routed_scaling_factor", "has_shared_expert",
+                      "num_shared_experts", "expert_weight_layout"):
+            expected = getattr(m, field)
+            declared = _config_value(config, field, expected)
+            if declared != expected or isinstance(declared, bool) != isinstance(expected, bool):
+                raise ValueError("research OLMoE: unsupported explicit " + field)
+        if (m.router_type!="linear_topk" or m.normalize_topk is not False or
+                m.routed_scaling_factor!=1 or m.has_shared_expert or m.num_shared_experts!=0
+                or m.expert_weight_layout!="gate_up_down" or not 0 < m.experts_per_token <= m.num_experts):
+            raise ValueError("research OLMoE requires unnormalized linear top-k and separate gate/up/down weights")
+        return BatchServiceModel(geometry, "bf16", ("native_flash_sdpa_decode_varlen_research",))
+
+    def declare_phased_batch_model(self, config):
+        from ..legacy_batch_recipes import olmoe_0924_legacy_recipe
+        return olmoe_0924_legacy_recipe(self, config)
 
     def validate_phased_batch_executor(self, config, executor, *, device, kv_runtime):
         from .olmoe_engine import OlmoeAttentionExecutor
@@ -151,7 +221,7 @@ class OlmoeModelAdapter(ModelAdapter):
     def build_geometry(self, config):
         model_type = str(_config_value(config, "model_type", ""))
         architectures = _config_value(config, "architectures", ()) or ()
-        if model_type != "olmoe" and not any("Olmoe" in item for item in architectures):
+        if model_type != "olmoe" or (architectures and tuple(architectures) != ("OlmoeForCausalLM",)):
             raise ValueError("expected an OLMoE config, got {!r}".format(model_type))
         if bool(_config_value(config, "attention_bias", False)):
             raise ValueError("OLMoE attention bias is not supported")
@@ -580,7 +650,9 @@ class MixtralModelAdapter(OlmoeModelAdapter):
     """Mixtral Top-2 layout using the shared MoE plan and weight catalog."""
 
     def build_geometry(self, config):
-        if _config_value(config, "model_type") != "mixtral":
+        architectures = _config_value(config, "architectures") or ()
+        if (_config_value(config, "model_type") != "mixtral"
+                or (architectures and tuple(architectures) != ("MixtralForCausalLM",))):
             raise ValueError("expected a Mixtral config")
         if _config_value(config, "attention_bias", False):
             raise ValueError("Mixtral attention bias is not supported")
@@ -636,7 +708,9 @@ class Qwen3MoeModelAdapter(OlmoeModelAdapter):
     """Text-only Qwen3-MoE with every layer sparse and no shared expert."""
 
     def build_geometry(self, config):
-        if _config_value(config, "model_type") != "qwen3_moe":
+        architectures = _config_value(config, "architectures") or ()
+        if (_config_value(config, "model_type") != "qwen3_moe"
+                or (architectures and tuple(architectures) != ("Qwen3MoeForCausalLM",))):
             raise ValueError("expected a Qwen3-MoE config")
         if _config_value(config, "attention_bias", False):
             raise ValueError("Qwen3-MoE attention bias is not supported")
@@ -702,11 +776,14 @@ class Qwen3MoeModelAdapter(OlmoeModelAdapter):
 
 
 def moe_adapter_for_config(config):
-    model_type = str(_config_value(config, "model_type", "")).lower()
-    if model_type == "olmoe":
-        return OlmoeModelAdapter()
-    if model_type == "mixtral":
-        return MixtralModelAdapter()
-    if model_type == "qwen3_moe":
-        return Qwen3MoeModelAdapter()
+    from ..model_registry import resolve_model
+    model_type = _config_value(config, "model_type")
+    try:
+        spec = resolve_model(config)
+    except ValueError as error:
+        raise ValueError("no MoE adapter is registered for {!r}".format(model_type)) from error
+    if spec.family.factory is not None:
+        adapter = spec.adapter()
+        if isinstance(adapter, SparsePlanAdapter):
+            return adapter
     raise ValueError("no MoE adapter is registered for {!r}".format(model_type))

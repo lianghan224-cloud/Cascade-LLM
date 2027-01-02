@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -55,7 +57,22 @@ class AcceptanceArgumentTests(unittest.TestCase):
             baseline = compare_reference.parse_args()
         defaults = self.transmitted()
         self.assertEqual(defaults, tuple(getattr(baseline, k) for k in self.fields))
-        self.assertEqual(defaults, ("reference_paged_exact", "generic_cuda", False, False, False))
+        self.assertEqual(defaults, ("gather_sdpa_prefill", "generic_cuda", False, False, False))
+
+    def test_explicit_reference_keeps_permission_boundary(self):
+        cases = (("--kv-prefill-backend", "reference_paged_exact"),
+                 ("--device", "cpu"), ("--allow-kv-reference",))
+        for argv in cases:
+            with self.subTest(argv=argv):
+                with patch.object(sys, "argv", ["compare_reference", "--checkpoint", "model", *argv]):
+                    args = compare_reference.parse_args()
+                self.assertEqual(args.kv_prefill_backend, "reference_paged_exact")
+                self.assertEqual(args.allow_kv_reference, "--allow-kv-reference" in argv)
+                self.assertEqual(self.transmitted(*argv), tuple(getattr(args, key) for key in self.fields))
+        config = json.dumps({"kv_prefill_backend": "reference_paged_exact"})
+        with patch.object(Path, "read_text", return_value=config):
+            result = self.transmitted("--config", "in-memory.json")
+        self.assertEqual(result, ("reference_paged_exact", "generic_cuda", False, False, False))
 
     def test_explicit_options_and_layer0(self):
         result = self.transmitted(
@@ -74,7 +91,130 @@ class AcceptanceArgumentTests(unittest.TestCase):
 
     def test_explicit_all_layers(self):
         self.assertEqual(self.transmitted("--diagnostic-reinject-all-attention"),
-                         ("reference_paged_exact", "generic_cuda", False, False, True))
+                         ("gather_sdpa_prefill", "generic_cuda", False, False, True))
+
+
+class StreamingCandidateTests(unittest.TestCase):
+    @staticmethod
+    def options(*extra):
+        with patch.object(sys, "argv", ["compare_reference", "--checkpoint", "unused", *extra]):
+            return compare_reference.parse_args()
+
+    @staticmethod
+    def config(family="qwen3", **extra):
+        from transformers import AutoConfig
+
+        config = AutoConfig.for_model(
+            family, hidden_size=64 if family == "llama" else 48,
+            head_dim=16, num_attention_heads=4, num_key_value_heads=2,
+            num_hidden_layers=2, vocab_size=128, intermediate_size=128,
+            max_position_embeddings=256, torch_dtype="bfloat16",
+            tie_word_embeddings=True, sliding_window=None,
+        )
+        for key, value in extra.items():
+            setattr(config, key, value)
+        return config
+
+    def test_standalone_factories_and_preflight(self):
+        from layer_streaming.llama31 import Llama31DecodeExecutor
+        from layer_streaming.qwen3 import Qwen3DecodeExecutor
+
+        for family, cls in (("llama", Llama31DecodeExecutor), ("qwen3", Qwen3DecodeExecutor)):
+            with self.subTest(family=family):
+                args, config = self.options(), self.config(family)
+                decision, policy = compare_reference._candidate_decision(args, config, "cuda:0")
+                self.assertIs(decision.factory(), cls)
+                plan = decision.spec.adapter().build_execution_plan(config, policy)
+                self.assertEqual(plan.geometry.hidden_size, config.hidden_size)
+                with patch.object(compare_reference, "MemoryPlanner") as planner:
+                    kv, dtype = compare_reference._candidate_preflight(
+                        args, plan, policy, None, "cuda:0", 15, 18,
+                    )
+                    self.assertIs(dtype, torch.bfloat16)
+                    options = planner.call_args.kwargs
+                    self.assertIs(options["kv_policy"], kv)
+                    self.assertEqual(options["max_context"], 18)
+                    self.assertEqual(options["embedding_staging_rows"], 18)
+                    self.assertEqual(options["max_prefill_tokens"], 15)
+                    self.assertTrue(options["return_full_logits"])
+                    self.assertGreater(args.dense_decode_bytes, 0)
+                    self.assertGreaterEqual(options["temporary_workspace_bytes"], args.dense_decode_bytes)
+                    planner.return_value.preflight.assert_called_once_with(device="cuda:0")
+                    planner.return_value.preflight.side_effect = RuntimeError("RLIMIT_MEMLOCK")
+                    with self.assertRaisesRegex(RuntimeError, "RLIMIT_MEMLOCK"):
+                        compare_reference._candidate_preflight(
+                            args, plan, policy, None, "cuda:0", 15, 18,
+                        )
+
+    def test_attention_evidence_requires_completion(self):
+        cache = Mock()
+        actual = dict(total_calls=3, pending_calls=0, failed_calls=0, unresolved_error_calls=0,
+                      executions=[dict(status="completed", count=3)])
+        profile = dict(actual_attention_execution_summary=actual,
+                       provider_routing_summary=dict(total_calls=3), provider_decision={"selected": "x"})
+        cache.profile_stats.return_value = profile
+        with patch.object(torch.cuda, "synchronize") as sync:
+            found = compare_reference._completed_attention(cache, "cuda:0", 3)
+            sync.assert_called_once_with("cuda:0")
+            cache.runtime.confirm_attention_execution.assert_called_once()
+            self.assertEqual(found, profile)
+            with self.assertRaises(RuntimeError):
+                compare_reference._completed_attention(cache, "cuda:0", 4)
+            for field in ("pending_calls", "failed_calls", "unresolved_error_calls"):
+                with patch.dict(actual, {field: 1}), self.assertRaises(RuntimeError):
+                    compare_reference._completed_attention(cache, "cuda:0", 3)
+            actual["executions"][0]["status"] = "submitted"
+            with self.assertRaises(RuntimeError):
+                compare_reference._completed_attention(cache, "cuda:0", 3)
+
+    def test_no_qwen3_hf_comparison_permit(self):
+        config = self.config()
+        with patch.object(compare_reference.AutoModelForCausalLM, "from_pretrained") as hf:
+            for layout in ("single", "balanced"):
+                with self.assertRaisesRegex(ValueError, "reference_compare"):
+                    compare_reference.reference_outputs(
+                        "unused", config, "cpu", None, [], None, device_map=layout,
+                    )
+            with patch.object(compare_reference, "parse_args", return_value=self.options()), \
+                    patch.object(compare_reference, "resolve_model",
+                                 return_value=compare_reference.resolve_model(config)), \
+                    patch.object(torch.cuda, "is_available") as probe:
+                with self.assertRaisesRegex(ValueError, "reference_compare"):
+                    compare_reference.main()
+                probe.assert_not_called()
+            hf.assert_not_called()
+
+    def test_unsupported_candidates_fail_before_weights(self):
+        for cfg, extra in (
+            (self.config(torch_dtype=torch.float16), ()),
+            (self.config(quantization_config={"quant_method": "awq"}), ()),
+            (self.config(), ("--diagnostic-reinject-all-attention",)),
+            (SimpleNamespace(model_type="qwen3_moe"), ()),
+        ):
+            with self.subTest(model=cfg.model_type, extra=extra), \
+                    patch.object(compare_reference, "MultiDtypeWeightStore") as store:
+                with self.assertRaises(ValueError):
+                    compare_reference.streaming_outputs(self.options(*extra), cfg, "cuda:0", None, [])
+                store.assert_not_called()
+
+    def test_mapping_cannot_hide_packed_checkpoint(self):
+        cfg = self.config().to_dict()
+        cfg["quantization_config"] = {"quant_method": "gptq"}
+        with self.assertRaisesRegex(ValueError, "requires dense BF16"):
+            compare_reference._candidate_decision(self.options(), cfg, "cuda:0")
+
+    def test_llama_local_hf_round_trip(self):
+        from transformers import LlamaForCausalLM
+
+        cfg = self.config("llama")
+        with TemporaryDirectory() as root:
+            model = LlamaForCausalLM(cfg).to(torch.bfloat16).eval()
+            model.save_pretrained(root, safe_serialization=True)
+            policy = compare_reference.ExecutionPolicy.from_config(cfg)
+            loaded = compare_reference.explicit_reference_model(root, cfg, policy)
+            self.assertIsInstance(loaded, LlamaForCausalLM)
+            self.assertTrue(torch.equal(model.model.embed_tokens.weight, loaded.model.embed_tokens.weight))
+            self.assertEqual(loaded.model.rotary_emb.inv_freq.dtype, torch.float32)
 
 
 class ReferenceComparisonDiagnosticsTest(unittest.TestCase):

@@ -42,7 +42,10 @@ class NoPrefetchRuntimeTest(unittest.TestCase):
         runtime.store = _Store(trace)
         runtime.source_timeout_seconds = 1.0
         runtime.slot_count = 3
-        runtime.pipeline = SimpleNamespace(last_stats=None)
+        from layer_streaming.transfer_owner import TransferSlotOwner
+        runtime.transfer_slots=[object()]
+        runtime.pipeline=SimpleNamespace(last_stats=None,owners=(TransferSlotOwner(runtime.transfer_slots[0]),))
+        runtime._serial_ready=runtime._serial_free=None
 
         def submit_copy(prepared, lease):
             trace.append(

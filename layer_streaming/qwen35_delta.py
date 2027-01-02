@@ -74,6 +74,8 @@ def gated_delta_layer_cpu(hidden, weights, *, key_heads, key_width,
     if hidden.ndim != 3 or hidden.shape[1] < 1:
         raise ValueError("Qwen3.5 hidden shape is invalid")
     width = hidden.shape[-1]
+    if any(type(n) is not int or n < 1 for n in (key_heads, key_width, value_heads, value_width)):
+        raise ValueError("Qwen3.5 head dimensions must be positive integers")
     key_size = key_heads * key_width
     value_size = value_heads * value_width
     shapes = {
@@ -86,8 +88,6 @@ def gated_delta_layer_cpu(hidden, weights, *, key_heads, key_width,
         "A_log": (value_heads,),
         "dt_bias": (value_heads,),
     }
-    if min(key_heads, key_width, value_heads, value_width) < 1:
-        raise ValueError("Qwen3.5 head dimensions must be positive")
     for name, shape in shapes.items():
         if name not in weights or tuple(weights[name].shape) != shape:
             raise ValueError("Qwen3.5 {} shape mismatch".format(name))

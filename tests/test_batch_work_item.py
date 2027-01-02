@@ -63,10 +63,10 @@ class BatchWorkItemTest(unittest.TestCase):
             cache.append_only(3, None, None)
 
     def make_cache(self, kind, batch_size):
+        if kind is RaggedBatchKVCache:
+            return kind.legacy(None, [SimpleNamespace(request_id=i + 10) for i in range(batch_size)])
         cache = object.__new__(kind)
         cache.states = tuple(SimpleNamespace(request_id=index + 10) for index in range(batch_size))
-        if kind is RaggedBatchKVCache:
-            cache.query_lengths = None
         return cache
 
     def test_fixed_and_ragged_batches_use_one_runtime_call(self):
@@ -123,7 +123,10 @@ class BatchWorkItemTest(unittest.TestCase):
         mixed.slot_count = 1
         mixed.source_timeout_seconds = 1.0
         mixed.store = Store()
-        mixed.pipeline = SimpleNamespace(last_stats=None)
+        from layer_streaming.transfer_owner import TransferSlotOwner
+        mixed.transfer_slots=[object()]
+        mixed.pipeline=SimpleNamespace(last_stats=None,owners=(TransferSlotOwner(mixed.transfer_slots[0]),))
+        mixed._serial_ready=mixed._serial_free=None
         mixed._submit_copy = lambda prepared, lease: ImmediateEvent()
         mixed._consume = lambda ready, executor, state: (state, ImmediateEvent())
 

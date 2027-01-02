@@ -62,6 +62,65 @@ class DataParallelTest(unittest.TestCase):
         self.assertEqual(kv[0].released, [10])
         self.assertEqual(kv[1].released, [11])
 
+    def test_stream_service_close_releases_active_and_queued_then_retires(self):
+        from layer_streaming.service import StreamingBatchService
+
+        pool, kv = self.replicas()
+        svc = StreamingBatchService(pool)
+        config = SamplingConfig(max_new_tokens=2)
+        for rid in (1, 2):
+            svc.submit(rid, [rid], sampling=config)
+        for replica in pool.replicas:
+            replica.admit()
+        for rid in (3, 4):
+            svc.submit(rid, [rid], sampling=config)
+        svc.close()
+        svc.close()
+        self.assertFalse(svc.is_ready())
+        self.assertEqual(pool.shutdown_state, "closed")
+        self.assertTrue(all(child.closed for child in pool.replicas))
+        self.assertEqual([item.released for item in kv], [[1], [2]])
+        self.assertEqual(pool.owners, {1: 0, 2: 1, 3: 0, 4: 1})
+        for rid in (1, 2, 3, 4):
+            self.assertEqual(svc.streams[rid].get_nowait(), ("done", {"status": "cancelled"}))
+            svc.release_stream(rid)
+        self.assertFalse(pool.owners or svc.streams or svc.cleanup_errors)
+        self.assertFalse(any(child.requests for child in pool.replicas))
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            pool.submit(5, [1], sampling=config)
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            pool.step()
+
+    def test_close_preserves_failed_owners_and_retries_only_incomplete_ranks(self):
+        pool, kv = self.replicas()
+        for rid in (1, 2):
+            pool.submit(rid, [rid], sampling=SamplingConfig(max_new_tokens=2))
+        for replica in pool.replicas:
+            replica.admit()
+        other = pool.replicas[1]
+        with patch.object(other, "close", wraps=other.close) as closed:
+            with patch.object(kv[0], "quiesce", side_effect=RuntimeError("unsettled")):
+                with self.assertRaisesRegex(RuntimeError, "replica shutdown") as failure:
+                    pool.close()
+            self.assertEqual(set(failure.exception.replica_failures), {0})
+            self.assertEqual(pool.shutdown_state, "close_failed")
+            self.assertEqual(pool.owners, {1: 0, 2: 1})
+            self.assertEqual([item.released for item in kv], [[], [2]])
+            self.assertEqual(pool.retire(2), "cancelled")
+            with self.assertRaises(RuntimeError):
+                pool.retire(1)
+            with self.assertRaisesRegex(RuntimeError, "closed"):
+                pool.step()
+            with self.assertRaisesRegex(RuntimeError, "closed"):
+                pool.submit(3, [1], sampling=SamplingConfig(max_new_tokens=2))
+            pool.close()
+            pool.close()
+            closed.assert_called_once_with()
+        self.assertEqual(pool.retire(1), "cancelled")
+        self.assertFalse(pool.owners)
+        self.assertEqual([item.released for item in kv], [[1], [2]])
+        self.assertEqual(pool.shutdown_state, "closed")
+
 
 if __name__ == "__main__":
     unittest.main()

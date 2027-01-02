@@ -13,20 +13,20 @@ import torch.nn.functional as F
 from safetensors import safe_open
 from safetensors.torch import save_file
 from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
-from transformers import AutoConfig, LlamaForCausalLM
+from transformers import AutoConfig, AutoModelForCausalLM, LlamaForCausalLM
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from layer_streaming.config_cli import resolve_kv_prefill_default  # noqa: E402
 from tools.byte_sizes import parse_byte_size  # noqa: E402
 from layer_streaming import (  # noqa: E402
     BackendSelection,
-    CheckpointManifest,
     ExecutionPolicy,
     KVPolicy,
-    Llama31DecodeExecutor,
+    MemoryPlanner,
     MixedDtypeRuntime,
     MixedResidentDeviceArena,
     MixedVocabStreamingRuntime,
@@ -34,10 +34,13 @@ from layer_streaming import (  # noqa: E402
     WeightFormat,
     adapter_for_config,
     backend_for_weight,
-    build_backend_phase_plan,
     build_static_transformer_placement,
 )
-from layer_streaming.policy_resolution import resolve_execution_policy  # noqa: E402
+from layer_streaming.backend_plan import resolve_backend_plan  # noqa: E402
+from layer_streaming.memory import dense_decode_workspace  # noqa: E402
+from layer_streaming.model_config import check_entry_discovery, require_dense_executor  # noqa: E402
+from layer_streaming.model_contracts import LLAMA_DENSE, QWEN3_DENSE, value  # noqa: E402
+from layer_streaming.model_registry import require_entry, resolve_model  # noqa: E402
 
 
 def parse_ids(value):
@@ -130,7 +133,7 @@ def parse_args():
         action="store_true",
         help="Explicitly permit a diagnostic reference paged provider.",
     )
-    parser.add_argument("--kv-prefill-backend", default="reference_paged_exact")
+    parser.add_argument("--kv-prefill-backend")
     parser.add_argument("--diagnostic-reinject-layer0-attention", action="store_true")
     parser.add_argument("--diagnostic-reinject-all-attention", action="store_true")
     parser.add_argument("--capture-final-logits", type=Path)
@@ -144,7 +147,7 @@ def parse_args():
         default=0,
     )
     parser.add_argument("--output", type=Path)
-    return parser.parse_args()
+    return resolve_kv_prefill_default(parser.parse_args())
 
 
 def cpu_trace(tensor):
@@ -170,6 +173,7 @@ def load_checkpoint_tensors(checkpoint):
 
 
 def explicit_reference_model(checkpoint, config, policy):
+    require_entry(resolve_model(config), "reference_compare")
     adapter = adapter_for_config(config)
     plan = adapter.build_execution_plan(config, policy)
     compute_dtype = next(
@@ -183,9 +187,9 @@ def explicit_reference_model(checkpoint, config, policy):
     if policy.quantization is None:
         # The supported HF checkpoint loader casts parameters to the requested
         # dtype while keeping RoPE inverse-frequency buffers in FP32.
-        return LlamaForCausalLM.from_pretrained(
+        return AutoModelForCausalLM.from_pretrained(
             checkpoint, config=config, torch_dtype=torch_dtype,
-            local_files_only=True, use_safetensors=True,
+            local_files_only=True, use_safetensors=True, trust_remote_code=False,
         ).eval()
     tensors = load_checkpoint_tensors(checkpoint)
     model = LlamaForCausalLM(config)
@@ -228,6 +232,7 @@ def reference_outputs(
     attn_implementation=None,
     capture_all_attention_inputs=False,
 ):
+    require_entry(resolve_model(config), "reference_compare")
     if attn_implementation is not None:
         config._attn_implementation = str(attn_implementation)
     if device_map == "single":
@@ -250,10 +255,12 @@ def reference_outputs(
             "device_map": "balanced",
             "low_cpu_mem_usage": True,
             "local_files_only": True,
+            "use_safetensors": True,
+            "trust_remote_code": False,
         }
         if attn_implementation is not None:
             load_kwargs["attn_implementation"] = attn_implementation
-        model = LlamaForCausalLM.from_pretrained(
+        model = AutoModelForCausalLM.from_pretrained(
             checkpoint,
             **load_kwargs
         ).eval()
@@ -324,7 +331,30 @@ def reference_outputs(
     return traces
 
 
-def streaming_outputs(args, config, device, prefill_ids, decode_ids):
+def _candidate_decision(args, config, device):
+    """A standalone candidate uses the registered run ABI, never the HF comparison permit."""
+    require_dense_executor(config)
+    if torch.device(device).type != "cuda":
+        raise ValueError("streaming comparison requires CUDA")
+    # Older standalone linear diagnostics did not expose KV options.
+    for key, default in (
+        ("device", str(device)), ("kv_prefill_backend", None),
+        ("kv_attention_backend", "generic_cuda"), ("allow_kv_reference", False),
+        ("diagnostic_reinject_layer0_attention", False),
+        ("diagnostic_reinject_all_attention", False),
+    ):
+        if not hasattr(args, key):
+            setattr(args, key, default)
+    resolve_kv_prefill_default(args)
+    decision = resolve_backend_plan(
+        config, "run", device=str(device), width=1,
+        prefill=args.kv_prefill_backend, decode=args.kv_attention_backend,
+    ).require()
+    impl = decision.spec.family.dense_math
+    if impl is not LLAMA_DENSE:
+        if (impl is not QWEN3_DENSE or value(config, "quantization_config") is not None
+                or args.diagnostic_reinject_layer0_attention or args.diagnostic_reinject_all_attention):
+            raise ValueError("standalone candidate requires dense BF16 without reinjection")
     inferred = ExecutionPolicy.from_config(config)
     if args.weight_format != "auto" and WeightFormat(args.weight_format) != inferred.weight_format:
         raise ValueError(
@@ -332,7 +362,7 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
                 args.weight_format, inferred.weight_format.value
             )
         )
-    policy = resolve_execution_policy(
+    policy = decision.policy(
         config,
         granularity=args.granularity,
         weight_store=args.weight_store,
@@ -352,7 +382,67 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
             None if args.backend == "checkpoint" else args.backend
         ),
     )
-    adapter = adapter_for_config(config)
+    if impl is QWEN3_DENSE and (
+        policy.weight_format != WeightFormat.BF16 or policy.quantization is not None
+        or any(dtype != "bfloat16" for p in (inferred, policy)
+               for dtype in (p.embedding_dtype, p.lm_head_dtype, p.norm_dtype))
+    ):
+        raise ValueError("standalone candidate requires dense BF16")
+    return decision, policy
+
+
+def _candidate_preflight(args, plan, policy, placement, device, prefill_length, max_length):
+    geometry = plan.geometry
+    kv_bf16 = next(spec.compute_dtype for spec in plan.weights.values()
+                   if spec.role == "attention_q") == "bfloat16"
+    kv_policy = KVPolicy(
+        attention_backend=args.kv_attention_backend, page_size=args.block_size,
+        dtype="bf16" if kv_bf16 else "fp16",
+    )
+    sdpa_bytes = dense_decode_workspace(geometry, kv_policy, args.kv_prefill_backend, max_length)
+    # The final down-projection check retains its source matrix across Decode.
+    retained = replay = 0
+    if policy.quantization is None and not getattr(args, "linear_trace_callback", None):
+        retained = 2 * geometry.hidden_size * geometry.intermediate_size
+        # Replay output in the native dtype plus four conservative FP32 error buffers.
+        replay = (2 + 4 * 4) * prefill_length * geometry.hidden_size
+    preflight = MemoryPlanner(
+        plan, geometry, policy=policy, max_context=max_length,
+        max_prefill_tokens=prefill_length, kv_block_size=args.block_size,
+        embedding_staging_rows=max_length, return_full_logits=True,
+        logits_tokens=prefill_length, top_k=args.top_k,
+        temporary_workspace_bytes=retained + max(sdpa_bytes, replay),
+        transformer_placement=placement, kv_policy=kv_policy,
+        kv_prefill_backend=args.kv_prefill_backend,
+    ).preflight(device=device)
+    args.memory_preflight = preflight.as_dict()
+    args.dense_decode_bytes = sdpa_bytes
+    return kv_policy, torch.bfloat16 if kv_bf16 else torch.float16
+
+
+def _completed_attention(cache, device, expected_calls):
+    torch.cuda.synchronize(device)
+    cache.runtime.confirm_attention_execution()
+    profile = cache.profile_stats()
+    actual = profile["actual_attention_execution_summary"]
+    routing = profile["provider_routing_summary"]
+    if (not isinstance(actual, dict) or actual["total_calls"] != expected_calls
+            or routing["total_calls"] != expected_calls or actual["pending_calls"]
+            or actual["failed_calls"] or actual["unresolved_error_calls"]
+            or sum(row["count"] for row in actual["executions"]
+                   if row["status"] == "completed") != expected_calls):
+        raise RuntimeError("missing or incomplete attention execution evidence")
+    return {key: profile[key] for key in (
+        "provider_routing_summary", "actual_attention_execution_summary", "provider_decision",
+    )}
+
+
+def streaming_outputs(args, config, device, prefill_ids, decode_ids):
+    decision, policy = _candidate_decision(args, config, device)
+    if (prefill_ids.ndim != 2 or prefill_ids.shape[0] != 1 or prefill_ids.shape[1] < 1
+            or any(tuple(token.shape) != (1, 1) for token in decode_ids)):
+        raise ValueError("expected one nonempty prompt and single-token decode steps")
+    adapter = decision.spec.adapter()
     plan = adapter.build_execution_plan(config, policy)
     placement = build_static_transformer_placement(
         plan, args.gpu_resident_weight_budget
@@ -378,7 +468,7 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
     actual_backend = next(iter(planned_backends))
     prefill_backend = getattr(args, "prefill_backend", None) or actual_backend
     decode_backend = getattr(args, "decode_backend", None) or actual_backend
-    backend_phase_plan = build_backend_phase_plan(
+    decision = decision.with_linear(
         plan,
         BackendSelection(
             prefill=prefill_backend,
@@ -388,6 +478,9 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
         prefill_m_values=(int(prefill_ids.numel()),),
         decode_m_values=(1,),
     )
+    backend_phase_plan = decision.linear_for(plan, device=device)
+    executor_type = decision.factory()
+    args.executor_name = executor_type.__module__ + "." + executor_type.__qualname__
     adapter.validate_checkpoint(args.checkpoint, config, policy).raise_for_error()
     traces = {}
     phase = ["prefill"]
@@ -438,6 +531,9 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
                 })
 
     max_length = prefill_ids.shape[1] + len(decode_ids)
+    kv_policy, kv_dtype = _candidate_preflight(
+        args, plan, policy, placement, device, int(prefill_ids.shape[1]), max_length,
+    )
     with ExitStack() as resources:
         store = resources.enter_context(
             MultiDtypeWeightStore(
@@ -476,7 +572,7 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
                 embedding_staging_rows=max_length,
                 profile=args.profile,
             ))
-        executor = resources.enter_context(Llama31DecodeExecutor(
+        executor = resources.enter_context(executor_type(
             config,
             resident,
             vocab_runtime=vocab,
@@ -485,35 +581,14 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
             max_cache_length=max_length,
             kv_block_size=args.block_size,
             kv_prefill_backend=args.kv_prefill_backend,
-            kv_policy=KVPolicy(
-                attention_backend=args.kv_attention_backend,
-                page_size=args.block_size,
-                dtype=(
-                    "bf16"
-                    if next(
-                        spec.compute_dtype
-                        for spec in plan.weights.values()
-                        if spec.role == "attention_q"
-                    )
-                    == "bfloat16"
-                    else "fp16"
-                ),
-            ),
+            kv_policy=kv_policy,
+            dense_decode_bytes=args.dense_decode_bytes,
             allow_kv_reference=args.allow_kv_reference,
             trace_callback=capture,
             linear_trace_callback=getattr(
                 args, "linear_trace_callback", None
             ) or capture_linear,
-            kv_dtype=(
-                torch.bfloat16
-                if next(
-                    spec.compute_dtype
-                    for spec in plan.weights.values()
-                    if spec.role == "attention_q"
-                )
-                == "bfloat16"
-                else torch.float16
-            ),
+            kv_dtype=kv_dtype,
         ))
         if args.diagnostic_reinject_layer0_attention or args.diagnostic_reinject_all_attention:
             original_attend = executor.kv_cache.attend
@@ -536,6 +611,9 @@ def streaming_outputs(args, config, device, prefill_ids, decode_ids):
                 phase[0] = "decode_{}".format(index)
                 state = executor.finish(runtime.run(executor, executor.begin(token)))
                 traces[phase[0] + "/logits"] = cpu_trace(state.logits)
+            args.attention_evidence = _completed_attention(
+                executor.kv_cache, device, config.num_hidden_layers * (1 + len(decode_ids)),
+            )
     return traces
 
 
@@ -610,6 +688,13 @@ def compare(reference, candidate, atol, rtol, top_k):
 
 def main():
     args = parse_args()
+    spec = resolve_model(args.checkpoint)
+    require_entry(spec, "reference_compare")
+    config = AutoConfig.from_pretrained(
+        args.checkpoint, local_files_only=True, trust_remote_code=False,
+    )
+    check_entry_discovery(args.checkpoint, spec, config)
+    require_entry(resolve_model(config), "reference_compare")
     if not torch.cuda.is_available():
         raise SystemExit("CUDA is unavailable")
     if args.provider == "cutlass":
@@ -621,7 +706,6 @@ def main():
     torch.manual_seed(0)
     device = torch.device(args.device)
     torch.cuda.set_device(device)
-    config = AutoConfig.from_pretrained(args.checkpoint, local_files_only=True)
     inferred_policy = ExecutionPolicy.from_config(config)
     if (
         args.weight_format != "auto"
@@ -667,6 +751,10 @@ def main():
         "ok": ok,
         "checkpoint": str(args.checkpoint),
         "weight_format": inferred_policy.weight_format.value,
+        "memory_preflight": args.memory_preflight,
+        "dense_decode_bytes": args.dense_decode_bytes,
+        "executor_name": args.executor_name,
+        "attention_evidence": args.attention_evidence,
         "backend_requested": args.backend,
         "kv_attention_backend": args.kv_attention_backend,
         "diagnostic_reinject_layer0_attention": args.diagnostic_reinject_layer0_attention,

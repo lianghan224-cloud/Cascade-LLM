@@ -1,8 +1,12 @@
 """Hardware-aware provider descriptor registry."""
 
+from ..device_domains import TORCH_LEGACY_SMS
 from .capability import ProviderCapability
 
 
+# Historical discovery-only, pre-plugin ABI1 descriptors. This list is NOT
+# the set of architectures supported by the current explicit artifact loader.
+_LEGACY_CUTLASS_ABI1_DECLARATIONS = ("sm80", "sm89", "sm90")
 _PLUGIN_PROVIDER_CAPABILITIES = {}
 
 
@@ -82,7 +86,7 @@ def _torch_capability(
         provider_name=provider_name,
         provider_version=str(__import__("torch").__version__),
         provider_abi=0,
-        supported_architectures=("sm75", "sm80", "sm86", "sm89", "sm90"),
+        supported_architectures=TORCH_LEGACY_SMS,
         supported_weight_formats=tuple(weight_formats),
         supported_activation_dtypes=tuple(activation_dtypes),
         supported_scale_dtypes=tuple(scale_dtypes),
@@ -169,13 +173,14 @@ def default_provider_registry():
             requires_preprocessed_layout=False,
             physical_layout_names=("row_major",),
             workspace_policy="none",
-            qualification_status="performance_qualified",
+            qualification_status="declared",
+            historical_qualification_status="performance_qualified",
             backend_name="fused_w8a16",
             requires_extension=True,
         ),
     ):
         registry.register(capability)
-    for architecture in ("sm80", "sm89", "sm90"):
+    for architecture in _LEGACY_CUTLASS_ABI1_DECLARATIONS:
         registry.register(
             ProviderCapability(
                 provider_name="cutlass_w8a16_{}_abi1".format(architecture),

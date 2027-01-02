@@ -1,5 +1,6 @@
 """Paged KV payload-kernel ABI, separate from page lifecycle ownership."""
 
+from ..device_domains import TORCH_LEGACY_SMS
 from dataclasses import dataclass
 
 from ..qualification_status import qualification_status
@@ -55,7 +56,28 @@ class PagedKVKernelBackend:
         raise NotImplementedError
 
     def copy_pages(self, store, source_page_ids, target_page_ids, valid_tokens):
-        raise NotImplementedError
+        if not len(source_page_ids) == len(target_page_ids) == len(valid_tokens):
+            raise ValueError("copy page lists must have equal length")
+        rows = tuple(zip(source_page_ids, target_page_ids, valid_tokens))
+        if not rows:
+            return
+        capacity = getattr(store, "page_count", None)
+        page_size = getattr(store, "page_size", None)
+        if not all(type(bound) is int and bound > 0 for bound in (capacity, page_size)):
+            raise ValueError("page copy requires the actual store geometry")
+        sources, targets = set(), set()
+        for source, target, valid in rows:
+            if (any(type(x) is not int or x < 0 for x in (source, target, valid))
+                    or max(source, target) >= capacity
+                    or valid > page_size
+                    or target in targets):
+                raise ValueError("invalid page copy range or repeated target")
+            sources.add(source)
+            targets.add(target)
+        if sources & targets:
+            raise ValueError("overlapping page copy")
+        for row in rows:
+            store.copy_page(*row)
 
 
 class TorchPagedKVKernelBackend(PagedKVKernelBackend):
@@ -68,7 +90,7 @@ class TorchPagedKVKernelBackend(PagedKVKernelBackend):
             backend_name=self.name,
             backend_version="1",
             backend_abi=PAGED_KV_KERNEL_ABI_VERSION,
-            architectures=("cpu", "sm75", "sm80", "sm86", "sm89", "sm90"),
+            architectures=("cpu", *TORCH_LEGACY_SMS),
             dtypes=("bf16", "fp16"),
             page_sizes=(16, 32),
             head_dims=(),
@@ -90,13 +112,3 @@ class TorchPagedKVKernelBackend(PagedKVKernelBackend):
             append_input.value_pool_view[page_id, :, offset, :].copy_(
                 append_input.value[token_index]
             )
-
-    def copy_pages(self, store, source_page_ids, target_page_ids, valid_tokens):
-        if not (
-            len(source_page_ids) == len(target_page_ids) == len(valid_tokens)
-        ):
-            raise ValueError("copy page lists must have equal length")
-        for source, target, valid in zip(
-            source_page_ids, target_page_ids, valid_tokens
-        ):
-            store.copy_page(source, target, valid)

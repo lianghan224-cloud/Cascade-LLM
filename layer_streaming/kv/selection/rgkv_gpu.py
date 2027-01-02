@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import torch
 
+from ..types import host_index
 from .rgkv_index import RGKVBudget, RGKVIndex, RGKVSelectionResult
 
 
@@ -196,7 +197,7 @@ class RGKVGPUScorer:
         current = self._indices.get(tuple(key))
         if current is None:
             return
-        candidate_count = int(candidate_count)
+        candidate_count = host_index(candidate_count, "candidate_count")
         if candidate_count < 0 or candidate_count > current.candidate_count:
             raise ValueError("invalid RGKV device-index truncation")
         current.candidate_count = candidate_count
@@ -230,7 +231,7 @@ class RGKVGPUScorer:
         candidate_count = (
             published_count
             if candidate_count is None
-            else int(candidate_count)
+            else host_index(candidate_count, "candidate_count")
         )
         selected_total, recent_count, relevance_count = budget.resolve(
             candidate_count

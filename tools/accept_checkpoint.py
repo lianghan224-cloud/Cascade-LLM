@@ -27,8 +27,8 @@ from layer_streaming.policy_resolution import (  # noqa: E402
     effective_policy_report,
     resolve_execution_policy,
 )
-from layer_streaming.config_cli import parse_with_config  # noqa: E402
-from layer_streaming.model_config import load_local_model_config  # noqa: E402
+from layer_streaming.config_cli import parse_with_config, resolve_kv_prefill_default  # noqa: E402
+from layer_streaming.model_config import load_local_model_config, require_qualified_streaming_model  # noqa: E402
 from compare_reference import (  # noqa: E402
     compare,
     parse_byte_size,
@@ -140,7 +140,7 @@ def parse_args():
             "Use this only after verifying that the CUDA pinned allocator works."
         ),
     )
-    return parse_with_config(parser)
+    return resolve_kv_prefill_default(parse_with_config(parser))
 
 
 def tokenizer_report(tokenizer, geometry):
@@ -250,13 +250,41 @@ def _comparison_outputs(args, policy, config, device, prefill, decode, inferred)
 
 def main():
     args = parse_args()
-    if args.provider == "cutlass":
+    from layer_streaming.model_registry import inspect_checkpoint, require_entry, resolve_model
+    spec = resolve_model(args.checkpoint)
+    compatibility = inspect_checkpoint(args.checkpoint) if args.metadata_only else None
+    if args.metadata_only and (spec.family.metadata_only_serve
+                               or compatibility["structural"]["status"] != "headers_valid"
+                               or compatibility["tokenizer"]["status"] != "metadata_present"):
+        # Never instantiate a tokenizer/provider or allocate GPU for an unavailable executor.
+        ok = (compatibility["structural"]["status"] == "headers_valid"
+              and compatibility["tokenizer"]["status"] == "metadata_present")
+        report = {"schema_version": ACCEPTANCE_REPORT_SCHEMA_VERSION, "ok": ok,
+                  "metadata_only": True, "checkpoint": str(args.checkpoint.resolve()),
+                  "model_compatibility": compatibility}
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        rendered = json.dumps(report, indent=2, ensure_ascii=False)
+        args.output.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        if not ok: raise SystemExit(1)
+        return
+    if not args.metadata_only:
+        try:
+            require_entry(spec, "reference_compare")
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+    config = load_local_model_config(args.checkpoint)
+    from layer_streaming.model_config import check_entry_discovery
+    try:
+        check_entry_discovery(args.checkpoint, spec, config)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    if args.provider == "cutlass" and not args.metadata_only:
         from layer_streaming.providers.cutlass import (
             load_cutlass_w8a16_provider,
         )
 
         load_cutlass_w8a16_provider(args.provider_library)
-    config = load_local_model_config(args.checkpoint)
     tokenizer = AutoTokenizer.from_pretrained(
         args.checkpoint, local_files_only=True
     )
@@ -346,12 +374,13 @@ def main():
     comparison = None
     ok = validation.ok and tokenizer_status["ok"] and preflight.ok
     if not args.metadata_only and ok:
-        if config.model_type != "llama":
-            raise SystemExit(
-                "reference comparison for {} requires a supported HF model path".format(
-                    config.model_type
-                )
-            )
+        loaded_spec = resolve_model(config)
+        if loaded_spec.family is not spec.family:
+            raise SystemExit("checkpoint model family changed before reference comparison")
+        try:
+            require_entry(loaded_spec, "reference_compare")
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
         if not torch.cuda.is_available():
             raise SystemExit("CUDA is required unless --metadata-only is set")
         device = torch.device(args.device)
@@ -381,6 +410,7 @@ def main():
         ok = ok and comparison_ok
     report = {
         "schema_version": ACCEPTANCE_REPORT_SCHEMA_VERSION,
+        **({"model_compatibility": compatibility} if compatibility else {}),
         "ok": ok,
         "checkpoint": str(args.checkpoint.resolve()),
         "synthetic": (

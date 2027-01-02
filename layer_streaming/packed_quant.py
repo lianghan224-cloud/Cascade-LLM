@@ -25,7 +25,10 @@ def packed_int4_layout(quant_config):
         group_size = quant_config.get("group_size")
         if bits != 4 or quant_config.get("desc_act", False):
             raise ValueError("unsupported GPTQ layout: require 4-bit without desc_act")
-        layout = "gptq"
+        layout = quant_config.get("format", quant_config.get("checkpoint_format", "gptq"))
+        if (layout not in ("gptq", "gptq_v2")
+                or quant_config.get("checkpoint_format", layout) != layout):
+            raise ValueError("unsupported or conflicting GPTQ format and checkpoint_format")
     else:
         raise ValueError("unsupported packed INT4 quant_method {!r}".format(method))
     if group_size not in {32, 64, 128}:
@@ -35,7 +38,7 @@ def packed_int4_layout(quant_config):
 
 def validate_packed_int4_checkpoint(checkpoint, dense_plan, layout, group_size):
     """Inspect safetensors headers before any tensor allocation or decode."""
-    if layout not in {"awq_gemm", "gptq"}:
+    if layout not in {"awq_gemm", "gptq", "gptq_v2"}:
         raise ValueError("unsupported packed INT4 layout {!r}".format(layout))
     if any(spec.quantization is not None for spec in dense_plan.weights.values()):
         raise ValueError("packed INT4 source requires a dense fallback execution plan")
@@ -62,7 +65,7 @@ def validate_packed_int4_checkpoint(checkpoint, dense_plan, layout, group_size):
             expected[prefix + ".scales"] = (
                 (in_features // group_size, out_features), None,
             )
-            if layout == "gptq":
+            if layout in ("gptq", "gptq_v2"):
                 name = prefix + ".g_idx"
                 if name in manifest.tensors:
                     expected[name] = ((in_features,), "int32")
@@ -88,7 +91,7 @@ def validate_packed_int4_checkpoint(checkpoint, dense_plan, layout, group_size):
         errors=manifest.errors,
     )
     result.raise_for_error()
-    if layout == "gptq":
+    if layout in ("gptq", "gptq_v2"):
         for name in expected:
             if not name.endswith(".g_idx"):
                 continue
@@ -104,7 +107,7 @@ def validate_packed_int4_checkpoint(checkpoint, dense_plan, layout, group_size):
 def decode_packed_int4(qweight, qzeros, scales, *, layout, group_size,
                        g_idx=None):
     """Return [out, in] dense weights for AWQ GEMM or unpermuted GPTQ."""
-    if layout not in {"awq_gemm", "gptq"}:
+    if layout not in {"awq_gemm", "gptq", "gptq_v2"}:
         raise ValueError("unsupported packed INT4 layout {!r}".format(layout))
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("packed INT4 qweight and qzeros must be int32")
@@ -147,7 +150,10 @@ def decode_packed_int4(qweight, qzeros, scales, *, layout, group_size,
         zeros = logical_zeros.reshape(groups, out_features)
     else:
         codes = codes.permute(0, 2, 1).reshape(in_features, out_features)
-        zeros = zeros.reshape(groups, out_features) + 1
+        zeros = zeros.reshape(groups, out_features)
+        if layout == "gptq":
+            # Only the original serialization stores zero minus one.
+            zeros = zeros + 1
     dense = (codes - zeros.repeat_interleave(group_size, dim=0)).to(scales.dtype)
     dense *= scales.repeat_interleave(group_size, dim=0)
     return dense.t().contiguous()

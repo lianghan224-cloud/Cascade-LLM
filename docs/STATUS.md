@@ -1,5 +1,19 @@
 # Current status
 
+## T08 integration candidate
+
+This branch combines the Native runtime, Docker Quickstart and the T08
+single-GPU validation tools. The release inputs still need to be frozen,
+built and installed in a clean environment. No 8B result is claimed for
+this source revision. The first planned study uses one approved dense
+BF16 model on one L40S. Validation applies only to the tested revision,
+model, hardware and configuration.
+
+See the [local entry points](T08_R7_ENTRY.zh-CN.md), [single-card
+preflight](T08_R77_DEPLOY.zh-CN.md) and [quality checks](T08_R75_QUALITY.zh-CN.md).
+The external verification files and deployment media are supplied separately.
+The historical results below refer to their original builds.
+
 ## Unified continuous batching V3 test candidate
 
 Source inventory tested on one RTX 3090 (SM86), Torch 2.4.1+cu121:
@@ -57,4 +71,4 @@ For that earlier milestone, see [architecture](ARCHITECTURE_FINAL.md), [test sta
 
 The generic NVRTC provider supports only sm80/sm86/sm89/sm90 in its current code. GPU/model experiments require a separately authorized target GPU and fresh environment checks. A single request short smoke is the first target; full logits, model correctness, Dense actual hits and cleanup proof are separate gates.
 
-The repository has no maintainer-selected LICENSE. Private local testing does not settle redistribution rights; preserve third-party and model licenses.
+The project reserves rights in its original material. See [NOTICE](../NOTICE) and the [third-party inventory](THIRD_PARTY_NOTICES.md) for the scope of this decision.

@@ -49,12 +49,12 @@ class BenchmarkRequestLifecycleTest(unittest.TestCase):
                 calls.append(("run", state.input_ids.tolist()))
                 return state
 
-        with patch.object(benchmark, "Llama31DecodeExecutor", Executor), patch.object(
+        with patch("layer_streaming.llama31.Llama31DecodeExecutor", Executor), patch.object(
             benchmark, "compute_dtype", return_value=torch.float32
         ), patch.object(torch.cuda, "synchronize"):
             profiles, vocab_profiles, _, latencies = benchmark.execute_request(
                 Runtime(), {}, None, Manager(),
-                SimpleNamespace(vocab_size=20),
+                SimpleNamespace(model_type="llama", vocab_size=20),
                 SimpleNamespace(prefill_tokens=2, decode_tokens=2),
             )
 
